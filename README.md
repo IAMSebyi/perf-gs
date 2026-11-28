@@ -7,7 +7,6 @@
 [![Languages: Python and Slang](https://img.shields.io/badge/languages-Python%20%2B%20Slang-CF7434)](#architecture-from-a-high-level)
 [![Backends: Vulkan and D3D12](https://img.shields.io/badge/backends-Vulkan%20%2B%20D3D12-355B3E)](#requirements)
 
-Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, and train a 3DGS model with Slang on Vulkan or D3D12, no CUDA or PyTorch required.<br>
 Across the nine Mip-NeRF 360 scenes on an **RTX 4090**, PERF-GS averages:
 - **27.13 dB in 10.51 s** (*Ultrafast*)
 - **27.40 dB in 15.91 s** (*Balanced*)
@@ -15,6 +14,7 @@ Across the nine Mip-NeRF 360 scenes on an **RTX 4090**, PERF-GS averages:
 - **28.23 dB in 122.66 s** (*Quality+*).
 
 To the best of our knowledge (as of November 2026), PERF-GS is the fastest open-source 3DGS trainer, outperforming [LiteGS](https://github.com/MooreThreads/LiteGS), [SAD-GS](https://github.com/LinjieLyu/SADGS), and [FastGS](https://github.com/fastgs/FastGS) in training speed with competitive or higher reconstruction quality and low VRAM usage (down to **2.80 GiB** with *Balanced* on a 6 GB RTX 4050 Laptop GPU).
+Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, and train a 3DGS model with Slang on Vulkan or D3D12, no CUDA or PyTorch required :)<br>
 
 [Quickstart](#quickstart) | [Benchmarks](#benchmarks) | [Reconstructions](#reconstructions) | [Design](#architecture-from-a-high-level)
 
