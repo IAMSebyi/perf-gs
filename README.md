@@ -1,11 +1,12 @@
-# PERF-GS
+# PERF-GS: 3DGS in 10 seconds
+**Efficient, extensible, dependency-free & low memory differentiable training in 10 seconds.**
 
 [![Project Page](https://img.shields.io/badge/Project-Page-blue.svg)](https://electronicarts.github.io/perf-gs/)
 [![Platforms: Windows and macOS](https://img.shields.io/badge/platforms-Windows%20%2B%20macOS-4A6B82)](#requirements)
 [![Languages: Python and Slang](https://img.shields.io/badge/languages-Python%20%2B%20Slang-CF7434)](#architecture-from-a-high-level)
 [![Backends: Vulkan and D3D12](https://img.shields.io/badge/backends-Vulkan%20%2B%20D3D12-355B3E)](#requirements)
 
-**Efficient, extensible, dependency-free & low memory differentiable training in 10 seconds.**
+
 
 Run COLMAP on a folder of photos directly in the **perf-gs** standalone app, or open an existing COLMAP scene; train a 3DGS model with Slang on Vulkan or D3D12.<br>
 On an **RTX 4090**:
