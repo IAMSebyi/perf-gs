@@ -7,17 +7,22 @@
 [![Languages: Python and Slang](https://img.shields.io/badge/languages-Python%20%2B%20Slang-CF7434)](#architecture-from-a-high-level)
 [![Backends: Vulkan and D3D12](https://img.shields.io/badge/backends-Vulkan%20%2B%20D3D12-355B3E)](#requirements)
 
-Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, and train a 3DGS model with Slang on Vulkan or D3D12 — no CUDA or PyTorch required. Across the nine Mip-NeRF 360 scenes on an **RTX 4090**, PERF-GS averages **27.13 dB in 10.51 s** (*Ultrafast*), **27.90 dB in 22.68 s** (*Quality*), and **28.23 dB in 122.66 s** (*Quality+*).
+Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, and train a 3DGS model with Slang on Vulkan or D3D12, no CUDA or PyTorch required.<br>
+Across the nine Mip-NeRF 360 scenes on an **RTX 4090**, PERF-GS averages:
+- **27.13 dB in 10.51 s** (*Ultrafast*)
+- **27.40 dB in 15.91 s** (*Balanced*)
+- **27.90 dB in 22.68 s** (*Quality*)
+- **28.23 dB in 122.66 s** (*Quality+*).
 
 To the best of our knowledge (as of November 2026), PERF-GS is the fastest open-source 3DGS trainer, outperforming [LiteGS](https://github.com/MooreThreads/LiteGS), [SAD-GS](https://github.com/LinjieLyu/SADGS), and [FastGS](https://github.com/fastgs/FastGS) in training speed with competitive or higher reconstruction quality and low VRAM usage (down to **2.80 GiB** with *Balanced* on a 6 GB RTX 4050 Laptop GPU).
 
-[Quickstart](#quickstart) · [Benchmarks](#benchmarks) · [Reconstructions](#reconstructions) · [Design](#architecture-from-a-high-level)
+[Quickstart](#quickstart) | [Benchmarks](#benchmarks) | [Reconstructions](#reconstructions) | [Design](#architecture-from-a-high-level)
 
 <div align="center">
 
 ![The Stump training timer reaches 9.21 seconds at step 3,000, then the camera orbits the reconstruction.](assets/stump-demo.webp)
 
-*Stump · Ultrafast · RTX 4090 — 9.21 s training loop (13.08 s from scene open)* · [GIF](assets/stump-preview.gif) · [Full-res WebP](assets/stump-rtx4090-orbit.webp)
+*Stump - Ultrafast - RTX 4090 - 9.21 s training loop (13.08 s from scene open)* | [GIF](assets/stump-preview.gif) | [Full-res WebP](assets/stump-rtx4090-orbit.webp)
 
 </div>
 
@@ -80,7 +85,7 @@ Download the Tanks & Temples Truck scene (~650 MB) and train headless with *Bala
 .\.venv\Scripts\python.exe -m trainer.frontend.app --scene "datasets/tandt/truck" --no-viewer --save-ply
 ```
 
-Outputs are written under `outputs/train/<timestamp>/output.ply`. Run `--help` or see [Usage](docs/usage.md#training) · [Hub walkthrough](docs/usage.md#interactive-hub) · [Datasets](docs/usage.md#datasets).
+Outputs are written under `outputs/train/<timestamp>/output.ply`. Run `--help` or see [Usage](docs/usage.md#training) | [Hub walkthrough](docs/usage.md#interactive-hub) | [Datasets](docs/usage.md#datasets).
 
 <a id="mip-nerf-360"></a>
 
@@ -101,10 +106,10 @@ Quality metrics stay within **0.02 dB PSNR** (and **0.0005** SSIM / LPIPS) acros
 
 | GPU | Ultrafast | Balanced | Quality | Quality+ | Details |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **NVIDIA RTX 4090** *(24 GB)* | 10.51 s *(5.29 GiB)* | 15.91 s *(2.81 GiB)* | 22.68 s *(4.81 GiB)* | 122.66 s *(4.81 GiB)* | [CSV](docs/NVIDIA_GeForce_RTX_4090_presets_current.csv) · [Q+](docs/NVIDIA_GeForce_RTX_4090_qualityplus.csv) · [Repro](docs/benchmark-rtx4090.md) |
-| **NVIDIA RTX 4080** *(16 GB)* | 17.62 s *(5.29 GiB)* | 25.97 s *(2.80 GiB)* | 32.44 s *(4.80 GiB)* | 216.40 s *(4.80 GiB)* | [CSV](docs/NVIDIA_GeForce_RTX_4080_presets.csv) · [Q+](docs/NVIDIA_GeForce_RTX_4080_qualityplus.csv) |
-| **AMD RX 7900 XT** *(20 GB)* | 16.44 s *(5.41 GiB)* | 27.02 s *(2.85 GiB)* | 39.47 s *(4.85 GiB)* | 202.04 s *(4.85 GiB)* | [CSV](docs/AMD_Radeon_RX_7900_XT_presets.csv) · [Q+](docs/AMD_Radeon_RX_7900_XT_qualityplus.csv) |
-| **NVIDIA RTX 4050 Laptop** *(6 GB, 30 W)* | 90.50 s\* *(3.20 GiB)* | 139.88 s *(2.80 GiB)* | 191.41 s *(4.77 GiB)* | — | [CSV](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) · [Repro](docs/benchmark-rtx4050.md) |
+| **NVIDIA RTX 4090** *(24 GB)* | 10.51 s *(5.29 GiB)* | 15.91 s *(2.81 GiB)* | 22.68 s *(4.81 GiB)* | 122.66 s *(4.81 GiB)* | [CSV](docs/NVIDIA_GeForce_RTX_4090_presets_current.csv) | [Q+](docs/NVIDIA_GeForce_RTX_4090_qualityplus.csv) | [Repro](docs/benchmark-rtx4090.md) |
+| **NVIDIA RTX 4080** *(16 GB)* | 17.62 s *(5.29 GiB)* | 25.97 s *(2.80 GiB)* | 32.44 s *(4.80 GiB)* | 216.40 s *(4.80 GiB)* | [CSV](docs/NVIDIA_GeForce_RTX_4080_presets.csv) | [Q+](docs/NVIDIA_GeForce_RTX_4080_qualityplus.csv) |
+| **AMD RX 7900 XT** *(20 GB)* | 16.44 s *(5.41 GiB)* | 27.02 s *(2.85 GiB)* | 39.47 s *(4.85 GiB)* | 202.04 s *(4.85 GiB)* | [CSV](docs/AMD_Radeon_RX_7900_XT_presets.csv) | [Q+](docs/AMD_Radeon_RX_7900_XT_qualityplus.csv) |
+| **NVIDIA RTX 4050 Laptop** *(6 GB, 30 W)* | 90.50 s\* *(3.20 GiB)* | 139.88 s *(2.80 GiB)* | 191.41 s *(4.77 GiB)* | - | [CSV](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) | [Repro](docs/benchmark-rtx4050.md) |
 
 *\*On the 6 GB RTX 4050 Laptop, Ultrafast streamed indoor images from RAM on Bonsai, Counter, Kitchen, and Room to fit the 4.49 GiB local VRAM budget (stock Ultrafast completed 5/9 scenes in 69.54 s avg.).*
 
@@ -131,7 +136,7 @@ Same-GPU comparison on all nine Mip-NeRF 360 scenes: PERF-GS *Quality* reaches *
 | Deep Blending *(2 scenes)* | Balanced | 3,000 | 84.99 s | 29.91 dB | 0.9078 | 0.2585 | 1.70M | 2.73 GiB |
 | Deep Blending *(2 scenes)* | Quality | 3,500 | 115.19 s | 30.19 dB | 0.9114 | 0.2458 | 1.83M | 4.72 GiB |
 
-[All 39 measurements](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) · [System info](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_system.txt) · [Reproduce](docs/benchmark-rtx4050.md) · [Truck telemetry](docs/benchmarks.md#truck-timing-and-memory)
+[All 39 measurements](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) | [System info](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_system.txt) | [Reproduce](docs/benchmark-rtx4050.md) | [Truck telemetry](docs/benchmarks.md#truck-timing-and-memory)
 
 </details>
 
@@ -146,26 +151,26 @@ Same-GPU comparison on all nine Mip-NeRF 360 scenes: PERF-GS *Quality* reaches *
 
 </details>
 
-**Protocol:** Headless Vulkan, seed 42, equal scene weights, 1/8 camera holdout (246 Mip-NeRF 360 views at 1/4 outdoor / 1/2 indoor; 70 T&T at 1/2; 62 DB at full res), scored with Graphdeco RGB8 PSNR, SSIM, and VGG LPIPS. *Train time* covers the optimization loop through final GPU sync (excluding loading, evaluation, and export); *VRAM* is loop-end process-local GPU memory. [Full benchmark report, cross-vendor checks & methodology](docs/benchmarks.md) · [Reproduction protocol](docs/mipnerf360_3k.md#reproduce-the-benchmark)
+**Protocol:** Headless Vulkan, seed 42, equal scene weights, 1/8 camera holdout (246 Mip-NeRF 360 views at 1/4 outdoor / 1/2 indoor; 70 T&T at 1/2; 62 DB at full res), scored with Graphdeco RGB8 PSNR, SSIM, and VGG LPIPS. *Train time* covers the optimization loop through final GPU sync (excluding loading, evaluation, and export); *VRAM* is loop-end process-local GPU memory. [Full benchmark report, cross-vendor checks & methodology](docs/benchmarks.md) | [Reproduction protocol](docs/mipnerf360_3k.md#reproduce-the-benchmark)
 
 <a id="architecture-from-a-high-level"></a>
 
 ## Overview
 
-PERF-GS is built to run hundreds of experiments per day on a single consumer GPU — on an RTX 4090, *Ultrafast* completes all nine Mip-NeRF 360 scenes in 94.6 s of training time.
+PERF-GS is built to run hundreds of experiments per day on a single consumer GPU - on an RTX 4090, *Ultrafast* completes all nine Mip-NeRF 360 scenes in 94.6 s of training time.
 
 <details>
 <summary><strong>Trainer design</strong></summary>
 
-[Initialization](#initialization) · [Forward passes](#forward-passes) · [Backward passes](#backward-passes) · [Densification](#densification) · [Presets](#presets)
+[Initialization](#initialization) | [Forward passes](#forward-passes) | [Backward passes](#backward-passes) | [Densification](#densification) | [Presets](#presets)
 
 <a name="why-slangpy-and-slang"></a>
 
 ### Trainer architecture
 
-We built on **SlangPy** to keep the training schedule modular in Python while writing fast, differentiable kernels in Slang — no separate native extension to build. SlangPy compiles and caches shader entry points directly from source and dispatches them through its RHI.
+We built on **SlangPy** to keep the training schedule modular in Python while writing fast, differentiable kernels in Slang - no separate native extension to build. SlangPy compiles and caches shader entry points directly from source and dispatches them through its RHI.
 
-A *primitive* defines its projection, pixel coverage, and color; the *compositor* blends it. Slang.D differentiates projection and coverage directly from forward source, while outer backward shells are hand-written for speed. A small disk primitive in the test suite reuses the same forward blend loop. [Primitive interfaces](shaders/core/interfaces.slang) · [Disk primitive test](tests/test_disk_primitive.py)
+A *primitive* defines its projection, pixel coverage, and color; the *compositor* blends it. Slang.D differentiates projection and coverage directly from forward source, while outer backward shells are hand-written for speed. A small disk primitive in the test suite reuses the same forward blend loop. [Primitive interfaces](shaders/core/interfaces.slang) | [Disk primitive test](tests/test_disk_primitive.py)
 
 Vulkan is the primary cross-platform target (including Apple Silicon via MoltenVK), and D3D12 on Windows shares the exact same shaders. Training has no CUDA or PyTorch dependency and supports both 32- and 64-lane waves across NVIDIA, AMD, and Apple GPUs.
 
@@ -173,25 +178,25 @@ Vulkan is the primary cross-platform target (including Apple Silicon via MoltenV
 
 ### Initialization
 
-COLMAP sparse points initialize isotropic splats (opacity 0.1, scale from RMS distance to the 3 nearest neighbors). Up to 28 anchor training views are stereo-matched and three-view color-verified to seed up to 256,000 additional splats in under-sampled regions. For single-camera reconstructions, a radial lens-vignetting falloff strength is fitted once during setup (inspired by [PPISP](https://research.nvidia.com/labs/sil/projects/ppisp/)). [Stereo init](src/trainer/data/stereo.py) · [Lens fit](src/trainer/data/lens_calibration.py)
+COLMAP sparse points initialize isotropic splats (opacity 0.1, scale from RMS distance to the 3 nearest neighbors). Up to 28 anchor training views are stereo-matched and three-view color-verified to seed up to 256,000 additional splats in under-sampled regions. For single-camera reconstructions, a radial lens-vignetting falloff strength is fitted once during setup (inspired by [PPISP](https://research.nvidia.com/labs/sil/projects/ppisp/)). [Stereo init](src/trainer/data/stereo.py) | [Lens fit](src/trainer/data/lens_calibration.py)
 
 <a name="drawing-one-training-view"></a>
 
 ### Forward passes
 
-Each step records forward render, image loss, backward passes, and Adam into one GPU submission. After growth, Morton reordering enables 128-splat cluster frustum culling. Splats are depth-sorted **once per view**, tile pairs are emitted in depth order, and a stable GPU radix sort orders only tile IDs. Rendering uses Mip-Splatting (3D + 2D filters with opacity compensation), skips $\alpha < 1/255$, and early-outs below $T < 10^{-4}$. Loss combines pixel error with separable 11×11 SSIM. [Rasterizer](src/trainer/backend/render/rasterizer.py) · [SSIM shader](shaders/losses/ssim_loss.slang)
+Each step records forward render, image loss, backward passes, and Adam into one GPU submission. After growth, Morton reordering enables 128-splat cluster frustum culling. Splats are depth-sorted **once per view**, tile pairs are emitted in depth order, and a stable GPU radix sort orders only tile IDs. Rendering uses Mip-Splatting (3D + 2D filters with opacity compensation), skips $\alpha < 1/255$, and early-outs below $T < 10^{-4}$. Loss combines pixel error with separable 11x11 SSIM. [Rasterizer](src/trainer/backend/render/rasterizer.py) | [SSIM shader](shaders/losses/ssim_loss.slang)
 
 <a name="the-backward-passes"></a>
 
 ### Backward passes
 
-Inspired by [TamingGS](https://arxiv.org/abs/2406.15643), the forward pass checkpoints accumulated color and transmittance every 32 splats per tile. Indirect dispatches launch one wave per 32-splat bucket so each lane accumulates pixel gradients for one splat in registers using wave intrinsics before atomic reduction — drastically lowering memory contention. Separate passes differentiate projection and spherical harmonics once per contributing splat. Adam updates FP32 parameters from fixed-point atomic gradients (64-bit where supported, 32-bit fallback otherwise) using stochastically rounded BF16 moments. [Blend backward](shaders/rasterize/tile_binned/backward_persplat.slang) · [Projection backward](shaders/rasterize/tile_binned/projection_backward.slang) · [Adam precision](shaders/common/adam_precision.slang)
+Inspired by [TamingGS](https://arxiv.org/abs/2406.15643), the forward pass checkpoints accumulated color and transmittance every 32 splats per tile. Indirect dispatches launch one wave per 32-splat bucket so each lane accumulates pixel gradients for one splat in registers using wave intrinsics before atomic reduction - drastically lowering memory contention. Separate passes differentiate projection and spherical harmonics once per contributing splat. Adam updates FP32 parameters from fixed-point atomic gradients (64-bit where supported, 32-bit fallback otherwise) using stochastically rounded BF16 moments. [Blend backward](shaders/rasterize/tile_binned/backward_persplat.slang) | [Projection backward](shaders/rasterize/tile_binned/projection_backward.slang) | [Adam precision](shaders/common/adam_precision.slang)
 
 <a name="deciding-where-to-grow"></a>
 
 ### Densification
 
-Growth combines [SAD-GS](https://vcai.mpi-inf.mpg.de/projects/SAD-GS/) anisotropic structure-aware splitting (every 500 steps, projecting splat axes against image structure tensors) with interleaved 100-step [AbsGS](https://arxiv.org/abs/2404.10484)-style gradient clone/split and low-opacity / low-blend-weight pruning. When proposed splits exceed capacity, expansions are ranked by gradient per child so whole families receive slots, strongest axis first. [Structure scoring](shaders/densify/score_structure_aware.slang) · [Split ranking](shaders/densify/rank_families.slang)
+Growth combines [SAD-GS](https://vcai.mpi-inf.mpg.de/projects/SAD-GS/) anisotropic structure-aware splitting (every 500 steps, projecting splat axes against image structure tensors) with interleaved 100-step [AbsGS](https://arxiv.org/abs/2404.10484)-style gradient clone/split and low-opacity / low-blend-weight pruning. When proposed splits exceed capacity, expansions are ranked by gradient per child so whole families receive slots, strongest axis first. [Structure scoring](shaders/densify/score_structure_aware.slang) | [Split ranking](shaders/densify/rank_families.slang)
 
 </details>
 
@@ -202,8 +207,8 @@ Growth combines [SAD-GS](https://vcai.mpi-inf.mpg.de/projects/SAD-GS/) anisotrop
 
 | Preset | Steps | SH | Pixel sampling | Photos | Growth cap | Post-growth trim |
 | --- | ---: | ---: | --- | --- | ---: | --- |
-| Ultrafast | 3,000 | 2 | 25% [STBN](docs/stbn_pixel_sampling.md) | GPU cache | 1.85M | — |
-| Balanced *(default)* | 3,000 | 2 | 100% | Streamed from RAM | 2.60M | — |
+| Ultrafast | 3,000 | 2 | 25% [STBN](docs/stbn_pixel_sampling.md) | GPU cache | 1.85M | - |
+| Balanced *(default)* | 3,000 | 2 | 100% | Streamed from RAM | 2.60M | - |
 | Quality | 3,500 | 3 | 100% | Streamed from RAM | 4.00M | Keep 75% by RGB removal cost at step 2,100 |
 | Quality+ | Until plateau | 3 | 100% | Streamed from RAM | 4.00M | Same as Quality, then refines until training PSNR stalls (<0.05 dB over 3 checks) |
 
