@@ -10,7 +10,7 @@ The benchmark workstations ran Windows, Python 3.11.9, SlangPy 0.42.0 and Vulkan
 
 - If PowerShell opens the Microsoft Store or reports “Python was not found,” run `.\.venv\Scripts\python.exe -m trainer.frontend.app --hub` from the checkout. This uses the installed benchmark environment directly. For a fresh checkout, follow the [Windows setup](../README.md#quickstart).
 - If Python cannot find `trainer`, run `python -m pip install -e .` from the repository root using the same Python that launches the hub.
-- If the window closes during GPU setup, open the `errors.log` path printed in the terminal. On Windows you can also start the hub with `python -m trainer.frontend.app --hub --backend d3d12` to use Direct3D 12.
+- If the window closes during GPU setup, open the `errors.log` path printed in the terminal. On Windows you can also start the hub with `python -m trainer.frontend.app --hub --backend d3d12` to use Direct3D 12. On Linux, install `zenity` or `kdialog` and `xdg-utils` for Hub file dialogs, and install `colmap` on `PATH` (or pass `--colmap-bin`) to reconstruct raw photo folders.
 
 ## Datasets
 
