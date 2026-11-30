@@ -50,13 +50,13 @@ If you are on a GPU without a checked-in CSV in `docs/data/`, use `--base master
 | Metric | Warn | Fail |
 | --- | --- | --- |
 | Train loop time | > +3% slower | > +6% slower |
-| PSNR | < −0.05 dB | < −0.10 dB |
-| SSIM | < −0.0015 | < −0.0030 |
+| PSNR | < -0.05 dB | < -0.10 dB |
+| SSIM | < -0.0015 | < -0.0030 |
 | Final splats | > ±5% change | > ±10% change |
 | End VRAM | > +64 MiB | > +128 MiB |
-| Sort overflows | — | Any > 0 |
+| Sort overflows | - | Any > 0 |
 
-Intentional quality/speed trade-offs are fine — explain them in the PR description alongside the table. For major shader or preset changes, run the full 9-scene protocol in [docs/benchmark-rtx4090.md](docs/benchmark-rtx4090.md) before release.
+Intentional quality/speed trade-offs are fine - explain them in the PR description alongside the table. For major shader or preset changes, run the full 9-scene protocol in [docs/benchmark-rtx4090.md](docs/benchmark-rtx4090.md) before release.
 
 ## 5. Code Structure Guidelines
 
@@ -65,4 +65,4 @@ Keep changes modular and respect the architecture boundaries enforced by [tests/
 - `src/trainer/config/`, `data/`, and `common/` are shared layers and must not import `frontend` or `backend`.
 - `src/trainer/backend/` must never import `trainer.frontend`.
 - Compute passes inherit from `ComputePass` and declare their shader entry points in `KERNELS`.
-- Keep changes focused — one logical change per PR.
+- Keep changes focused - one logical change per PR.
