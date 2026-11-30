@@ -13,7 +13,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CSV = ROOT / "docs/NVIDIA_GeForce_RTX_4080_presets.csv"
+DEFAULT_CSV = ROOT / "docs/data/NVIDIA_GeForce_RTX_4080_presets.csv"
 HELDOUT_VIEWS = {"bicycle": 25, "flowers": 22, "garden": 24, "stump": 16, "treehill": 18,
                  "bonsai": 37, "counter": 30, "kitchen": 35, "room": 39}
 INK, MUTED, RULE = "#182531", "#52616c", "#d8dfe2"
@@ -45,7 +45,7 @@ def plot_presets(presets_path=DEFAULT_CSV, output=None):
         raise ValueError("Each run needs a positive step count and the standard held-out views for its scene")
     if output is None:
         adapter_id = re.sub("[^a-z0-9]", "", gpu.lower())
-        filename = ("mipnerf360_3k_presets.png" if presets_path.resolve() == ROOT / "docs/mipnerf360_3k_presets.csv"
+        filename = ("mipnerf360_3k_presets.png" if presets_path.resolve() == ROOT / "docs/data/mipnerf360_3k_presets.csv"
                     else f"mipnerf360-{adapter_id}-presets.png")
         output = ROOT / "assets" / filename
     means = {}

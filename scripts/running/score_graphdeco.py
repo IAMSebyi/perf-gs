@@ -38,7 +38,7 @@ def preset_rows(models, graphdeco, expected_gpu, *, quality_plus_only=False):
         raise ValueError(f"Preset benchmarks use Graphdeco {REFERENCE_COMMIT}, found {rev}")
     subprocess.run(["git", "-C", graphdeco, "diff", "--exit-code", "--quiet", "HEAD", "--",
                     "metrics.py", "utils/loss_utils.py", "utils/image_utils.py", "lpipsPyTorch"], check=True)
-    with (ROOT / "docs/mipnerf360_3k_presets.csv").open(newline="") as stream:
+    with (ROOT / "docs/data/mipnerf360_3k_presets.csv").open(newline="") as stream:
         reader = csv.DictReader(stream)
         reference = {(row["preset"], row["scene"]): row for row in reader}
         columns = reader.fieldnames

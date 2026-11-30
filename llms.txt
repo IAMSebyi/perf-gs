@@ -38,15 +38,15 @@
 
 ## Benchmark Data (CSV)
 
-- [RTX 4090 Presets CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4090_presets_current.csv): Per-scene Ultrafast, Balanced, and Quality measurements on Mip-NeRF 360.
-- [RTX 4090 Quality+ CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4090_qualityplus.csv): Per-scene Quality+ convergence runs on RTX 4090.
-- [RTX 4080 Presets CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4080_presets.csv): Per-scene Ultrafast, Balanced, and Quality runs (including Launch to synced PLY timings) on RTX 4080.
-- [RTX 4080 Quality+ CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4080_qualityplus.csv): Per-scene Quality+ convergence runs on RTX 4080.
-- [AMD RX 7900 XT Presets CSV](https://electronicarts.github.io/perf-gs/AMD_Radeon_RX_7900_XT_presets.csv): Per-scene Ultrafast, Balanced, and Quality measurements on AMD Radeon RX 7900 XT.
-- [AMD RX 7900 XT Quality+ CSV](https://electronicarts.github.io/perf-gs/AMD_Radeon_RX_7900_XT_qualityplus.csv): Per-scene Quality+ runs on AMD Radeon RX 7900 XT.
-- [RTX 4050 Laptop CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv): All 39 runs across Mip-NeRF 360, Tanks & Temples, and Deep Blending on a 6 GB / 30 W laptop GPU.
-- [LiteGS RTX 4080 CSV](https://electronicarts.github.io/perf-gs/mipnerf360_litegs_4080.csv): Same-GPU LiteGS measurements across all 9 Mip-NeRF 360 scenes.
-- [SAD-GS / SkipGS / FastGS-Big RTX 4080 CSV](https://electronicarts.github.io/perf-gs/mipnerf360_peers_4080.csv): Same-GPU external trainer measurements across all 9 Mip-NeRF 360 scenes.
+- [RTX 4090 Presets CSV](https://electronicarts.github.io/perf-gs/data/NVIDIA_GeForce_RTX_4090_presets_current.csv): Per-scene Ultrafast, Balanced, and Quality measurements on Mip-NeRF 360.
+- [RTX 4090 Quality+ CSV](https://electronicarts.github.io/perf-gs/data/NVIDIA_GeForce_RTX_4090_qualityplus.csv): Per-scene Quality+ convergence runs on RTX 4090.
+- [RTX 4080 Presets CSV](https://electronicarts.github.io/perf-gs/data/NVIDIA_GeForce_RTX_4080_presets.csv): Per-scene Ultrafast, Balanced, and Quality runs (including Launch to synced PLY timings) on RTX 4080.
+- [RTX 4080 Quality+ CSV](https://electronicarts.github.io/perf-gs/data/NVIDIA_GeForce_RTX_4080_qualityplus.csv): Per-scene Quality+ convergence runs on RTX 4080.
+- [AMD RX 7900 XT Presets CSV](https://electronicarts.github.io/perf-gs/data/AMD_Radeon_RX_7900_XT_presets.csv): Per-scene Ultrafast, Balanced, and Quality measurements on AMD Radeon RX 7900 XT.
+- [AMD RX 7900 XT Quality+ CSV](https://electronicarts.github.io/perf-gs/data/AMD_Radeon_RX_7900_XT_qualityplus.csv): Per-scene Quality+ runs on AMD Radeon RX 7900 XT.
+- [RTX 4050 Laptop CSV](https://electronicarts.github.io/perf-gs/data/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv): All 39 runs across Mip-NeRF 360, Tanks & Temples, and Deep Blending on a 6 GB / 30 W laptop GPU.
+- [LiteGS RTX 4080 CSV](https://electronicarts.github.io/perf-gs/data/mipnerf360_litegs_4080.csv): Same-GPU LiteGS measurements across all 9 Mip-NeRF 360 scenes.
+- [SAD-GS / SkipGS / FastGS-Big RTX 4080 CSV](https://electronicarts.github.io/perf-gs/data/mipnerf360_peers_4080.csv): Same-GPU external trainer measurements across all 9 Mip-NeRF 360 scenes.
 
 ## Architecture & Source
 

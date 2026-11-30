@@ -1,13 +1,12 @@
 # PERF-GS: 3DGS in 10 seconds
 
-**Open-source, cross-vendor 3D Gaussian Splatting (3DGS) trainer in Python and Slang - Vulkan and D3D12, no CUDA or PyTorch required.**
+**Efficient, extensible, dependency-free, low-memory 3D Gaussian Splatting training in Python and Slang. No CUDA or PyTorch required.**
 
 [![Project Page](https://img.shields.io/badge/Project-Page-blue.svg)](https://electronicarts.github.io/perf-gs/)
 [![Platforms: Windows and macOS](https://img.shields.io/badge/platforms-Windows%20%2B%20macOS-4A6B82)](#requirements)
 [![Languages: Python and Slang](https://img.shields.io/badge/languages-Python%20%2B%20Slang-CF7434)](#architecture-from-a-high-level)
 [![Backends: Vulkan and D3D12](https://img.shields.io/badge/backends-Vulkan%20%2B%20D3D12-355B3E)](#requirements)
 
-<<<<<<< HEAD
 PERF-GS is an open-source 3D Gaussian Splatting (3DGS) trainer built on Python and Slang that runs on NVIDIA, AMD, and Apple Silicon GPUs via Vulkan or Direct3D 12-no CUDA or PyTorch required. Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, train in seconds, and export standard PLY models.
 
 Across all nine Mip-NeRF 360 scenes on an **RTX 4090** (training loop mean, Graphdeco RGB8 evaluation), PERF-GS averages:
@@ -15,12 +14,7 @@ Across all nine Mip-NeRF 360 scenes on an **RTX 4090** (training loop mean, Grap
 - **27.40 dB in 15.91 s** (*Balanced*, 3,000 steps, **2.81 GiB** VRAM)
 - **27.90 dB in 22.68 s** (*Quality*, 3,500 steps)
 - **28.23 dB in 122.66 s** (*Quality+*, 29.84 dB on the 7-scene subset)
-=======
-Across the nine Mip-NeRF 360 scenes on an **RTX 4090**, PERF-GS averages:
-- **27.13 dB in 10.51 s** (*Ultrafast*)
-- **27.40 dB in 15.91 s** (*Balanced*)
-- **27.90 dB in 22.68 s** (*Quality*)
-- **28.23 dB in 122.66 s** (*Quality+*).
+
 
 To the best of our knowledge (as of November 2026), PERF-GS is the fastest open-source 3DGS trainer, outperforming [LiteGS](https://github.com/MooreThreads/LiteGS), [SAD-GS](https://github.com/LinjieLyu/SADGS), and [FastGS](https://github.com/fastgs/FastGS) in training speed with competitive or higher reconstruction quality and low VRAM usage (down to **2.80 GiB** with *Balanced* on a 6 GB RTX 4050 Laptop GPU).<br>
 Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, and train a 3DGS model with Slang on Vulkan or D3D12, no CUDA or PyTorch required :)<br>
@@ -84,7 +78,7 @@ python3 -m venv .venv
 
 MoltenVK lacks 64-bit buffer atomics, so PERF-GS automatically uses 32-bit fixed-point accumulators. Verified with a 3,000-step *Balanced* Truck run on Apple M2; other Apple Silicon generations and larger scenes are not yet benchmarked.
 
-![PERF-GS completed a 3,000-step Balanced truck reconstruction on Apple M2](docs/images/macos-moltenvk-truck.png)
+![PERF-GS completed a 3,000-step Balanced truck reconstruction on Apple M2](docs/assets/macos-moltenvk-truck.png)
 
 </details>
 
@@ -118,10 +112,10 @@ Quality metrics stay within **0.02 dB PSNR** (and **0.0005** SSIM / LPIPS) acros
 
 | GPU | Ultrafast | Balanced | Quality | Quality+ | Details |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **NVIDIA RTX 4090** *(24 GB)* | 10.51 s *(5.29 GiB)* | 15.91 s *(2.81 GiB)* | 22.68 s *(4.81 GiB)* | 122.66 s *(4.81 GiB)* | [CSV](docs/NVIDIA_GeForce_RTX_4090_presets_current.csv) · [Q+](docs/NVIDIA_GeForce_RTX_4090_qualityplus.csv) · [Repro](docs/benchmark-rtx4090.md) |
-| **NVIDIA RTX 4080** *(16 GB)* | 17.62 s *(5.29 GiB)* | 25.97 s *(2.80 GiB)* | 32.44 s *(4.80 GiB)* | 216.40 s *(4.80 GiB)* | [CSV](docs/NVIDIA_GeForce_RTX_4080_presets.csv) · [Q+](docs/NVIDIA_GeForce_RTX_4080_qualityplus.csv) |
-| **AMD RX 7900 XT** *(20 GB)* | 16.44 s *(5.41 GiB)* | 27.02 s *(2.85 GiB)* | 39.47 s *(4.85 GiB)* | 202.04 s *(4.85 GiB)* | [CSV](docs/AMD_Radeon_RX_7900_XT_presets.csv) · [Q+](docs/AMD_Radeon_RX_7900_XT_qualityplus.csv) |
-| **NVIDIA RTX 4050 Laptop** *(6 GB, 30 W)* | 90.50 s\* *(3.20 GiB)* | 139.88 s *(2.80 GiB)* | 191.41 s *(4.77 GiB)* | - | [CSV](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) · [Repro](docs/benchmark-rtx4050.md) |
+| **NVIDIA RTX 4090** *(24 GB)* | 10.51 s *(5.29 GiB)* | 15.91 s *(2.81 GiB)* | 22.68 s *(4.81 GiB)* | 122.66 s *(4.81 GiB)* | [CSV](docs/data/NVIDIA_GeForce_RTX_4090_presets_current.csv) · [Q+](docs/data/NVIDIA_GeForce_RTX_4090_qualityplus.csv) · [Repro](docs/benchmark-rtx4090.md) |
+| **NVIDIA RTX 4080** *(16 GB)* | 17.62 s *(5.29 GiB)* | 25.97 s *(2.80 GiB)* | 32.44 s *(4.80 GiB)* | 216.40 s *(4.80 GiB)* | [CSV](docs/data/NVIDIA_GeForce_RTX_4080_presets.csv) · [Q+](docs/data/NVIDIA_GeForce_RTX_4080_qualityplus.csv) |
+| **AMD RX 7900 XT** *(20 GB)* | 16.44 s *(5.41 GiB)* | 27.02 s *(2.85 GiB)* | 39.47 s *(4.85 GiB)* | 202.04 s *(4.85 GiB)* | [CSV](docs/data/AMD_Radeon_RX_7900_XT_presets.csv) · [Q+](docs/data/AMD_Radeon_RX_7900_XT_qualityplus.csv) |
+| **NVIDIA RTX 4050 Laptop** *(6 GB, 30 W)* | 90.50 s\* *(3.20 GiB)* | 139.88 s *(2.80 GiB)* | 191.41 s *(4.77 GiB)* | - | [CSV](docs/data/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) · [Repro](docs/benchmark-rtx4050.md) |
 
 *\*On the 6 GB RTX 4050 Laptop, Ultrafast streamed indoor images from RAM on Bonsai, Counter, Kitchen, and Room to fit the 4.49 GiB local VRAM budget (stock Ultrafast completed 5/9 scenes in 69.54 s avg.).*
 
@@ -145,7 +139,7 @@ All trainers below were measured headless on the **same RTX 4080 (16 GB)** acros
 | [SkipGS](https://github.com/ASU-ESIC-FAN-Lab/SkipGS) *(FastGS Standard)* | 30,000 | 184.26 s | - | 27.43 dB | 28.97 dB | - | CUDA (NVIDIA) |
 | [FastGS-Big](https://github.com/fastgs/FastGS) | 30,000 | 325.86 s | - | 27.83 dB | 29.44 dB | - | CUDA (NVIDIA) |
 
-*Train loop* covers optimization through final GPU sync (excluding loading, initialization, evaluation, and export); *Launch to PLY* measures process creation through disk-synced PLY export (dashes mark clocks not collected across all nine scenes). [Full trainer comparison, published cross-GPU baselines & reproduction patches](docs/benchmarks.md#rtx-4080-comparison) | [RTX 4080 CSV](docs/NVIDIA_GeForce_RTX_4080_presets.csv) | [LiteGS CSV](docs/mipnerf360_litegs_4080.csv) | [Peers CSV](docs/mipnerf360_peers_4080.csv)
+*Train loop* covers optimization through final GPU sync (excluding loading, initialization, evaluation, and export); *Launch to PLY* measures process creation through disk-synced PLY export (dashes mark clocks not collected across all nine scenes). [Full trainer comparison, published cross-GPU baselines & reproduction patches](docs/benchmarks.md#rtx-4080-comparison) | [RTX 4080 CSV](docs/data/NVIDIA_GeForce_RTX_4080_presets.csv) | [LiteGS CSV](docs/data/mipnerf360_litegs_4080.csv) | [Peers CSV](docs/data/mipnerf360_peers_4080.csv)
 
 <a id="rtx-4050-laptop-gpu"></a>
 <a id="rtx-4050-laptop-gpu-on-truck"></a>
@@ -164,7 +158,7 @@ All trainers below were measured headless on the **same RTX 4080 (16 GB)** acros
 | Deep Blending *(2 scenes)* | Balanced | 3,000 | 84.99 s | 29.91 dB | 0.9078 | 0.2585 | 1.70M | 2.73 GiB |
 | Deep Blending *(2 scenes)* | Quality | 3,500 | 115.19 s | 30.19 dB | 0.9114 | 0.2458 | 1.83M | 4.72 GiB |
 
-[All 39 measurements](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) | [System info](docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_system.txt) | [Reproduce](docs/benchmark-rtx4050.md) | [Truck telemetry](docs/benchmarks.md#truck-timing-and-memory)
+[All 39 measurements](docs/data/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) | [System info](docs/data/NVIDIA_GeForce_RTX_4050_Laptop_GPU_system.txt) | [Reproduce](docs/benchmark-rtx4050.md) | [Truck telemetry](docs/benchmarks.md#truck-timing-and-memory)
 
 </details>
 

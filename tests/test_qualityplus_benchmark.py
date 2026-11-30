@@ -11,9 +11,9 @@ from trainer.frontend.settings import preset_values
 
 
 def test_quality_plus_uses_nine_quality_camera_sets_and_requires_a_real_plateau(tmp_path, monkeypatch):
-    source = scorer.ROOT / "docs/mipnerf360_3k_presets.csv"
-    (tmp_path / "docs").mkdir()
-    shutil.copyfile(source, tmp_path / "docs" / source.name)
+    source = scorer.ROOT / "docs/data/mipnerf360_3k_presets.csv"
+    (tmp_path / "docs/data").mkdir(parents=True)
+    shutil.copyfile(source, tmp_path / "docs/data" / source.name)
     monkeypatch.setattr(scorer, "ROOT", tmp_path)
     monkeypatch.setattr(scorer.subprocess, "check_output", lambda *_a, **_k: scorer.REFERENCE_COMMIT)
     monkeypatch.setattr(scorer.subprocess, "run", lambda *_a, **_k: None)

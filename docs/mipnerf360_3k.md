@@ -2,7 +2,7 @@
 
 ## Reproduce the benchmark
 
-The RX 7900 XT, RTX 4080 and RTX 4090 have nine-scene measurements for the current presets. The NVIDIA cards also have results for the original 3,000-step recipes. Each per-scene row records the step count, training-loop time, Graphdeco image metrics, final splats and loop-end GPU memory. [Benchmark tables](benchmarks.md) · [RX 7900 XT CSV](AMD_Radeon_RX_7900_XT_presets.csv) · [Current RTX 4090 CSV](NVIDIA_GeForce_RTX_4090_presets_current.csv) · [Current RTX 4080 CSV](NVIDIA_GeForce_RTX_4080_presets.csv) · [Original RTX 4090 CSV](NVIDIA_GeForce_RTX_4090_presets.csv) · [Original RTX 4080 CSV](mipnerf360_3k_presets.csv)
+The RX 7900 XT, RTX 4080 and RTX 4090 have nine-scene measurements for the current presets. The NVIDIA cards also have results for the original 3,000-step recipes. Each per-scene row records the step count, training-loop time, Graphdeco image metrics, final splats and loop-end GPU memory. [Benchmark tables](benchmarks.md) · [RX 7900 XT CSV](data/AMD_Radeon_RX_7900_XT_presets.csv) · [Current RTX 4090 CSV](data/NVIDIA_GeForce_RTX_4090_presets_current.csv) · [Current RTX 4080 CSV](data/NVIDIA_GeForce_RTX_4080_presets.csv) · [Original RTX 4090 CSV](data/NVIDIA_GeForce_RTX_4090_presets.csv) · [Original RTX 4080 CSV](data/mipnerf360_3k_presets.csv)
 
 On Windows, use the benchmark driver from the repository root in the trainer’s Python environment. It verifies the Vulkan adapter, records the hardware and software, runs each preset and scores the saved renders with the pinned Graphdeco evaluator. The evaluator runs on the CPU when PyTorch has no CUDA device. [Environment and dataset setup](benchmark-rtx4090.md)
 
@@ -20,7 +20,7 @@ python scripts/running/eval_sweep.py --axis seed --values 42 --iters 3000 --name
 
 To score the model from a timed, training-only run, use `--no-evaluation --save-ply` as shown below. Then run `python scripts/running/prepare_graphdeco.py RUN MODEL --ply RUN/output.ply`, substituting the training directory for `RUN` and a fresh output directory for `MODEL`. The converter uses the training log and configuration, restores the PLY’s 3D filter, and renders the registered held-out cameras. Score it with `python scripts/running/score_graphdeco.py --graphdeco outputs/graphdeco_reference MODEL`. Replaying the original Quality preset’s 4,102,802-splat bicycle PLY at seed 42 reproduced all 76,261,050 RGB8 channel values across its 25 held-out views.
 
-Held-out cameras are indices 0, 8, 16, and so on in filename order. Training and stereo initialization use the other views. The benchmark scenes informed preset selection. Each model directory contains `results.json` and `per_view.json`. Aggregate the nine scene means with equal weight for each seed. The reference evaluates saved RGB8 images and passes values in [0, 1] to its VGG LPIPS implementation. The wrapper caches the reference VGG network between images. On one indoor and one outdoor held-out view, its PSNR, SSIM and LPIPS matched the standalone upstream script exactly. [Per-scene preset measurements](NVIDIA_GeForce_RTX_4080_presets.csv)
+Held-out cameras are indices 0, 8, 16, and so on in filename order. Training and stereo initialization use the other views. The benchmark scenes informed preset selection. Each model directory contains `results.json` and `per_view.json`. Aggregate the nine scene means with equal weight for each seed. The reference evaluates saved RGB8 images and passes values in [0, 1] to its VGG LPIPS implementation. The wrapper caches the reference VGG network between images. On one indoor and one outdoor held-out view, its PSNR, SSIM and LPIPS matched the standalone upstream script exactly. [Per-scene preset measurements](data/NVIDIA_GeForce_RTX_4080_presets.csv)
 
 For elapsed training time including process startup and final PLY export, run each scene in a fresh process and time it externally, using the same `--downsample` setting. Specify the scene path, preset and seed for each measurement. The example shows PowerShell timing for outdoor garden.
 
@@ -31,7 +31,7 @@ Measure-Command {
 }
 ```
 
-`Measure-Command` stops at process exit. The training log records the optimizer loop under `train_complete.train_wall_s`, and the benchmark CSV distinguishes model readiness, PLY closure, process exit and a completed file sync. In the clean training-only CLI, the writer closes the PLY before exit and the timing harness syncs it immediately afterward. The original RTX 4080 Quality run synced its PLY before scoring held-out views. Fresh processes may reuse filesystem and shader disk caches. Graphdeco’s `full_eval.py` times its training commands including model saves. [Per-scene timing boundaries](mipnerf360_3k_presets.csv) · [Upstream timing script](https://github.com/graphdeco-inria/gaussian-splatting/blob/54c035f7834b564019656c3e3fcc3646292f727d/full_eval.py)
+`Measure-Command` stops at process exit. The training log records the optimizer loop under `train_complete.train_wall_s`, and the benchmark CSV distinguishes model readiness, PLY closure, process exit and a completed file sync. In the clean training-only CLI, the writer closes the PLY before exit and the timing harness syncs it immediately afterward. The original RTX 4080 Quality run synced its PLY before scoring held-out views. Fresh processes may reuse filesystem and shader disk caches. Graphdeco’s `full_eval.py` times its training commands including model saves. [Per-scene timing boundaries](data/mipnerf360_3k_presets.csv) · [Upstream timing script](https://github.com/graphdeco-inria/gaussian-splatting/blob/54c035f7834b564019656c3e3fcc3646292f727d/full_eval.py)
 
 ### Compare LiteGS on the same GPU
 
@@ -78,7 +78,7 @@ python scripts/running/score_benchmark_renders.py --graphdeco outputs/graphdeco_
   --reference "$REFERENCE" --views "$MODEL/native_views.json" --output "$MODEL/heldout_rgb8.json"
 ```
 
-To plot another card, pass its fixed-budget CSV and optional Quality+ CSV together under `--presets`, and its external-method CSVs under `--baselines`, to `python scripts/plots/plot_method_frontiers.py`. The script checks the GPU, image dimensions and held-out counts before creating a card-specific image. [Fixed-budget data](NVIDIA_GeForce_RTX_4080_presets.csv) · [Quality+ data](NVIDIA_GeForce_RTX_4080_qualityplus.csv) · [LiteGS data](mipnerf360_litegs_4080.csv) · [Additional trainers](mipnerf360_peers_4080.csv)
+To plot another card, pass its fixed-budget CSV and optional Quality+ CSV together under `--presets`, and its external-method CSVs under `--baselines`, to `python scripts/plots/plot_method_frontiers.py`. The script checks the GPU, image dimensions and held-out counts before creating a card-specific image. [Fixed-budget data](data/NVIDIA_GeForce_RTX_4080_presets.csv) · [Quality+ data](data/NVIDIA_GeForce_RTX_4080_qualityplus.csv) · [LiteGS data](data/mipnerf360_litegs_4080.csv) · [Additional trainers](data/mipnerf360_peers_4080.csv)
 
 ## Camera response and PLY playback
 
@@ -107,8 +107,8 @@ PPISP also models the response curve, exposure and white balance. [PPISP, Sectio
 From the repository root, run the following commands with Matplotlib installed. They read the checked-in per-scene CSVs.
 
 ```sh
-python scripts/plots/plot_preset_results.py --presets docs/NVIDIA_GeForce_RTX_4090_presets_current.csv
-python scripts/plots/plot_preset_results.py --presets docs/NVIDIA_GeForce_RTX_4080_presets.csv
+python scripts/plots/plot_preset_results.py --presets docs/data/NVIDIA_GeForce_RTX_4090_presets_current.csv
+python scripts/plots/plot_preset_results.py --presets docs/data/NVIDIA_GeForce_RTX_4080_presets.csv
 python scripts/plots/plot_method_frontiers.py
 ```
 

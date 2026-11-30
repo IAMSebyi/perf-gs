@@ -1,10 +1,10 @@
 # Reproduce the RTX 4090 benchmark
 
-The benchmark measures training-loop time, held-out image quality, final splat count and loop-end GPU memory on all nine Mip-NeRF 360 scenes. The current sweep uses each preset's default step count. The original 3,000-step sweep provides the baseline for comparing Quality recipes. [RTX 4090 comparison](benchmarks.md#rtx-4090-presets) · [Current per-scene CSV](NVIDIA_GeForce_RTX_4090_presets_current.csv) · [Original per-scene CSV](NVIDIA_GeForce_RTX_4090_presets.csv)
+The benchmark measures training-loop time, held-out image quality, final splat count and loop-end GPU memory on all nine Mip-NeRF 360 scenes. The current sweep uses each preset's default step count. The original 3,000-step sweep provides the baseline for comparing Quality recipes. [RTX 4090 comparison](benchmarks.md#rtx-4090-presets) · [Current per-scene CSV](data/NVIDIA_GeForce_RTX_4090_presets_current.csv) · [Original per-scene CSV](data/NVIDIA_GeForce_RTX_4090_presets.csv)
 
-Quality+ runs each scene until training-view PSNR plateaus. Its CSV records the actual step count and held-out scores for each scene. The training-loop time includes the convergence checks. [Quality+ per-scene CSV](NVIDIA_GeForce_RTX_4090_qualityplus.csv)
+Quality+ runs each scene until training-view PSNR plateaus. Its CSV records the actual step count and held-out scores for each scene. The training-loop time includes the convergence checks. [Quality+ per-scene CSV](data/NVIDIA_GeForce_RTX_4090_qualityplus.csv)
 
-Run the commands from the repository root with the hub closed and the GPU idle. The published sweeps used the same RTX 4090 (24 GB) workstation with a 32-core Threadripper PRO 9975WX and Windows 11. [Current system record](NVIDIA_GeForce_RTX_4090_system_current.txt) · [Original system record](NVIDIA_GeForce_RTX_4090_system.txt)
+Run the commands from the repository root with the hub closed and the GPU idle. The published sweeps used the same RTX 4090 (24 GB) workstation with a 32-core Threadripper PRO 9975WX and Windows 11. [Current system record](data/NVIDIA_GeForce_RTX_4090_system_current.txt) · [Original system record](data/NVIDIA_GeForce_RTX_4090_system.txt)
 
 ## Set up once
 
@@ -38,14 +38,14 @@ The two commands write three files under `outputs/benchmarks/NVIDIA_GeForce_RTX_
 - `NVIDIA_GeForce_RTX_4090_qualityplus.csv` - one measured row per scene for Quality+.
 - `NVIDIA_GeForce_RTX_4090_system.txt` - workstation, driver, software versions and trainer revision.
 
-With Matplotlib installed, `python scripts/plots/plot_preset_results.py --presets docs/NVIDIA_GeForce_RTX_4090_presets_current.csv` prints the published means and regenerates the RTX 4090 chart. Pass the path to a new sweep's CSV to plot that run.
+With Matplotlib installed, `python scripts/plots/plot_preset_results.py --presets docs/data/NVIDIA_GeForce_RTX_4090_presets_current.csv` prints the published means and regenerates the RTX 4090 chart. Pass the path to a new sweep's CSV to plot that run.
 
 The convergence plot also reads training-view PSNR from the Quality+ run directories. To regenerate it from a fresh run, substitute its sweep name and CSV paths in the published command below.
 
 ```powershell
 python scripts/plots/plot_qualityplus_convergence.py `
-  --presets docs/NVIDIA_GeForce_RTX_4090_presets_current.csv `
-  --quality-plus docs/NVIDIA_GeForce_RTX_4090_qualityplus.csv `
+  --presets docs/data/NVIDIA_GeForce_RTX_4090_presets_current.csv `
+  --quality-plus docs/data/NVIDIA_GeForce_RTX_4090_qualityplus.csv `
   --sweep 'mip360_NVIDIA_GeForce_RTX_4090_d69f4f2f355f_1e76c2ccbdf5_quality+' `
   --output docs/assets/qualityplus-convergence-4090.png
 ```

@@ -8,7 +8,7 @@ The three fixed-budget presets cover 13 scenes from the 3DGS benchmark datasets.
 | Tanks & Temples | Train, Truck | Half resolution | 70 |
 | Deep Blending | DrJohnson, Playroom | Full resolution | 62 |
 
-Graphdeco scores RGB8 PSNR, SSIM and VGG LPIPS for each held-out image. Average the images within each scene, then average the scenes within each dataset with equal weights. VRAM in the results table is the trainer process's local GPU memory at loop end. [Per-scene measurements and settings](NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) · [Truck timing and memory investigation](benchmarks.md#truck-timing-and-memory)
+Graphdeco scores RGB8 PSNR, SSIM and VGG LPIPS for each held-out image. Average the images within each scene, then average the scenes within each dataset with equal weights. VRAM in the results table is the trainer process's local GPU memory at loop end. [Per-scene measurements and settings](data/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv) · [Truck timing and memory investigation](benchmarks.md#truck-timing-and-memory)
 
 ## Setup
 
@@ -30,7 +30,7 @@ Close the viewer and other GPU workloads. The CSV records the requested preset, 
 ```powershell
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $models = @()
-foreach ($row in (Import-Csv docs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv)) {
+foreach ($row in (Import-Csv docs/data/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv)) {
     $scene = $row.scene
     $group, $scale = switch -Regex ($scene) {
         '^(bicycle|garden|stump)$' { '360_v2', 4 }

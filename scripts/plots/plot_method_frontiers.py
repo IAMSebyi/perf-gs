@@ -166,9 +166,9 @@ def draw(points, gpu):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--presets", type=Path, nargs="+", default=[
-        ROOT / "docs/NVIDIA_GeForce_RTX_4080_presets.csv", ROOT / "docs/NVIDIA_GeForce_RTX_4080_qualityplus.csv"])
+        ROOT / "docs/data/NVIDIA_GeForce_RTX_4080_presets.csv", ROOT / "docs/data/NVIDIA_GeForce_RTX_4080_qualityplus.csv"])
     parser.add_argument("--baselines", "--litegs", nargs="+", type=Path,
-                        default=[ROOT / "docs/mipnerf360_litegs_4080.csv", ROOT / "docs/mipnerf360_peers_4080.csv"])
+                        default=[ROOT / "docs/data/mipnerf360_litegs_4080.csv", ROOT / "docs/data/mipnerf360_peers_4080.csv"])
     args = parser.parse_args()
     gpu, points = measurements(args.presets[0], args.baselines, args.presets[1:])
     adapter_id = re.sub("[^a-z0-9]", "", gpu.lower())
