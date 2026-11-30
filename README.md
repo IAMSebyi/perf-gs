@@ -16,9 +16,6 @@ Across all nine Mip-NeRF 360 scenes on an **RTX 4090** (training loop mean, Grap
 - **27.90 dB in 22.68 s** (*Quality*, 3,500 steps)
 - **28.23 dB in 122.66 s** (*Quality+*, 29.84 dB on the 7-scene subset)
 
-To the best of our knowledge (as of November 2026), PERF-GS is the fastest open-source 3DGS trainer, outperforming [LiteGS](https://github.com/MooreThreads/LiteGS), [SAD-GS](https://github.com/LinjieLyu/SADGS), and [FastGS](https://github.com/fastgs/FastGS) in training speed with competitive or higher reconstruction quality and low VRAM usage (down to **2.80 GiB** with *Balanced* on a 6 GB RTX 4050 Laptop GPU).<br>
-Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, and train a 3DGS model with Slang on Vulkan or D3D12, no CUDA or PyTorch required :)<br>
-
 To the best of our knowledge (as of November 2026), PERF-GS is the fastest open-source 3DGS trainer. On the same RTX 4080, *Quality* trains **1.8× faster than [LiteGS](https://github.com/MooreThreads/LiteGS)**, **4.9× faster than [SAD-GS](https://github.com/LinjieLyu/SADGS)**, **5.7× faster than [SkipGS](https://github.com/ASU-ESIC-FAN-Lab/SkipGS)**, and **10.0× faster than [FastGS-Big](https://github.com/fastgs/FastGS)** at higher 9-scene PSNR, while *Balanced* fits in **2.80 GiB** of VRAM on a 6 GB RTX 4050 Laptop GPU.
 
 [Quickstart](#quickstart) | [Benchmarks](#benchmarks) | [Trainer Comparison](#trainer-comparison) | [Reconstructions](#reconstructions) | [Design](#architecture-from-a-high-level)
