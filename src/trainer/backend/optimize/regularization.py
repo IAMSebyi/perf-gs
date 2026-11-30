@@ -8,19 +8,19 @@ import slangpy as spy
 
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import GradientResources, PrimitiveStorage
 from trainer.config.config import RegularizationConfig
 
 
-class Regularizer:
+class Regularizer(ComputePass):
     KERNELS = {"regularization": ("losses/regularization.slang", "addRegularization")}
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  primitive: PrimitiveStorage, gradients: GradientResources,
                  cluster_visible: spy.NDBuffer, config: RegularizationConfig,
                  capacity: int) -> None:
-        self._commands = commands
-        self._k = kernels.load(self.KERNELS)
+        super().__init__(commands, kernels)
         self._primitive = primitive
         self._gradients = gradients
         self._cluster_visible = cluster_visible
@@ -32,7 +32,7 @@ class Regularizer:
         if config.opacity_weight <= 0 and config.scale_weight <= 0:
             return
         grads = self._gradients.params
-        self._commands.dispatch(self._k.regularization, "regularization",
+        self._dispatch(self._k.regularization, "regularization",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,

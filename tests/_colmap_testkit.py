@@ -3,7 +3,7 @@
 """Builds a minimal on-disk COLMAP text model for tests.
 
 Shared so the loader tests and the hub-preview tests describe the same kind of
-scene — in particular an UNDISTORTED one, where every view has its own camera
+scene - in particular an UNDISTORTED one, where every view has its own camera
 record and sizes differ by a few pixels.
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-# (name, width, height, fx) — 3 views at 100x80 (the majority), 1 at 98x79.
+# (name, width, height, fx) - 3 views at 100x80 (the majority), 1 at 98x79.
 MIXED_VIEWS = [
     ("a.png", 100, 80, 120.0),
     ("b.png", 100, 80, 121.0),

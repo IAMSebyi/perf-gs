@@ -10,13 +10,15 @@ import slangpy as spy
 from trainer.backend.compute.fixed_point import fixed_point_format
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import (
     DensificationResources,
     GradientResources,
     PrimitiveStorage,
 )
 
-class DensifyStatistics:
+
+class DensifyStatistics(ComputePass):
     """Screen-gradient magnitude, visibility count and blend weight per splat."""
 
     KERNELS = {
@@ -28,8 +30,7 @@ class DensifyStatistics:
                  primitive: PrimitiveStorage, resources: DensificationResources,
                  gradients: GradientResources, cluster_visible: spy.NDBuffer,
                  capacity: int, width: int, height: int) -> None:
-        self._commands = commands
-        self._k = kernels.load(self.KERNELS)
+        super().__init__(commands, kernels)
         self._fixed_point = fixed_point_format(kernels.session)
         self._primitive = primitive
         self.resources = resources
@@ -41,7 +42,7 @@ class DensifyStatistics:
     def clear(self) -> None:
         """Start a new window (also required after any slot permutation)."""
         r = self.resources
-        self._commands.dispatch(self._k.clear, "clear_tracking",
+        self._dispatch(self._k.clear, "clear_tracking",
             thread_count=[self._capacity, 1, 1],
             grad_mean_2d_mag_accum=r.grad_mean_2d_mag.storage,
             visibility_count_accum=r.visibility_count.storage,
@@ -53,7 +54,7 @@ class DensifyStatistics:
     def accumulate(self) -> None:
         """Fold this step's screen gradient into the window and reset it."""
         r = self.resources
-        self._commands.dispatch(self._k.accumulate, "accumulate_iter",
+        self._dispatch(self._k.accumulate, "accumulate_iter",
             thread_count=[self._capacity, 1, 1],
             grad_2d_x_iter=self._gradients.screen_x.storage,
             grad_2d_y_iter=self._gradients.screen_y.storage,

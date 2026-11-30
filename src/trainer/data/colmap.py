@@ -160,7 +160,7 @@ def _parse_cameras_bin(path: Path) -> dict[int, dict]:
                 fx, fy, cx, cy = params
                 model = "PINHOLE"
             else:
-                # Skip unknown models — read param count from model table
+                # Skip unknown models - read param count from model table
                 num_params = {2: 4, 3: 5, 4: 5, 5: 12}.get(model_id, 4)
                 f.read(num_params * 8)
                 continue
@@ -279,7 +279,7 @@ def load_colmap(
         spread = ", ".join(f"{w}x{h}x{n}" for (w, h), n in
                            sorted(size_counts.items(), key=lambda kv: -kv[1]))
         print(f"[colmap] {len(size_counts)} native camera sizes in this model "
-              f"({spread}) — typical of an undistorted reconstruction. Rendering "
+              f"({spread}) - typical of an undistorted reconstruction. Rendering "
               f"at the most common size ({native_w}x{native_h}); the other "
               f"{len(imgs) - size_counts[(native_w, native_h)]} views are "
               f"resampled on load and keep their own intrinsics.")

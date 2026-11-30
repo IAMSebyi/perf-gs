@@ -63,7 +63,7 @@ def truncate(text: str, max_width: float) -> str:
 
 
 def elide_end(text: str, max_width: float) -> str:
-    """Drop the tail, ending with ``...`` — for text whose start identifies it."""
+    """Drop the tail, ending with ``...`` - for text whose start identifies it."""
     if fits(text, max_width):
         return text
     keep = truncate(text, max_width - width(ELLIPSIS))
@@ -71,7 +71,7 @@ def elide_end(text: str, max_width: float) -> str:
 
 
 def elide_start(text: str, max_width: float) -> str:
-    """Drop the head, starting with ``...`` — for paths, where the leaf matters."""
+    """Drop the head, starting with ``...`` - for paths, where the leaf matters."""
     if fits(text, max_width):
         return text
     budget = max_width - width(ELLIPSIS)
@@ -86,7 +86,7 @@ def elide_start(text: str, max_width: float) -> str:
 
 
 def elide_middle(text: str, max_width: float) -> str:
-    """Keep both ends, ``...`` in the middle — for long labels/identifiers."""
+    """Keep both ends, ``...`` in the middle - for long labels/identifiers."""
     if fits(text, max_width):
         return text
     budget = max_width - width(ELLIPSIS)

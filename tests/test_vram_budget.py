@@ -121,9 +121,8 @@ def test_streamed_structure_fields_match_resident_texture(device) -> None:
             type=spy.TextureType.texture_2d, format=spy.Format.rgba16_float,
             width=16, height=16,
             usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access)
-        batch = builder.runtime.command_batch("field")
-        builder.record_into(batch.encoder, target_texture, field)
-        builder.runtime.submit(batch)
+        with builder.commands.recording("field"):
+            builder.record(target_texture, field)
         builder.runtime.wait_for_idle()
         structure = field if mode == "resident" else builder
         pipeline.targets.select(target_texture if mode == "resident" else packed)

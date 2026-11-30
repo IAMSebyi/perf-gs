@@ -112,7 +112,7 @@ def reconstruct(tools: ReconTools, dataset_dir: str | Path, out_dir: str | Path,
         return out
     colmap = tools.resolve("colmap")
     if colmap is None:
-        progress("[recon] no colmap — press 'Set up recon tools' first")
+        progress("[recon] no colmap - press 'Set up recon tools' first")
         return None
 
     images = dataset / "images" if (dataset / "images").is_dir() else dataset

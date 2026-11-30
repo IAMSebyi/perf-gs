@@ -29,7 +29,7 @@ NVIDIA_VOLUME_NAME = "stbn_scalar_2Dx1Dx1D_128x128x64.npy"
 
 _FETCH_HINT = (
     "run `python scripts/data/download_stbn.py` to fetch it from "
-    "https://github.com/NVIDIA-RTX/STBN (NON-COMMERCIAL license — see the "
+    "https://github.com/NVIDIA-RTX/STBN (NON-COMMERCIAL license - see the "
     "script's docstring), or point --stbn-source file --stbn-file at your own "
     "scalar STBN volume")
 

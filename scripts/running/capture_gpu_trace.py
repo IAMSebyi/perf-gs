@@ -166,7 +166,7 @@ def main() -> int:
             print("[capture] Opened in Nsight Graphics.")
         else:
             print("[capture] Open it in standalone Nsight Graphics "
-                  "(File > Open) — no live process needed.")
+                  "(File > Open) - no live process needed.")
     else:
         print(f"[capture] ngfx.exe exited ({proc.returncode}) but no "
               f".ngfx-gputrace was written to {out_dir}.", file=sys.stderr)

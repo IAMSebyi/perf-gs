@@ -24,7 +24,7 @@ def _resolve(path: Path) -> Path:
         cand = path / "psnr_curve.json"
         if not cand.exists():
             raise FileNotFoundError(
-                f"no psnr_curve.json in {path} — was the run trained with --psnr-curve?")
+                f"no psnr_curve.json in {path} - was the run trained with --psnr-curve?")
         return cand
     return path
 
@@ -81,7 +81,7 @@ def main() -> None:
     scene_str = scenes[0] if len(scenes) == 1 else ", ".join(scenes)
     ax.set_xlabel("iteration")
     ax.set_ylabel("test PSNR sRGB (dB)")
-    ax.set_title(f"PSNR vs iteration — {scene_str}")
+    ax.set_title(f"PSNR vs iteration - {scene_str}")
     ax.grid(True, alpha=0.3)
     ax.legend(loc="lower right", fontsize=8)
     fig.tight_layout()

@@ -407,7 +407,7 @@ class TrainingHub:
         state.clear_session()
         if notify:
             state.notify("Session cleared", OK)
-        state.log("session cleared — drag another dataset onto the window")
+        state.log("session cleared - drag another dataset onto the window")
         print("[hub] session cleared")
 
     def _apply_hub_setup(self, setup) -> None:
@@ -439,7 +439,7 @@ class TrainingHub:
                      else "Tool install failed - see diagnostics",
                      OK if ready else ERROR)
         state.log("reconstruction tools ready" if ready
-                  else "tool setup failed — see the log above")
+                  else "tool setup failed - see the log above")
 
     def _hub_reconstruct(self, tools) -> None:
         """Run images -> COLMAP for the dropped dataset, with a determinate bar."""
@@ -510,6 +510,6 @@ class TrainingHub:
         state.result_initialized(int(shown))
         state.notify(f"{info.kind_label} loaded - {len(dataset.images)} images", OK)
         state.log(f"previewing {shown:,} SfM points from {len(dataset.images)} "
-                  f"cameras — press Train to start")
+                  f"cameras - press Train to start")
         print(f"[hub] previewing {shown:,} initial points from {scene_dir} "
               f"({time.time() - started:.1f}s)")

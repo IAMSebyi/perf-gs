@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import (
     AdamResources,
     GradientResources,
@@ -26,7 +27,7 @@ _BETA1 = 0.9
 _BETA2 = 0.999
 
 
-class AdamOptimizer:
+class AdamOptimizer(ComputePass):
     """Owns the Adam dispatches, the moments and the bias-correction step count."""
 
     KERNELS = {
@@ -43,8 +44,7 @@ class AdamOptimizer:
                  gradients: GradientResources, sh: SphericalHarmonicsResources | None,
                  cluster_visible: spy.NDBuffer, capacity: int,
                  width: int, height: int) -> None:
-        self._commands = commands
-        self._k = kernels.load(self.KERNELS)
+        super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
         self._gradients = gradients
@@ -57,21 +57,20 @@ class AdamOptimizer:
     def reset(self) -> None:
         self.step_count = 0
 
-    def step(self, lrs: AdamLRs, sh_degree: int) -> None:
+    def record(self, lrs: AdamLRs, sh_degree: int) -> None:
         self.step_count += 1
         bc1 = 1.0 - _BETA1 ** float(self.step_count)
         bc2 = 1.0 - _BETA2 ** float(self.step_count)
-        commands = self._commands
         count = self._primitive.active_count
         args = self._adam.dispatch_args
 
-        commands.dispatch(self._k.prepare_args, "adam_prepare_args",
+        self._dispatch(self._k.prepare_args, "adam_prepare_args",
             thread_count=[1, 1, 1],
             count_buf=count.storage,
             dispatch_args=args.storage,
             max_splats=self._capacity)
-        with commands.marker_group("adam_main"):
-            commands.dispatch_indirect(self._k.adam, "adam", args,
+        with self._marker_group("adam_main"):
+            self._dispatch_indirect(self._k.adam, "adam", args,
                 gaussians=self._primitive.values.storage,
                 adam_state=self._adam.state.storage,
                 num_gaussians_counter=count.storage,
@@ -93,8 +92,8 @@ class AdamOptimizer:
             return
         rest_floats = self._sh.rest_floats
         active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
-        with commands.marker_group("adam_rest"):
-            commands.dispatch_indirect(self._k.adam_rest, "adam_rest", args,
+        with self._marker_group("adam_rest"):
+            self._dispatch_indirect(self._k.adam_rest, "adam_rest", args,
                 features_rest=self._sh.features_rest.storage,
                 features_rest_grad=self._sh.features_rest_grad.storage,
                 adam_rest=self._sh.adam_rest.storage,
@@ -111,13 +110,13 @@ class AdamOptimizer:
 
     def clear_state(self) -> None:
         """Zero every moment (after a wholesale parameter replacement)."""
-        self._commands.dispatch(self._k.clear_state, "clear_adam_state",
+        self._dispatch(self._k.clear_state, "clear_adam_state",
             thread_count=[self._capacity, 1, 1],
             adam_state=self._adam.state.storage,
             max_splats=self._capacity)
         if self._sh is not None:
             count = self._capacity * self._sh.moment_planes
-            self._commands.dispatch(self._k.clear_uint, "clear_adam_rest",
+            self._dispatch(self._k.clear_uint, "clear_adam_rest",
                 thread_count=[count, 1, 1],
                 buffer=self._sh.adam_rest.storage, count=count)
 
@@ -127,7 +126,7 @@ class AdamOptimizer:
         Training steps never need it: projection and Adam reset what they consume.
         """
         for buffer in (*self._gradients.params.values(), *self._gradients.seeds.values()):
-            self._commands.dispatch(self._k.clear_grad, "grad_clear",
+            self._dispatch(self._k.clear_grad, "grad_clear",
                 thread_count=[self._capacity, 1, 1],
                 grad_buffer=buffer.storage,
                 max_splats=self._capacity)

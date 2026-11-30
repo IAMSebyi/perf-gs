@@ -34,9 +34,9 @@ Report **mean training-loop seconds per scene** and **Graphdeco RGB8 PSNR, SSIM 
 
 The two commands write three files under `outputs/benchmarks/NVIDIA_GeForce_RTX_4090/<revision>-<source hash>/`. The source hash includes local trainer and shader edits, so a patched checkout gets a separate run directory.
 
-- `NVIDIA_GeForce_RTX_4090_presets.csv` — one measured row per scene and fixed-budget preset.
-- `NVIDIA_GeForce_RTX_4090_qualityplus.csv` — one measured row per scene for Quality+.
-- `NVIDIA_GeForce_RTX_4090_system.txt` — workstation, driver, software versions and trainer revision.
+- `NVIDIA_GeForce_RTX_4090_presets.csv` - one measured row per scene and fixed-budget preset.
+- `NVIDIA_GeForce_RTX_4090_qualityplus.csv` - one measured row per scene for Quality+.
+- `NVIDIA_GeForce_RTX_4090_system.txt` - workstation, driver, software versions and trainer revision.
 
 With Matplotlib installed, `python scripts/plots/plot_preset_results.py --presets docs/NVIDIA_GeForce_RTX_4090_presets_current.csv` prints the published means and regenerates the RTX 4090 chart. Pass the path to a new sweep's CSV to plot that run.
 

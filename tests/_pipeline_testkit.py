@@ -70,7 +70,7 @@ class TestPipeline(TrainingPipeline):
             self.record_loss(contextual)
             self.record_backward(contextual)
             self.regularizer.record()
-            self.optimizer.step(lrs, adam_degree)
+            self.optimizer.record(lrs, adam_degree)
 
     def run_backward(self, structure_tensor=None, structure_kwargs: dict | None = None,
                      stbn: StbnVariables | None = None) -> None:

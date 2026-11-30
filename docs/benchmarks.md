@@ -130,8 +130,8 @@ The updated **Quality** preset averaged **27.90 dB in 32.44 s** on the RTX 4080 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Ultrafast | 3,000 | 17.62 s | 31.28 s | 27.13 dB | 0.7936 | 0.2567 | 5.29 GiB |
 | Balanced | 3,000 | 25.97 s | 41.30 s | 27.39 dB | 0.8143 | 0.2229 | 2.80 GiB |
-| **Quality** | **3,500** | **32.44 s** | — | **27.90 dB** | **0.8286** | **0.1997** | **4.80 GiB** |
-| Quality+ | 17,536 avg. | 216.40 s | — | 28.225 dB | 0.8316 | 0.1907 | 4.80 GiB |
+| **Quality** | **3,500** | **32.44 s** | - | **27.90 dB** | **0.8286** | **0.1997** | **4.80 GiB** |
+| Quality+ | 17,536 avg. | 216.40 s | - | 28.225 dB | 0.8316 | 0.1907 | 4.80 GiB |
 | Quality (previous) | 3,000 | 33.85 s | 49.56 s | 27.78 dB | 0.8275 | 0.2011 | 6.13 GiB |
 
 **Quality+** ran the same Quality schedule for 3,500 updates, then refined its existing splats until training-view PSNR plateaued. All nine scenes reached that stop at seed 42. Against the published 4080 Quality runs, mean held-out PSNR increased by **0.704 dB indoors** and **0.023 dB outdoors**. Six scenes gained PSNR, seven gained SSIM and all nine improved VGG LPIPS. The mean loop took 6.67× as long, including convergence checks. Bicycle and Room informed development. [Per-scene results](NVIDIA_GeForce_RTX_4080_qualityplus.csv) · [Convergence plot](../assets/qualityplus-convergence-4080.png) · [Stopping rule](usage.md#quality-convergence)
@@ -164,10 +164,10 @@ The transmittance multiplier improved LPIPS on seven scenes and lowered PSNR on 
 
 | Preset | Setup + train loop | Launch to model | Launch to closed PLY | Launch to exit | Launch to synced PLY | Gaussians |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ultrafast | — | 28.30 s | 30.38 s | 31.24 s | 31.28 s | 1.43 M |
-| Balanced | — | 36.32 s | 40.39 s | 41.24 s | 41.30 s | 2.07 M |
-| Quality | — | — | — | — | — | 2.11 M |
-| Quality (previous) | 41.25 s | 43.57 s | — | — | 49.56 s | 3.08 M |
+| Ultrafast | - | 28.30 s | 30.38 s | 31.24 s | 31.28 s | 1.43 M |
+| Balanced | - | 36.32 s | 40.39 s | 41.24 s | 41.30 s | 2.07 M |
+| Quality | - | - | - | - | - | 2.11 M |
+| Quality (previous) | 41.25 s | 43.57 s | - | - | 49.56 s | 3.08 M |
 
 The train loop starts after image loading, stereo initialization and target setup. Launch clocks start at process creation. “Launch to model” ends when the trained Gaussians are ready, before export. “Launch to saved PLY” ends at disk sync. The ultrafast and balanced writers closed the file before process exit, and the timing harness synced it just afterward. The previous Quality sweep synced the PLY before held-out evaluation. Dashes mark clocks without observations on all nine scenes.
 
@@ -204,14 +204,18 @@ On Bicycle, Balanced finished 3,000 steps with 2.49M Gaussians and buffers sized
 
 The dashed line connects configurations that improve on the best PSNR reached at a shorter training time. Each horizontal tick doubles the training-loop budget. Quality+ extends the curve to 28.225 dB at 216.40 s on the same card. [Quality+ per-scene measurements](NVIDIA_GeForce_RTX_4080_qualityplus.csv)
 
-| External trainer | Recipe | Mean train loop | Mean PSNR |
-| --- | --- | ---: | ---: |
-| LiteGS | Aggressive, 1M target splats, 10,000 requested steps | 59.27 s | 27.58 dB |
-| SAD-GS | 3,000 steps, float32 structure maps cached in system RAM | 159.21 s | 27.19 dB |
-| SkipGS on FastGS Standard | 30,000 steps, backward skipping from step 15,000 | 184.26 s | 27.43 dB |
-| FastGS-Big | 30,000 steps, authors’ per-scene Big settings | 325.86 s | 27.83 dB |
+| Trainer | Recipe | Mean train loop ↓ | Launch to PLY ↓ | Mean PSNR (9 scenes) ↑ | Mean PSNR (7 scenes) ↑ | End VRAM | Backend |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **PERF-GS Ultrafast** | 3,000 steps, SH2, 25% STBN pixel sampling | **17.62 s** | 31.28 s | 27.13 dB | 28.52 dB | 5.29 GiB | Vulkan (Windows) |
+| **PERF-GS Balanced** | 3,000 steps, SH2, streamed photos | **25.97 s** | 41.30 s | 27.39 dB | 28.81 dB | **2.80 GiB** | Vulkan (Windows) |
+| **PERF-GS Quality** | 3,500 steps, SH3, 75% removal-cost trim | **32.44 s** | - | **27.90 dB** | **29.40 dB** | 4.80 GiB | Vulkan (Windows) |
+| **PERF-GS Quality+** | 17,536 avg. steps, convergence stop | 216.40 s | - | **28.23 dB** | **29.83 dB** | 4.80 GiB | Vulkan (Windows) |
+| LiteGS | Aggressive, 1M target splats, 10,000 requested steps | 59.27 s | - | 27.58 dB | 29.04 dB | - | CUDA (WSL2) |
+| SAD-GS | 3,000 steps, float32 structure maps cached in system RAM | 159.21 s | - | 27.19 dB | 28.66 dB | - | CUDA (WSL2) |
+| SkipGS on FastGS Standard | 30,000 steps, backward skipping from step 15,000 | 184.26 s | - | 27.43 dB | 28.97 dB | - | CUDA (WSL2) |
+| FastGS-Big | 30,000 steps, authors’ per-scene Big settings | 325.86 s | - | 27.83 dB | 29.44 dB | - | CUDA (WSL2) |
 
-In these runs, PERF-GS Quality scored **27.8992 dB in 32.44 s** and FastGS-Big scored **27.8345 dB in 325.86 s**. LiteGS completes whole passes through the training views, yielding 9,760–9,982 updates across scenes. SAD-GS uses two views per indoor iteration and one outdoors. Transfers from its host cache count toward the loop. On bicycle, a densification step spilled into shared GPU memory on this 16 GB card.
+In these runs, PERF-GS Quality scored **27.8992 dB in 32.44 s** and FastGS-Big scored **27.8345 dB in 325.86 s** (10.0× faster loop time at +0.06 dB higher 9-scene PSNR; 1.8× faster than LiteGS at +0.32 dB). LiteGS completes whole passes through the training views, yielding 9,760–9,982 updates across scenes. SAD-GS uses two views per indoor iteration and one outdoors. Transfers from its host cache count toward the loop. On bicycle, a densification step spilled into shared GPU memory on this 16 GB card.
 
 SkipGS uses FastGS Standard’s densification settings. It skipped 50,426 of 135,009 backward passes from its activation point across the nine scenes. FastGS-Big uses a different densification recipe.
 

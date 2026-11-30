@@ -13,12 +13,13 @@ from trainer.backend.compute.execution import (
 )
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import ScanResources, SortResources
 
 _RADIX_SCAN_DIM = 128
 
 
-class PrefixScan:
+class PrefixScan(ComputePass):
     """Three-level exclusive scan of up to ``SCAN_BLOCK_SIZE**3`` uints."""
 
     KERNELS = {
@@ -29,8 +30,7 @@ class PrefixScan:
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary,
                  resources: ScanResources) -> None:
-        self._commands = commands
-        self._k = kernels.load(self.KERNELS)
+        super().__init__(commands, kernels)
         self.resources = resources
 
     def scan(self, n: int, in_buf: spy.NDBuffer, out_buf: spy.NDBuffer | None = None,
@@ -43,39 +43,38 @@ class PrefixScan:
         if total_buf is None:
             total_buf = self.resources.total
         block_sums = self.resources.block_sums
-        dispatch = self._commands.dispatch
 
         num_blocks = max(1, (n + SCAN_BLOCK_SIZE - 1) // SCAN_BLOCK_SIZE)
-        dispatch(self._k.scan_block, "scan_block",
-                 thread_count=[num_blocks * SCAN_BLOCK_SIZE, 1, 1],
-                 in_buf=in_buf.storage, out_buf=out_buf.storage,
-                 block_sums=block_sums.storage, n=n)
+        self._dispatch(self._k.scan_block, "scan_block",
+                       thread_count=[num_blocks * SCAN_BLOCK_SIZE, 1, 1],
+                       in_buf=in_buf.storage, out_buf=out_buf.storage,
+                       block_sums=block_sums.storage, n=n)
         if num_blocks <= SCAN_BLOCK_SIZE:
-            dispatch(self._k.scan_block_sums, "scan_block_sums",
-                     thread_count=[SCAN_BLOCK_SIZE, 1, 1],
-                     block_sums=block_sums.storage, total_out=total_buf.storage,
-                     num_blocks=num_blocks)
+            self._dispatch(self._k.scan_block_sums, "scan_block_sums",
+                           thread_count=[SCAN_BLOCK_SIZE, 1, 1],
+                           block_sums=block_sums.storage, total_out=total_buf.storage,
+                           num_blocks=num_blocks)
         else:
             block_sums_l2 = self.resources.block_sums_l2
             num_l2_blocks = max(1, (num_blocks + SCAN_BLOCK_SIZE - 1) // SCAN_BLOCK_SIZE)
-            dispatch(self._k.scan_block, "scan_block",
-                     thread_count=[num_l2_blocks * SCAN_BLOCK_SIZE, 1, 1],
-                     in_buf=block_sums.storage, out_buf=block_sums.storage,
-                     block_sums=block_sums_l2.storage, n=num_blocks)
-            dispatch(self._k.scan_block_sums, "scan_block_sums",
-                     thread_count=[SCAN_BLOCK_SIZE, 1, 1],
-                     block_sums=block_sums_l2.storage, total_out=total_buf.storage,
-                     num_blocks=num_l2_blocks)
-            dispatch(self._k.add_block_offsets, "add_block_offsets",
-                     thread_count=[num_l2_blocks * SCAN_BLOCK_SIZE, 1, 1],
-                     out_buf=block_sums.storage, block_sums=block_sums_l2.storage,
-                     n=num_blocks)
-        dispatch(self._k.add_block_offsets, "add_block_offsets",
-                 thread_count=[num_blocks * SCAN_BLOCK_SIZE, 1, 1],
-                 out_buf=out_buf.storage, block_sums=block_sums.storage, n=n)
+            self._dispatch(self._k.scan_block, "scan_block",
+                           thread_count=[num_l2_blocks * SCAN_BLOCK_SIZE, 1, 1],
+                           in_buf=block_sums.storage, out_buf=block_sums.storage,
+                           block_sums=block_sums_l2.storage, n=num_blocks)
+            self._dispatch(self._k.scan_block_sums, "scan_block_sums",
+                           thread_count=[SCAN_BLOCK_SIZE, 1, 1],
+                           block_sums=block_sums_l2.storage, total_out=total_buf.storage,
+                           num_blocks=num_l2_blocks)
+            self._dispatch(self._k.add_block_offsets, "add_block_offsets",
+                           thread_count=[num_l2_blocks * SCAN_BLOCK_SIZE, 1, 1],
+                           out_buf=block_sums.storage, block_sums=block_sums_l2.storage,
+                           n=num_blocks)
+        self._dispatch(self._k.add_block_offsets, "add_block_offsets",
+                       thread_count=[num_blocks * SCAN_BLOCK_SIZE, 1, 1],
+                       out_buf=out_buf.storage, block_sums=block_sums.storage, n=n)
 
 
-class RadixSort:
+class RadixSort(ComputePass):
     """GPU-counted LSD radix sort of (64-bit key, uint value) pairs.
 
     Port of GPUSorting's DeviceRadixSort (MIT); upsweep/downsweep launch only live partitions.
@@ -91,8 +90,7 @@ class RadixSort:
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary,
                  resources: SortResources) -> None:
-        self._commands = commands
-        self._k = kernels.load(self.KERNELS)
+        super().__init__(commands, kernels)
         self.resources = resources
 
     def sort(self, count: spy.NDBuffer, key_bits: int = 64
@@ -103,28 +101,27 @@ class RadixSort:
         most 32 bits live in ``keys_lo`` alone; ``keys_hi`` is then left untouched.
         """
         r = self.resources
-        commands = self._commands
         src = (r.keys_lo, r.keys_hi, r.values)
         dst = (r.keys_lo_alt, r.keys_hi_alt, r.values_alt)
         max_blocks = (r.capacity + RADIX_PART_SIZE - 1) // RADIX_PART_SIZE
         key_words = 1 if key_bits <= 32 else 2
 
-        commands.dispatch(self._k.prepare_dispatch, "radix_prepare_dispatch",
+        self._dispatch(self._k.prepare_dispatch, "radix_prepare_dispatch",
             thread_count=[1, 1, 1],
             n_buf=count.storage,
             dispatch_args=r.dispatch_args.storage,
             sort_stats=r.stats.storage,
             max_blocks=max_blocks,
             max_sort_pairs=r.capacity)
-        commands.dispatch(self._k.init_global_hist, "radix_init_global_hist",
+        self._dispatch(self._k.init_global_hist, "radix_init_global_hist",
             thread_count=[RADIX_GLOBAL_HIST_SIZE, 1, 1],
             b_global_hist=r.global_hist.storage)
 
         for pass_idx in range((key_bits + 7) // 8):
             radix_shift = (pass_idx % 4) * 8
             key_word = 0 if pass_idx < 4 else 1
-            with commands.marker_group(f"pass_{pass_idx}"):
-                commands.dispatch_indirect(self._k.upsweep, "radix_upsweep",
+            with self._marker_group(f"pass_{pass_idx}"):
+                self._dispatch_indirect(self._k.upsweep, "radix_upsweep",
                     r.dispatch_args,
                     keys_lo=src[0].storage, keys_hi=src[1].storage,
                     b_pass_hist=r.pass_hist.storage,
@@ -132,12 +129,12 @@ class RadixSort:
                     n_buf=count.storage,
                     radix_shift=radix_shift, key_word=key_word,
                     pass_idx=pass_idx, max_blocks=max_blocks)
-                commands.dispatch(self._k.scan, "radix_scan",
+                self._dispatch(self._k.scan, "radix_scan",
                     thread_count=[256 * _RADIX_SCAN_DIM, 1, 1],
                     b_pass_hist=r.pass_hist.storage,
                     n_buf=count.storage,
                     max_blocks=max_blocks)
-                commands.dispatch_indirect(self._k.downsweep, "radix_downsweep",
+                self._dispatch_indirect(self._k.downsweep, "radix_downsweep",
                     r.dispatch_args,
                     keys_lo_in=src[0].storage, keys_hi_in=src[1].storage,
                     values_in=src[2].storage,

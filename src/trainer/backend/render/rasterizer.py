@@ -11,6 +11,7 @@ from trainer.backend.compute.algorithms import PrefixScan, RadixSort
 from trainer.backend.compute.execution import CLUSTER_SIZE, TILE_HEIGHT, TILE_WIDTH
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import (
     PrimitiveStorage,
     RasterResources,
@@ -23,7 +24,7 @@ from trainer.data.dataset import Camera
 _CAMERA_BYTES = 144   # CameraData: two 4x4 matrices + image size, padded to 16 bytes
 
 
-class Rasterizer:
+class Rasterizer(ComputePass):
     """Projects, bins, depth-sorts and blends the splats of one view.
 
     Splats are depth-sorted once and their tile pairs emitted front to back, so the pair sort
@@ -54,10 +55,12 @@ class Rasterizer:
                  scan: PrefixScan, sort: RadixSort, config: RasterConfig,
                  width: int, height: int, num_tiles_x: int, num_tiles_y: int,
                  capacity: int) -> None:
-        self._commands = commands
-        self._k = kernels.load({**self.KERNELS,
-                                **(self.SH_KERNELS if sh is not None else {}),
-                                **(self.CULL_KERNELS if config.cluster_cull else {})})
+        extra = []
+        if sh is not None:
+            extra.append(self.SH_KERNELS)
+        if config.cluster_cull:
+            extra.append(self.CULL_KERNELS)
+        super().__init__(commands, kernels, extra_kernels=extra)
         self._primitive = primitive
         self.raster = raster
         self._sh = sh
@@ -96,17 +99,17 @@ class Rasterizer:
 
     def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
         self.upload_camera(camera)
-        commands, k, r = self._commands, self._k, self.raster
+        k, r = self._k, self.raster
         primitive, config = self._primitive, self.config
         num_tiles, capacity = self.num_tiles, self._capacity
 
-        with commands.marker_group("clear"):
-            commands.dispatch(k.clear_textures, "clear_textures",
+        with self._marker_group("clear"):
+            self._dispatch(k.clear_textures, "clear_textures",
                 thread_count=[self.width, self.height, 1],
                 output_image=r.output_image,
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 frame_dim=spy.uint2(self.width, self.height))
-            commands.dispatch(k.clear_tile_ranges, "clear_tile_ranges",
+            self._dispatch(k.clear_tile_ranges, "clear_tile_ranges",
                 thread_count=[num_tiles, 1, 1],
                 tile_start=r.tile_start.storage,
                 tile_end=r.tile_end.storage,
@@ -114,8 +117,8 @@ class Rasterizer:
 
         if config.cluster_cull:
             num_clusters = (capacity + CLUSTER_SIZE - 1) // CLUSTER_SIZE
-            with commands.marker_group("cluster_cull"):
-                commands.dispatch(k.build_cluster_aabb, "build_cluster_aabb",
+            with self._marker_group("cluster_cull"):
+                self._dispatch(k.build_cluster_aabb, "build_cluster_aabb",
                     thread_count=[num_clusters * CLUSTER_SIZE, 1, 1],
                     gaussians=primitive.values.storage,
                     num_gaussians_counter=primitive.active_count.storage,
@@ -123,7 +126,7 @@ class Rasterizer:
                     cluster_aabb_max=r.cluster_aabb_max.storage,
                     max_splats=capacity,
                     num_clusters=num_clusters)
-                commands.dispatch(k.cull_clusters_frustum, "cull_clusters_frustum",
+                self._dispatch(k.cull_clusters_frustum, "cull_clusters_frustum",
                     thread_count=[num_clusters, 1, 1],
                     cluster_aabb_min=r.cluster_aabb_min.storage,
                     cluster_aabb_max=r.cluster_aabb_max.storage,
@@ -131,8 +134,8 @@ class Rasterizer:
                     cluster_visible=r.cluster_visible.storage,
                     num_clusters=num_clusters)
 
-        with commands.marker_group("bin_count"):
-            commands.dispatch(k.bin_count, "bin_count",
+        with self._marker_group("bin_count"):
+            self._dispatch(k.bin_count, "bin_count",
                 thread_count=[capacity, 1, 1],
                 gaussians=primitive.values.storage,
                 num_gaussians_counter=primitive.active_count.storage,
@@ -151,8 +154,8 @@ class Rasterizer:
                 max_splats=capacity)
 
         if self._sh is not None:
-            with commands.marker_group("sh_forward"):
-                commands.dispatch(k.sh_forward, "sh_forward",
+            with self._marker_group("sh_forward"):
+                self._dispatch(k.sh_forward, "sh_forward",
                     thread_count=[capacity, 1, 1],
                     gaussians=primitive.values.storage,
                     num_gaussians_counter=primitive.active_count.storage,
@@ -164,9 +167,9 @@ class Rasterizer:
                     rest_floats=self._sh.rest_floats,
                     max_splats=capacity)
 
-        with commands.marker_group("depth_sort"):
+        with self._marker_group("depth_sort"):
             _, _, depth_sorted_ids = self._depth_sort.sort(r.depth_count, key_bits=32)
-            commands.dispatch(k.gather_tile_counts, "gather_tile_counts",
+            self._dispatch(k.gather_tile_counts, "gather_tile_counts",
                 thread_count=[capacity, 1, 1],
                 depth_sorted_ids=depth_sorted_ids.storage,
                 depth_count=r.depth_count.storage,
@@ -174,18 +177,18 @@ class Rasterizer:
                 tile_count_by_depth=r.tile_count_by_depth.storage,
                 max_splats=capacity)
 
-        with commands.marker_group("scan_tile_offsets"):
+        with self._marker_group("scan_tile_offsets"):
             self._scan.scan(n=capacity, in_buf=r.tile_count_by_depth,
                             out_buf=r.pair_offset_by_depth)
 
         pairs = self._sort.resources
         pair_count = self._scan.resources.total
-        with commands.marker_group("bin_emit"):
+        with self._marker_group("bin_emit"):
             args = r.depth_sort.dispatch_args  # depth sort is finished for this frame
-            commands.dispatch(k.prepare_pair_args, "pair_dispatch_args", thread_count=[1, 1, 1],
+            self._dispatch(k.prepare_pair_args, "pair_dispatch_args", thread_count=[1, 1, 1],
                 count_buf=pair_count.storage, dispatch_args=args.storage,
                 record_words=1, max_splats=pairs.capacity)
-            commands.dispatch_indirect(k.bin_emit, "bin_emit", args,
+            self._dispatch_indirect(k.bin_emit, "bin_emit", args,
                 blend_data=r.blend_data.storage,
                 camera=self.camera_buffer,
                 depth_sorted_ids=depth_sorted_ids.storage,
@@ -196,13 +199,13 @@ class Rasterizer:
                 values=pairs.values.storage,
                 max_sort_pairs=pairs.capacity)
 
-        with commands.marker_group("radix_sort"):
+        with self._marker_group("radix_sort"):
             # Pairs arrive front to back, so the stable sort only needs the tile index's bits.
             tile_bits = max(1, (num_tiles - 1).bit_length())
             sorted_tiles, _, sorted_values = self._sort.sort(pair_count, key_bits=tile_bits)
 
-        with commands.marker_group("identify_tile_ranges"):
-            commands.dispatch_indirect(k.identify_tile_ranges, "identify_tile_ranges", args,
+        with self._marker_group("identify_tile_ranges"):
+            self._dispatch_indirect(k.identify_tile_ranges, "identify_tile_ranges", args,
                 tile_keys=sorted_tiles.storage,
                 tile_start=r.tile_start.storage,
                 tile_end=r.tile_end.storage,
@@ -210,8 +213,8 @@ class Rasterizer:
                 num_tiles=num_tiles)
         self.sorted_values = sorted_values
 
-        with commands.marker_group("bucket_scan"):
-            commands.dispatch(k.bucket_count, "bucket_count",
+        with self._marker_group("bucket_scan"):
+            self._dispatch(k.bucket_count, "bucket_count",
                 thread_count=[num_tiles, 1, 1],
                 tile_start=r.tile_start.storage,
                 tile_end=r.tile_end.storage,
@@ -220,9 +223,9 @@ class Rasterizer:
             self._scan.scan(n=num_tiles, in_buf=r.bucket_count,
                             out_buf=r.bucket_offsets, total_buf=r.bucket_offset_total)
 
-        with commands.marker_group("rasterize"):
+        with self._marker_group("rasterize"):
             # One warp per tile, two pixels per lane, two vertically adjacent tiles per workgroup.
-            commands.dispatch(k.forward, "forward",
+            self._dispatch(k.forward, "forward",
                 thread_count=[self.num_tiles_x * TILE_WIDTH,
                               (self.num_tiles_y + 1) // 2 * TILE_HEIGHT, 1],
                 blend_data=r.blend_data.storage,

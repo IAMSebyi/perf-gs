@@ -34,7 +34,7 @@ def ellipsis(period: float = 1.2, clock: Callable[[], float] = time.monotonic) -
 
 
 def badge(text: str) -> str:
-    """``[ RUNNING ]`` — the strongest emphasis this toolkit allows."""
+    """``[ RUNNING ]`` - the strongest emphasis this toolkit allows."""
     return f"[ {text} ]"
 
 
@@ -62,7 +62,7 @@ def note(panel: Panel, text, *, lines: int = 2, visible=None) -> None:
 
 def status_line(panel: Panel, state: Callable[[], str], detail: Callable[[], str],
                 *, visible=None) -> None:
-    """``[ STATE ]  detail`` — the header of any section that has a lifecycle."""
+    """``[ STATE ]  detail`` - the header of any section that has a lifecycle."""
     panel.text(lambda: f"{badge(state())}  {detail()}", lines=2, visible=visible)
 
 

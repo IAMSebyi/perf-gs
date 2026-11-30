@@ -71,7 +71,7 @@ def plot_presets(presets_path=DEFAULT_CSV, output=None):
         for key in ("setup_plus_train_loop_s", "launch_to_model_s", "launch_to_closed_ply_s",
                     "launch_to_process_exit_s", "launch_to_synced_ply_s"):
             values = [float(r[key]) for r in selected if r.get(key)]
-            clocks.append(f"{fmean(values):.2f} s" if len(values) == len(selected) else "—")
+            clocks.append(f"{fmean(values):.2f} s" if len(values) == len(selected) else "-")
         summaries.append(f"| {preset.title()} | {avg['train_loop_s']:.2f} s | {clocks[-1]} | "
                          f"{avg['psnr_db']:.2f} dB | {avg['ssim']:.4f} | {avg['vgg_lpips']:.4f} |")
         splats = fmean(int(r["final_gaussians"]) for r in selected) / 1e6

@@ -16,6 +16,7 @@ from trainer.backend.compute.gpu import CommandRecorder, GpuRuntime
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.densify.morton import MortonReorder
 from trainer.backend.densify.opacity import OpacityReset
+from trainer.backend.densify.removal import RemovalPruner
 from trainer.backend.densify.simple_densifier import SimpleDensifier
 from trainer.backend.densify.statistics import DensifyStatistics
 from trainer.backend.densify.structure_densifier import StructureDensifier
@@ -177,6 +178,7 @@ class TrainingPipeline:
         self.targets = self.loss = self.backward = self.regularizer = None
         self.optimizer = self.densify_stats = self.mip_filter = self.opacity_reset = None
         self.simple_densifier = self.structure_densifier = self.morton = None
+        self.removal_pruner = None
         if self.viewer_only:
             return
 
@@ -211,7 +213,7 @@ class TrainingPipeline:
         self.simple_densifier = SimpleDensifier(
             commands, kernels, primitive=b.primitive, adam=b.adam,
             resources=b.densification, eta=b.eta, sh=b.sh, scan=self.scan, arena=arena,
-            width=self.width, height=self.height, max_primitives=capacity)
+            width=self.width, height=self.height, capacity=capacity)
         if b.eta is not None:
             self.structure_densifier = StructureDensifier(
                 commands, kernels, primitive=b.primitive, adam=b.adam,
@@ -222,6 +224,10 @@ class TrainingPipeline:
         self.morton = MortonReorder(
             commands, kernels, primitive=b.primitive, adam=b.adam, eta=b.eta, sh=b.sh,
             sort=self.sort, scan=self.scan, arena=arena, capacity=capacity)
+        self.removal_pruner = RemovalPruner(
+            commands, kernels, rasterizer=self.rasterizer, raster=b.raster,
+            scores=b.densification.blend_weight, primitives=self.primitives,
+            densifier=self.simple_densifier, capacity=capacity)
 
     @property
     def last_submit_id(self) -> int:
@@ -342,7 +348,7 @@ class TrainingPipeline:
             with group("regularization"):
                 self.regularizer.record()
             with group("adam"):
-                self.optimizer.step(lrs, contextual.sh_degree)
+                self.optimizer.record(lrs, contextual.sh_degree)
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:

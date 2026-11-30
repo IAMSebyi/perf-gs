@@ -260,8 +260,8 @@ class ViewerSession:
         """Push the final state and keep the window live until the user closes it (Ctrl-C stops the viewer)."""
         self.finish_training(pipeline)
         self.state.notify("Training complete", OK)
-        self.state.log("training complete — close the viewer window to exit")
+        self.state.log("training complete - close the viewer window to exit")
         if self._viewer is None:
             return
-        print("[viewer] training done — viewer still live; close its window to exit.")
+        print("[viewer] training done - viewer still live; close its window to exit.")
         self._viewer.wait_until_closed()

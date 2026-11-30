@@ -7,7 +7,7 @@ captures those declarations instead of creating ImGui objects, so what a section
 shows in a given state is testable without a GPU, a window or a font atlas.
 
 The bindings are kept LIVE (they are the same callables the real panel would
-re-evaluate every frame), so a test can move the session on and re-read them — which
+re-evaluate every frame), so a test can move the session on and re-read them - which
 is exactly what the UI does.
 """
 from __future__ import annotations
@@ -93,7 +93,7 @@ class RecordingPanel:
         """Everything the user can currently read, as one blob.
 
         Assertions read as "the panel says X in this state", which is the level the
-        UX contract lives at — not which widget index holds it.
+        UX contract lives at - not which widget index holds it.
         """
         lines = []
         for widget in self.widgets:

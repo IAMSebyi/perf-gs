@@ -170,7 +170,7 @@ def run_post_training(
                 f"<- mean of per-image SSIM over all {n_cams} views")
         print(f"PSNR sRGB masked:        {summary['psnr_srgb_masked']:6.2f} dB  <- honest silhouette (test split)")
         print(f"PSNR linear:             {summary['psnr_linear']:6.2f} dB  (test split, mean per-image)")
-        print(f"  [legacy dB-of-mean-MSE, all cams: {summary['all_psnr_srgb_db_of_mean_mse']:.2f} dB — NOT the paper metric]")
+        print(f"  [legacy dB-of-mean-MSE, all cams: {summary['all_psnr_srgb_db_of_mean_mse']:.2f} dB - NOT the paper metric]")
         print(f"final gaussian count:    {summary['final_n_gaussians']}")
         print(f"run dir: {run_dir}")
 

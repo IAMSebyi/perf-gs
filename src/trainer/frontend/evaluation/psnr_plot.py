@@ -35,7 +35,7 @@ def write_psnr_curve(records: list[dict], *, args: argparse.Namespace, run_dir: 
         axis.set_xlabel("iteration")
         axis.set_ylabel("test PSNR sRGB (dB)")
         scene_name = Path(args.scene).name or args.scene
-        axis.set_title(f"PSNR vs iteration — {scene_name} ({run_dir.name})")
+        axis.set_title(f"PSNR vs iteration - {scene_name} ({run_dir.name})")
         axis.grid(True, alpha=0.3)
         figure.tight_layout()
         figure.savefig(run_dir / "psnr_curve.png")

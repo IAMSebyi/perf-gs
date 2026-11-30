@@ -10,6 +10,7 @@ from trainer.backend.compute.algorithms import PrefixScan
 from trainer.backend.compute.execution import TILE_AREA, TILE_HEIGHT, TILE_WIDTH
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import (
     BackwardResources,
     DensificationResources,
@@ -26,7 +27,7 @@ _LIVE_BUCKETS = "rasterize/tile_binned/live_buckets.slang"
 _PER_SPLAT = "rasterize/tile_binned/backward_persplat.slang"
 
 
-class RasterBackward:
+class RasterBackward(ComputePass):
     """Backpropagates dL/dC through the last frame the rasterizer recorded.
 
     Blend variants: per-pixel (reference), per-splat, and warp-per-bucket (default, fastest).
@@ -62,8 +63,7 @@ class RasterBackward:
                 "backward does not propagate opacity-compensation gradients.")
         variant = (self.PER_BUCKET_KERNELS if per_bucket
                    else self.PER_SPLAT_KERNELS if per_splat else self.PER_PIXEL_KERNELS)
-        self._commands = commands
-        self._k = kernels.load({**self.KERNELS, **variant})
+        super().__init__(commands, kernels, extra_kernels=(variant,))
         self._rasterizer = rasterizer
         self._primitive = primitive
         self._raster = raster
@@ -98,15 +98,15 @@ class RasterBackward:
         # The loss already applied the mask; the compacted backward skips unsampled pixels.
         backward_stbn = stbn_kwargs if self._stbn_compacted else {}
         hardness = contextual.hardness_value
-        with self._commands.marker_group("rasterize_backward"):
+        with self._marker_group("rasterize_backward"):
             if self.per_splat:
                 self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness)
-                with self._commands.marker_group("projection_backward"):
+                with self._marker_group("projection_backward"):
                     self._record_projection()
             else:
                 self._record_per_pixel()
         if self._sh is not None:
-            with self._commands.marker_group("sh_backward"):
+            with self._marker_group("sh_backward"):
                 self._record_sh(contextual.sh_degree)
 
     def _blend_kwargs(self) -> dict:
@@ -133,12 +133,12 @@ class RasterBackward:
 
     def _record_blend(self, stbn_kwargs: dict, backward_stbn: dict, tracking: dict,
                       hardness: float) -> None:
-        commands, k = self._commands, self._k
+        k = self._k
         r, live = self._raster, self._backward
         num_tiles = self._rasterizer.num_tiles
         if self.per_bucket:
-            with commands.marker_group("live_bucket_compaction"):
-                commands.dispatch(k.tile_max_processed, "tile_max_processed",
+            with self._marker_group("live_bucket_compaction"):
+                self._dispatch(k.tile_max_processed, "tile_max_processed",
                     thread_count=[num_tiles * TILE_AREA, 1, 1],
                     gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                     live_bucket_count=live.live_bucket_count.storage,
@@ -149,18 +149,18 @@ class RasterBackward:
                 self._scan.scan(n=num_tiles, in_buf=live.live_bucket_count,
                                 out_buf=live.live_bucket_offsets,
                                 total_buf=live.live_bucket_total)
-                commands.dispatch(k.scatter_live_buckets, "scatter_live_buckets",
+                self._dispatch(k.scatter_live_buckets, "scatter_live_buckets",
                     thread_count=[num_tiles, 1, 1],
                     live_bucket_count=live.live_bucket_count.storage,
                     live_bucket_offsets=live.live_bucket_offsets.storage,
                     live_buckets=live.live_buckets.storage,
                     num_tiles=num_tiles)
-                commands.dispatch(k.bucket_prepare_dispatch, "bucket_prepare_dispatch",
+                self._dispatch(k.bucket_prepare_dispatch, "bucket_prepare_dispatch",
                     thread_count=[1, 1, 1],
                     live_bucket_total=live.live_bucket_total.storage,
                     dispatch_args=live.dispatch_args.storage,
                     max_buckets=max_raster_buckets(self._max_sort_pairs, num_tiles))
-            commands.dispatch_indirect(k.backward_persbucket, "backward_persbucket",
+            self._dispatch_indirect(k.backward_persbucket, "backward_persbucket",
                 args_buf=live.dispatch_args,
                 live_buckets=live.live_buckets.storage,
                 live_bucket_total=live.live_bucket_total.storage,
@@ -170,7 +170,7 @@ class RasterBackward:
                 **backward_stbn,
                 extinction_hardness=hardness)
         else:
-            commands.dispatch(k.backward_persplat, "backward_persplat",
+            self._dispatch(k.backward_persplat, "backward_persplat",
                 thread_count=[num_tiles * TILE_AREA, 1, 1],
                 **self._blend_kwargs(),
                 **tracking,
@@ -182,7 +182,7 @@ class RasterBackward:
     def _record_projection(self) -> None:
         grads = self._gradients.params
         config = self._rasterizer.config
-        self._commands.dispatch(self._k.projection_backward, "projection_backward",
+        self._dispatch(self._k.projection_backward, "projection_backward",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,
@@ -207,7 +207,7 @@ class RasterBackward:
 
     def _record_per_pixel(self) -> None:
         r = self._raster
-        self._commands.dispatch(self._k.backward, "backward",
+        self._dispatch(self._k.backward, "backward",
             thread_count=[self._rasterizer.num_tiles_x * TILE_WIDTH,
                           self._rasterizer.num_tiles_y * TILE_HEIGHT, 1],
             gaussians=self._primitive.values.storage,
@@ -225,7 +225,7 @@ class RasterBackward:
 
     def _record_sh(self, sh_degree: int) -> None:
         grads = self._gradients.params
-        self._commands.dispatch(self._k.sh_backward, "sh_backward",
+        self._dispatch(self._k.sh_backward, "sh_backward",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,

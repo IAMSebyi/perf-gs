@@ -18,7 +18,7 @@ import matplotlib.pyplot as plt
 def load_curve(run_dir: Path) -> tuple[list[dict], str]:
     p = run_dir / "eval_curve.jsonl"
     if not p.exists():
-        raise FileNotFoundError(f"no eval_curve.jsonl in {run_dir} — was --eval-every > 0?")
+        raise FileNotFoundError(f"no eval_curve.jsonl in {run_dir} - was --eval-every > 0?")
     entries = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
     return entries, run_dir.name
 

@@ -9,13 +9,14 @@ import slangpy as spy
 
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import MipResources, PrimitiveStorage
 from trainer.data.dataset import Camera
 
 _CAMERA_FLOATS = 36   # view 4x4, proj 4x4, image size, 2 pad (CameraData)
 
 
-class MipFilter:
+class MipFilter(ComputePass):
     KERNELS = {
         "prepare_args": ("mip/compute_3d_filter.slang", "prepareMipFilterArgs"),
         "clear_tail": ("mip/compute_3d_filter.slang", "clearMipFilterTail"),
@@ -25,9 +26,8 @@ class MipFilter:
     def __init__(self, device: spy.Device, commands: CommandRecorder,
                  kernels: KernelLibrary, *, primitive: PrimitiveStorage,
                  resources: MipResources, capacity: int) -> None:
+        super().__init__(commands, kernels)
         self._device = device
-        self._commands = commands
-        self._k = kernels.load(self.KERNELS)
         self._primitive = primitive
         self._resources = resources
         self._capacity = capacity
@@ -56,24 +56,23 @@ class MipFilter:
         self.num_cameras = len(cameras)
         self.filter_coef = float(np.sqrt(0.2) / max(max_focal, 1e-8))
 
-    def compute(self) -> None:
-        """Recompute every live splat's filter size; run after each count change."""
+    def record(self) -> None:
+        """Record the 3D filter pass into the active command batch."""
         if self.cameras is None:
-            raise RuntimeError("MipFilter.compute() requires set_cameras(...) first")
+            raise RuntimeError("MipFilter requires set_cameras(...) first")
         primitive, r = self._primitive, self._resources
-        commands = self._commands
-        with commands.recording("mip_filter"), commands.marker_group("mip_filter"):
-            commands.dispatch(self._k.prepare_args, "mip_filter_prepare_args",
+        with self._marker_group("mip_filter"):
+            self._dispatch(self._k.prepare_args, "mip_filter_prepare_args",
                 thread_count=[1, 1, 1],
                 num_gaussians_counter=primitive.active_count.storage,
                 dispatch_args=r.dispatch_args.storage,
                 previous_count=r.previous_count.storage,
                 max_splats=self._capacity)
-            commands.dispatch_indirect(self._k.clear_tail, "mip_filter_clear",
+            self._dispatch_indirect(self._k.clear_tail, "mip_filter_clear",
                 r.dispatch_args, offset=3 * 4,
                 previous_count=r.previous_count.storage,
                 filter_3D=primitive.filter_3d.storage)
-            commands.dispatch_indirect(self._k.compute, "compute_3d_filter",
+            self._dispatch_indirect(self._k.compute, "compute_3d_filter",
                 r.dispatch_args,
                 gaussians=primitive.values.storage,
                 num_gaussians_counter=primitive.active_count.storage,
@@ -82,3 +81,8 @@ class MipFilter:
                 num_cameras=self.num_cameras,
                 filter_coef=self.filter_coef,
                 max_splats=self._capacity)
+
+    def compute(self) -> None:
+        """Recompute every live splat's filter size; run after each count change."""
+        with self._commands.recording("mip_filter"):
+            self.record()

@@ -18,7 +18,6 @@ from typing import Any
 import numpy as np
 import slangpy as spy
 
-from trainer.backend.densify.removal import accumulate_removal_cost, prune_by_removal_cost
 from trainer.backend.densify.structure_tensor import StructureTensor
 from trainer.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity
 from trainer.backend.platform.dxgi import query_video_memory
@@ -497,7 +496,10 @@ class TrainingApplication:
         if self._densify_mode != DensificationMode.STRUCTURE_AWARE:
             return {}
         scene = self._sceneContext
-        builder = StructureTensor(self.device, scene.width, scene.height)
+        builder = StructureTensor(
+            self.device, scene.width, scene.height,
+            commands=self._pipeline.commands, kernels=self._pipeline.kernels,
+        )
         if self._stream_targets:
             return dict.fromkeys(scene.train_indices, builder)
         started = time.time()
@@ -1041,9 +1043,9 @@ class TrainingLoop:
         if step in self.image_prune_steps:
             if step == self.image_prune_steps.start:
                 pipeline.densify_stats.clear()  # reuse the now-idle blend-weight buffer
-            accumulate_removal_cost(pipeline, step, context.iteration_contextual_variables.hardness_value)
+            pipeline.removal_pruner.record(step, context.iteration_contextual_variables.hardness_value)
             if step + 1 == self.image_prune_steps.stop:
-                stats = prune_by_removal_cost(pipeline, self.args.final_splat_fraction)
+                stats = pipeline.removal_pruner.prune(self.args.final_splat_fraction)
                 self.gaussian_count = stats["final_count"]
                 self.runtime.reporter.report_densify(DensifyOutcome(step, self.gaussian_count, "image_prune", stats))
                 morton_due |= self.deferred_morton

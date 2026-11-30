@@ -2,10 +2,24 @@ cff-version: 1.2.0
 message: "If you use PERF-GS in your research, please cite it using the citation below."
 type: software
 title: "PERF-GS"
+abstract: "Open-source, cross-vendor 3D Gaussian Splatting (3DGS) trainer built in Python and Slang (Vulkan and Direct3D 12, no CUDA or PyTorch required). Trains Mip-NeRF 360 scenes in 10.51 s (Ultrafast) to 22.68 s (Quality, 27.90 dB PSNR) on an RTX 4090 with VRAM usage down to 2.80 GiB."
 authors:
   - given-names: Stefano
     family-names: Scolari
+    affiliation: "SEED, Electronic Arts"
 repository-code: "https://github.com/electronicarts/perf-gs"
+url: "https://electronicarts.github.io/perf-gs/"
+license: BSD-3-Clause
+keywords:
+  - 3dgs
+  - 3d-gaussian-splatting
+  - gaussian-splatting
+  - slang
+  - slangpy
+  - vulkan
+  - d3d12
+  - differentiable-rendering
+  - radiance-fields
 
 preferred-citation:
   type: software

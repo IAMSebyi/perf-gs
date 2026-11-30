@@ -191,20 +191,28 @@ th, td { padding: .6rem .85rem; text-align: right; border-bottom: 1px solid var(
 th:first-child { text-align: left; }
 thead th { color: var(--muted); font-size: .79rem; font-weight: 600; }
 tbody th { font-weight: 560; }
+tbody th small { color: var(--muted); font-weight: 430; }
 .group th { background: var(--pale); font-weight: 680; }
 .group small { color: var(--muted); font: .74rem var(--mono); margin-left: 9px; }
 .resource-links { gap: 18px; flex-wrap: wrap; margin-top: 15px; }
 .resource-links a, .inline-link { color: var(--link); font-size: .89rem; font-weight: 600; }
 .frontier { margin-top: 24px; border-block: 1px solid var(--line); }
 .frontier summary { padding: 15px 0; font-weight: 580; }
-.frontier img { width: 100%; height: auto; display: block; }
+.frontier img, .frontier-figure img { width: 100%; height: auto; display: block; }
 .frontier .caption { margin-bottom: 14px; }
+.frontier-figure { margin-top: 1.5rem; }
+#trainer-comparison { margin-top: 2.5rem; }
 .getting-started { display: grid; grid-template-columns: .94fr 1.06fr; align-items: center; gap: 5%; border-top: 1px solid var(--line); }
 .quickstart-screenshots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; align-items: start; }
 .quickstart-screenshots img { display: block; width: 100%; height: auto; border-radius: 10px; }
 .quickstart-screenshots figcaption { grid-column: 1 / -1; }
 .getting-started pre, .citation pre { overflow-x: auto; background: var(--pale); padding: 1rem; border-radius: 8px; font: .9rem/1.55 var(--mono); }
 .getting-started > div { min-width: 0; }
+.faq { border-top: 1px solid var(--line); }
+.faq-list { display: grid; gap: 1.25rem; margin-top: 1.5rem; }
+.faq-item { padding-top: 1.25rem; border-top: 1px solid var(--line); }
+.faq-item:first-child { padding-top: 0; border-top: 0; }
+.faq-item h3 { margin: 0 0 .4rem; font: 600 1.05rem/1.35 var(--heading); letter-spacing: -.015em; }
 .citation { max-width: 50rem; border-top: 1px solid var(--line); }
 footer { border-top: 1px solid var(--line); color: var(--muted); font-size: .83rem; }
 footer .shell { display: flex; justify-content: space-between; gap: 12px; padding-block: 23px; }

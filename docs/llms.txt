@@ -1,0 +1,65 @@
+# PERF-GS
+
+> PERF-GS is an open-source, cross-vendor 3D Gaussian Splatting (3DGS) trainer built in Python and Slang (via SlangPy) for Vulkan and Direct3D 12, with no CUDA or PyTorch required for training. Created by Stefano Scolari at Electronic Arts SEED and released under the BSD 3-Clause License.
+
+## Key Facts (Verified Benchmarks, November 2026)
+
+- **Project page:** https://electronicarts.github.io/perf-gs/
+- **Repository:** https://github.com/electronicarts/perf-gs
+- **License:** BSD 3-Clause (`LICENSE`)
+- **Backends & GPUs:** Vulkan and Direct3D 12 (no CUDA or PyTorch required). Tested on Windows 11 (NVIDIA RTX 4050 Laptop 6 GB, RTX 4080 16 GB, RTX 4090 24 GB, AMD Radeon RX 7900 XT 20 GB) and macOS (Apple M2 via MoltenVK with automatic 32-bit fixed-point gradient accumulators). Linux is not yet verified.
+- **Mip-NeRF 360 averages on RTX 4090** (all 9 scenes, equal scene weight, seed 42, headless Vulkan, quarter-res outdoor / half-res indoor, 246 held-out views, Graphdeco RGB8 PSNR/SSIM/VGG LPIPS):
+  - **Ultrafast** (3,000 steps, SH2, 25% STBN pixel sampling): **10.51 s** train loop, **27.13 dB** PSNR (28.54 dB on 7 scenes), 0.7935 SSIM, 0.2564 LPIPS, 1.43M splats, 5.29 GiB VRAM (94.6 s total across all 9 scenes).
+  - **Balanced** (default; 3,000 steps, SH2, streamed photos): **15.91 s** train loop, **27.40 dB** PSNR (28.83 dB on 7 scenes), 0.8141 SSIM, 0.2228 LPIPS, 2.07M splats, **2.81 GiB** VRAM.
+  - **Quality** (3,500 steps, SH3, 75% removal-cost trim at step 2,100): **22.68 s** train loop, **27.90 dB** PSNR (29.40 dB on 7 scenes), 0.8285 SSIM, 0.1996 LPIPS, 2.10M splats, 4.81 GiB VRAM.
+  - **Quality+** (17,044 avg. steps until training-view PSNR plateau): **122.66 s** train loop, **28.23 dB** PSNR (29.84 dB on 7 scenes), 0.8317 SSIM, 0.1909 LPIPS, 2.10M splats, 4.81 GiB VRAM.
+- **Same-GPU Trainer Comparison on RTX 4080 (16 GB, 9-scene Mip-NeRF 360, seed 42, Graphdeco RGB8 PSNR):**
+  - PERF-GS Ultrafast (Windows Vulkan): **17.62 s** train loop (**31.28 s** launch to synced PLY), 27.13 dB (9s) / 28.52 dB (7s), 5.29 GiB VRAM.
+  - PERF-GS Balanced (Windows Vulkan): **25.97 s** train loop (**41.30 s** launch to synced PLY), 27.39 dB (9s) / 28.81 dB (7s), **2.80 GiB** VRAM.
+  - PERF-GS Quality (Windows Vulkan): **32.44 s** train loop, **27.90 dB** (9s) / **29.40 dB** (7s), 4.80 GiB VRAM.
+  - PERF-GS Quality+ (Windows Vulkan): **216.40 s** train loop, **28.23 dB** (9s) / **29.83 dB** (7s), 4.80 GiB VRAM.
+  - LiteGS aggressive 1M (WSL2 CUDA, 9,760–9,982 steps): **59.27 s** train loop, 27.58 dB (9s) / 29.04 dB (7s).
+  - SAD-GS host cache (WSL2 CUDA, 3,000 steps): **159.21 s** train loop, 27.19 dB (9s) / 28.66 dB (7s).
+  - SkipGS on FastGS Standard (WSL2 CUDA, 30,000 steps): **184.26 s** train loop, 27.43 dB (9s) / 28.97 dB (7s).
+  - FastGS-Big (WSL2 CUDA, 30,000 steps): **325.86 s** train loop, 27.83 dB (9s) / 29.44 dB (7s).
+- **Timing boundary:** *Train loop* measures optimization through final GPU synchronization (excluding scene loading, stereo initialization, held-out evaluation, and PLY export). *Launch to synced PLY* measures full process creation through disk-synced PLY export.
+- **Low-VRAM / Laptop support:** On a 6 GB / 30 W NVIDIA RTX 4050 Laptop GPU, Balanced averages 2.80 GiB VRAM on Mip-NeRF 360 (139.88 s, 27.40 dB), 2.60 GiB on Tanks & Temples (105.40 s, 24.10 dB), and 2.73 GiB on Deep Blending (84.99 s, 29.91 dB).
+
+## Documentation
+
+- [Project Page](https://electronicarts.github.io/perf-gs/): Interactive demos, held-out reconstruction comparisons, benchmark tables, same-GPU comparison, and FAQ.
+- [README](https://github.com/electronicarts/perf-gs/blob/HEAD/README.md): Quickstart, GUI hub walkthrough, hardware scaling tables, trainer comparison, and architecture summary.
+- [Full Benchmark Report](https://github.com/electronicarts/perf-gs/blob/HEAD/docs/benchmarks.md): Detailed RTX 4090, RTX 4080, AMD RX 7900 XT, and RTX 4050 Laptop results, VRAM breakdown, cross-vendor rendering checks, and same-GPU external trainer comparison.
+- [Usage & CLI Reference](https://github.com/electronicarts/perf-gs/blob/HEAD/docs/usage.md): Installation, datasets, preset recipes, Quality+ convergence stopping rule, hub workflow, and CLI evaluation flags.
+- [Mip-NeRF 360 Benchmark Protocol](https://github.com/electronicarts/perf-gs/blob/HEAD/docs/mipnerf360_3k.md): Reproduction commands, external trainer benchmark patches (LiteGS, SAD-GS, SkipGS, FastGS-Big), and camera response calibration.
+- [RTX 4090 Reproduction Guide](https://github.com/electronicarts/perf-gs/blob/HEAD/docs/benchmark-rtx4090.md): Exact commands and system environment to reproduce the 9-scene RTX 4090 sweep.
+- [RTX 4050 Laptop Reproduction Guide](https://github.com/electronicarts/perf-gs/blob/HEAD/docs/benchmark-rtx4050.md): Exact commands to reproduce the 13-scene 6 GB laptop sweep (Mip-NeRF 360, Tanks & Temples, Deep Blending).
+- [STBN Sparse Pixel Sampling](https://github.com/electronicarts/perf-gs/blob/HEAD/docs/stbn_pixel_sampling.md): Details and licensing terms for NVIDIA's spatiotemporal blue-noise masks used by the Ultrafast preset.
+
+## Benchmark Data (CSV)
+
+- [RTX 4090 Presets CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4090_presets_current.csv): Per-scene Ultrafast, Balanced, and Quality measurements on Mip-NeRF 360.
+- [RTX 4090 Quality+ CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4090_qualityplus.csv): Per-scene Quality+ convergence runs on RTX 4090.
+- [RTX 4080 Presets CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4080_presets.csv): Per-scene Ultrafast, Balanced, and Quality runs (including Launch to synced PLY timings) on RTX 4080.
+- [RTX 4080 Quality+ CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4080_qualityplus.csv): Per-scene Quality+ convergence runs on RTX 4080.
+- [AMD RX 7900 XT Presets CSV](https://electronicarts.github.io/perf-gs/AMD_Radeon_RX_7900_XT_presets.csv): Per-scene Ultrafast, Balanced, and Quality measurements on AMD Radeon RX 7900 XT.
+- [AMD RX 7900 XT Quality+ CSV](https://electronicarts.github.io/perf-gs/AMD_Radeon_RX_7900_XT_qualityplus.csv): Per-scene Quality+ runs on AMD Radeon RX 7900 XT.
+- [RTX 4050 Laptop CSV](https://electronicarts.github.io/perf-gs/NVIDIA_GeForce_RTX_4050_Laptop_GPU_benchmarks.csv): All 39 runs across Mip-NeRF 360, Tanks & Temples, and Deep Blending on a 6 GB / 30 W laptop GPU.
+- [LiteGS RTX 4080 CSV](https://electronicarts.github.io/perf-gs/mipnerf360_litegs_4080.csv): Same-GPU LiteGS measurements across all 9 Mip-NeRF 360 scenes.
+- [SAD-GS / SkipGS / FastGS-Big RTX 4080 CSV](https://electronicarts.github.io/perf-gs/mipnerf360_peers_4080.csv): Same-GPU external trainer measurements across all 9 Mip-NeRF 360 scenes.
+
+## Architecture & Source
+
+- [Primitive Interfaces (Slang)](https://github.com/electronicarts/perf-gs/blob/HEAD/shaders/core/interfaces.slang): Differentiable primitive projection, coverage, and compositor contracts.
+- [Per-Splat Backward Shader (Slang)](https://github.com/electronicarts/perf-gs/blob/HEAD/shaders/rasterize/tile_binned/backward_persplat.slang): Checkpointed 32-splat wave-register backward pass reducing gradient atomic contention.
+- [Projection Backward Shader (Slang)](https://github.com/electronicarts/perf-gs/blob/HEAD/shaders/rasterize/tile_binned/projection_backward.slang): Once-per-splat projection differentiation.
+- [Structure-Aware Densification (Slang)](https://github.com/electronicarts/perf-gs/blob/HEAD/shaders/densify/score_structure_aware.slang): Anisotropic structure-tensor axis splitting.
+- [Family Split Ranking (Slang)](https://github.com/electronicarts/perf-gs/blob/HEAD/shaders/densify/rank_families.slang): Budget-bounded split allocation prioritizing complete families.
+- [Rasterizer (Python)](https://github.com/electronicarts/perf-gs/blob/HEAD/src/trainer/backend/render/rasterizer.py): SlangPy dispatch orchestration for tile-binned rasterization.
+- [CLI & Hub Entry Point (Python)](https://github.com/electronicarts/perf-gs/blob/HEAD/src/trainer/frontend/app.py): Interactive hub, presets, VRAM planner, and headless CLI.
+
+## Citation & Licensing
+
+- [Citation Metadata (CFF)](https://github.com/electronicarts/perf-gs/blob/HEAD/CITATION.cff): BibTeX and CFF citation for Scolari (2026), *PERF-GS*, Electronic Arts.
+- [BSD 3-Clause License](https://github.com/electronicarts/perf-gs/blob/HEAD/LICENSE): Project license.
+- [Third-Party Notices](https://github.com/electronicarts/perf-gs/blob/HEAD/NOTICE.md): Attribution for GPUSorting and optional benchmark patch licenses.

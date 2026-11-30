@@ -140,8 +140,16 @@ class CommandRecorder:
     def __init__(self, runtime: GpuRuntime) -> None:
         self.runtime = runtime
         self.batch: CommandBatch | None = None
+        self._transaction: RecordingTransaction | None = None
         self.timer = None
         self.last_submit_id = 0
+
+    def after_submit(self, commit: Callable[[], None]) -> None:
+        """Run ``commit`` once the active recording submits (or immediately if unbatched)."""
+        if self._transaction is not None:
+            self._transaction.after_submit(commit)
+        else:
+            commit()
 
     def dispatch(self, kernel, marker: str, **kwargs) -> None:
         if self.batch is not None:
@@ -180,21 +188,24 @@ class CommandRecorder:
         batch = self.runtime.command_batch(label)
         transaction = RecordingTransaction(batch)
         self.batch = batch
+        self._transaction = transaction
         try:
             yield transaction
             self.last_submit_id = self.runtime.submit(batch).submit_id
             transaction.commit()
         finally:
             self.batch = None
+            self._transaction = None
 
     @contextlib.contextmanager
     def attached(self, batch: CommandBatch):
         """Record into a batch the caller owns and submits (the viewer frame)."""
-        previous, self.batch = self.batch, batch
+        previous, previous_tx = self.batch, self._transaction
+        self.batch, self._transaction = batch, None
         try:
             yield
         finally:
-            self.batch = previous
+            self.batch, self._transaction = previous, previous_tx
 
     def upload_texture(self, texture: spy.Texture, pixels) -> None:
         if self.batch is not None:

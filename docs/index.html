@@ -4,27 +4,133 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="PERF-GS trains 3D Gaussian Splatting scenes in seconds. Explore real-time training, held-out reconstructions, and measured results on the RTX 4050 Laptop GPU, RTX 4080, RTX 4090 and Radeon RX 7900 XT.">
-  <meta property="og:title" content="PERF-GS - 3D Gaussian Splatting in 10 seconds on an RTX 4090">
-  <meta property="og:description" content="Run COLMAP on your photos in the PERF-GS hub or open an existing scene, then train and explore a 3D Gaussian Splatting model.">
+  <meta name="description" content="Open-source 3DGS trainer in Python and Slang (Vulkan/D3D12, no CUDA). Trains Mip-NeRF 360 in 10.5–22.7 s on RTX 4090 (27.90 dB Quality) from 2.8 GiB VRAM.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://electronicarts.github.io/perf-gs/">
+  <link rel="alternate" type="text/plain" title="LLM summary (llms.txt)" href="https://electronicarts.github.io/perf-gs/llms.txt">
+  <meta property="og:site_name" content="PERF-GS">
+  <meta property="og:title" content="PERF-GS - Fast Cross-Vendor 3DGS (3D Gaussian Splatting) Trainer in 10 Seconds">
+  <meta property="og:description" content="Open-source Python and Slang 3DGS trainer for Vulkan and D3D12 (no CUDA or PyTorch). Averages 10.51 s (Ultrafast) to 22.68 s (Quality, 27.90 dB) on Mip-NeRF 360 with an RTX 4090.">
   <meta property="og:type" content="website">
-  <title>PERF-GS - 3D Gaussian Splatting in 10 seconds on an RTX 4090</title>
+  <meta property="og:url" content="https://electronicarts.github.io/perf-gs/">
+  <meta property="og:image" content="https://electronicarts.github.io/perf-gs/assets/mipnerf360-rtx4080-frontier.png">
+  <meta property="og:image:alt" content="Training-loop time versus held-out PSNR for PERF-GS, LiteGS, SAD-GS, SkipGS, and FastGS-Big measured on the same RTX 4080">
+  <meta property="og:image:width" content="1440">
+  <meta property="og:image:height" content="768">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="PERF-GS - Fast Cross-Vendor 3DGS Trainer in 10 Seconds">
+  <meta name="twitter:description" content="Open-source Python & Slang 3D Gaussian Splatting trainer on Vulkan/D3D12 (no CUDA). 10.51 s Ultrafast / 22.68 s Quality (27.90 dB) on Mip-NeRF 360 (RTX 4090).">
+  <meta name="twitter:image" content="https://electronicarts.github.io/perf-gs/assets/mipnerf360-rtx4080-frontier.png">
+  <meta name="twitter:image:alt" content="Training-loop time versus held-out PSNR for PERF-GS, LiteGS, SAD-GS, SkipGS, and FastGS-Big measured on the same RTX 4080">
+  <title>PERF-GS - Fast Cross-Vendor 3DGS (3D Gaussian Splatting) Trainer in 10 Seconds</title>
   <link rel="stylesheet" href="assets/project-page/site.css">
   <script src="assets/project-page/site.js" defer></script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+        "@id": "https://electronicarts.github.io/perf-gs/#software",
+        "name": "PERF-GS",
+        "alternateName": ["perf-gs", "PERF-GS 3DGS Trainer"],
+        "description": "Open-source, cross-vendor 3D Gaussian Splatting (3DGS) trainer built on Python and Slang (Vulkan and Direct3D 12, no CUDA or PyTorch required). Averages 10.51 s (Ultrafast, 27.13 dB) to 22.68 s (Quality, 27.90 dB) across all nine Mip-NeRF 360 scenes on an RTX 4090, running on NVIDIA, AMD, and Apple Silicon GPUs from 2.80 GiB VRAM.",
+        "url": "https://electronicarts.github.io/perf-gs/",
+        "codeRepository": "https://github.com/electronicarts/perf-gs",
+        "license": "https://opensource.org/license/bsd-3-clause",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": ["Windows 11", "macOS"],
+        "softwareRequirements": "Python 3.10+, Vulkan or Direct3D 12 capable GPU",
+        "programmingLanguage": ["Python", "Slang"],
+        "keywords": "3DGS, 3D Gaussian Splatting, fastest 3DGS trainer, Slang, SlangPy, Vulkan, Direct3D 12, D3D12, cross-vendor GPU, Mip-NeRF 360, radiance fields, differentiable rendering",
+        "dateModified": "2026-11-29",
+        "author": {
+          "@type": "Person",
+          "name": "Stefano Scolari",
+          "url": "https://stefanoscolapasta.github.io/nozbufferallowed/about.html"
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": "SEED, Electronic Arts",
+          "url": "https://seed.ea.com/"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://electronicarts.github.io/perf-gs/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How fast is PERF-GS for 3D Gaussian Splatting (3DGS) training?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Across all nine Mip-NeRF 360 scenes on an RTX 4090 (seed 42, Graphdeco RGB8 evaluation), PERF-GS averages 10.51 s at 27.13 dB PSNR in Ultrafast (3,000 steps), 15.91 s at 27.40 dB in Balanced, 22.68 s at 27.90 dB in Quality (3,500 steps), and 122.66 s at 28.23 dB in Quality+ (29.84 dB on the 7-scene subset). All nine Ultrafast scenes finish in 94.6 s of total training-loop time."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How fast is PERF-GS compared to LiteGS, SAD-GS, SkipGS, and FastGS?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Measured headless on the same RTX 4080 (16 GB) across all nine Mip-NeRF 360 scenes with Graphdeco RGB8 PSNR, PERF-GS Quality reaches 27.90 dB in 32.44 s versus LiteGS (27.58 dB in 59.27 s), SAD-GS (27.19 dB in 159.21 s), SkipGS on FastGS Standard (27.43 dB in 184.26 s), and FastGS-Big (27.83 dB in 325.86 s). PERF-GS Quality is 1.8x faster than LiteGS and 10.0x faster than FastGS-Big at higher 9-scene PSNR."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What is the difference between training-loop time and end-to-end time?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Training-loop time measures the optimization loop through final GPU synchronization, excluding scene loading, stereo initialization, held-out evaluation, and PLY export. End-to-end time (Launch to synced PLY) covers process startup through disk-synced PLY export. On the RTX 4080, PERF-GS averages 17.62 s loop / 31.28 s launch-to-PLY for Ultrafast and 25.97 s loop / 41.30 s launch-to-PLY for Balanced."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does PERF-GS require CUDA, PyTorch, or an NVIDIA GPU?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. PERF-GS is built in Python and Slang via SlangPy and runs on Vulkan and Direct3D 12 with no CUDA or PyTorch dependency for training. It is tested on NVIDIA (RTX 4050 Laptop, RTX 4080, RTX 4090), AMD (Radeon RX 7900 XT), and Apple Silicon (M2 via MoltenVK using automatic 32-bit fixed-point gradient accumulators)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How much GPU VRAM does PERF-GS require?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "The default Balanced preset streams training photos from system RAM and finishes Mip-NeRF 360 in 2.80–2.85 GiB of process-local VRAM across tested NVIDIA and AMD GPUs, running on a 6 GB RTX 4050 Laptop GPU. Quality uses 4.80–4.85 GiB, and Ultrafast uses 5.29–5.41 GiB when caching all training photos and structure maps on GPU."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What license does PERF-GS use and how are benchmarks reproduced?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "PERF-GS is open-source under the BSD 3-Clause License (Electronic Arts). All published Mip-NeRF 360, Tanks & Temples, and Deep Blending benchmarks include per-scene CSV data, system records, reproduction scripts, and external trainer patches in the GitHub repository, evaluated at seed 42 with the pinned Graphdeco RGB8 PSNR, SSIM, and VGG LPIPS scorer."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site-header">
     <nav class="shell nav" aria-label="Project navigation">
       <a class="brand" href="#main" aria-label="PERF-GS home">PERF-GS</a>
-      <div class="nav-links"><a href="#reconstructions">Gallery</a><a href="#training">Videos</a><a href="#results">Results</a><a href="#citation">Citation</a></div>
+      <div class="nav-links"><a href="#reconstructions">Gallery</a><a href="#training">Videos</a><a href="#results">Results</a><a href="#faq">FAQ</a><a href="#citation">Citation</a></div>
     </nav>
   </header>
   <main id="main">
     <section class="shell introduction" aria-labelledby="title">
       <h1 id="title">PERF-GS</h1>
-      <p class="subtitle">3D Gaussian Splatting in 10 seconds on an RTX 4090</p>
-      <p class="subtitle"><small>Efficient, extensible, cross-vendor, dependency-free & low VRAM differentiable training</small></p>
+      <p class="subtitle">3D Gaussian Splatting (3DGS) in 10 seconds on an RTX 4090</p>
+      <p class="subtitle"><small>Open-source, cross-vendor, low-VRAM Python &amp; Slang trainer (Vulkan / D3D12, no CUDA or PyTorch)</small></p>
       <p class="byline"><a href="https://stefanoscolapasta.github.io/nozbufferallowed/about.html">Stefano Scolari</a><span aria-hidden="true">/</span><a href="https://seed.ea.com/">SEED, Electronic Arts</a></p>
       <div class="actions"><a class="button primary" href="https://github.com/electronicarts/perf-gs"><span class="code-icon" aria-hidden="true">&lt;/&gt;</span> View code</a><a class="button arrow-down" href="#quickstart">Quickstart</a></div>
     </section>
@@ -98,7 +204,7 @@
         <h3 id="shader-design">Trainer architecture</h3>
         <p>We use <strong><a href="https://github.com/shader-slang/slangpy">SlangPy</a></strong> to write the training schedule in Python, the backend gpu dispatching using SlangPy and the kernels in Slang. Python picks a training camera, sets learning rates and decides when to grow the model (frontend training loop/setup), SlangPy compiles and caches each shader entry point for the session, then dispatches it through its Python RHI. There's no separate native extension to build.</p>
         <p>Slang autodiffs the math for one splat/primitive, while we write the backward pass that accounts for how overlapping splats combine into a pixel. A <i>primitive</i> defines its projection, coverage and color. Mark its projection and coverage functions as differentiable, and Slang generates their derivatives from the same source. The <i>compositor</i> blends the contributions. The disk primitive in our tests uses the same blend loop with its own coverage function. <a class="inline-link" href="https://github.com/electronicarts/perf-gs/blob/HEAD/shaders/core/interfaces.slang">Primitive interfaces</a> · <a class="inline-link" href="https://github.com/electronicarts/perf-gs/blob/HEAD/tests/test_disk_primitive.py">Disk primitive test</a></p>
-        <p>Vulkan is the cross-platform target, and D3D12 on Windows uses the same shader sources. Training has no CUDA or PyTorch dependency, but it is totally possible to interop with PyTorch and other frameworks. We've run Vulkan training on Windows with the Nvidia RTX 4050 Laptop GPU, RTX 4080, RTX 4090 and AMD Radeon RX 7900 XT. Linux and macOS are unverified, yet.</p>
+        <p>Vulkan is the cross-platform target, and D3D12 on Windows uses the same shader sources. Training has no CUDA or PyTorch dependency, while remaining interoperable with PyTorch and other frameworks. Vulkan training is tested on Windows with the NVIDIA RTX 4050 Laptop GPU, RTX 4080, RTX 4090, and AMD Radeon RX 7900 XT, as well as on macOS (Apple M2 via MoltenVK using automatic 32-bit fixed-point gradient accumulators). Linux is not yet verified.</p>
         <h3 id="initialization">Initialization</h3>
         <p>COLMAP gives us camera poses and the initial sparse point cloud. Its color initializes the constant spherical harmonic coefficient, its opacity starts at 0.1, and its initial scale comes from the root-mean-square distance to its three nearest neighbors. That lets a dense patch of points start with smaller splats than a sparse one.</p>
         <p>We also seed geometry between those points. We take up to 28 anchor photos from the training split, rectify stereo pairs and match them in both directions. We then triangulate matches that agree left-to-right and right-to-left, then check where the 3D point lands in a third training photo. We keep it if the color agrees and this adds up to 256,000 splats in places the sparse reconstruction may barely have sampled, which helps speeding up initial convergence.</p>
@@ -358,20 +464,40 @@
         <img src="assets/qualityplus-convergence-4090.png" loading="lazy" width="1840" height="768" alt="Training-view PSNR gains on Bicycle and Room, and the change in held-out PSNR from Quality to Quality+ for each of the nine scenes">
         <p class="caption">Quality+ stopped between 8,652 and 21,996 steps. Compared with Quality, held-out PSNR rose on six scenes and by 0.326 dB on average. VGG LPIPS improved on all nine.</p>
       </details>
-      <details class="frontier"><summary>Compare trainers on the same RTX 4080</summary>
+
+      <h3 id="trainer-comparison">Same-GPU trainer comparison (RTX 4080, Mip-NeRF 360)</h3>
+      <p>All trainers below ran headless on the same RTX 4080 (16 GB) across all nine Mip-NeRF 360 scenes at seed 42 (quarter resolution outdoors, half resolution indoors, 246 held-out views scored with Graphdeco RGB8 PSNR; the 7-scene column excludes Flowers and Treehill). PERF-GS ran on Windows Vulkan; external trainers ran on WSL2 CUDA.</p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Same-GPU 3DGS trainer comparison on an RTX 4080">
+        <table>
+          <thead><tr><th scope="col">Trainer / preset</th><th scope="col">Steps</th><th scope="col" class="arrow-down" aria-label="Train loop time, lower is better">Train loop</th><th scope="col" class="arrow-down" aria-label="Launch to synced PLY time, lower is better">Launch to PLY</th><th scope="col" class="arrow-up" aria-label="Nine-scene PSNR, higher is better">PSNR (9s)</th><th scope="col" class="arrow-up" aria-label="Seven-scene PSNR, higher is better">PSNR (7s)</th><th scope="col">End VRAM</th><th scope="col">Backend</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">PERF-GS Ultrafast</th><td>3,000</td><td>17.62 s</td><td>31.28 s</td><td>27.13 dB</td><td>28.52 dB</td><td>5.29 GiB</td><td>Vulkan / D3D12</td></tr>
+            <tr><th scope="row">PERF-GS Balanced</th><td>3,000</td><td>25.97 s</td><td>41.30 s</td><td>27.39 dB</td><td>28.81 dB</td><td>2.80 GiB</td><td>Vulkan / D3D12</td></tr>
+            <tr><th scope="row">PERF-GS Quality</th><td>3,500</td><td>32.44 s</td><td>-</td><td>27.90 dB</td><td>29.40 dB</td><td>4.80 GiB</td><td>Vulkan / D3D12</td></tr>
+            <tr><th scope="row">PERF-GS Quality+</th><td>17,536 avg.</td><td>216.40 s</td><td>-</td><td>28.23 dB</td><td>29.83 dB</td><td>4.80 GiB</td><td>Vulkan / D3D12</td></tr>
+            <tr><th scope="row"><a href="https://github.com/MooreThreads/LiteGS">LiteGS</a> <small>(aggressive, 1M)</small></th><td>9,760–9,982</td><td>59.27 s</td><td>-</td><td>27.58 dB</td><td>29.04 dB</td><td>-</td><td>CUDA</td></tr>
+            <tr><th scope="row"><a href="https://github.com/LinjieLyu/SADGS">SAD-GS</a> <small>(host cache)</small></th><td>3,000</td><td>159.21 s</td><td>-</td><td>27.19 dB</td><td>28.66 dB</td><td>-</td><td>CUDA</td></tr>
+            <tr><th scope="row"><a href="https://github.com/ASU-ESIC-FAN-Lab/SkipGS">SkipGS</a> <small>(FastGS Std)</small></th><td>30,000</td><td>184.26 s</td><td>-</td><td>27.43 dB</td><td>28.97 dB</td><td>-</td><td>CUDA</td></tr>
+            <tr><th scope="row"><a href="https://github.com/fastgs/FastGS">FastGS-Big</a></th><td>30,000</td><td>325.86 s</td><td>-</td><td>27.83 dB</td><td>29.44 dB</td><td>-</td><td>CUDA</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="caption">Train loop covers optimization through final GPU synchronization (excluding loading, initialization, evaluation, and export). Launch to PLY covers process startup through disk-synced PLY export; dashes indicate clocks not collected across all nine scenes.</p>
+      <figure class="frontier-figure">
         <img src="assets/mipnerf360-rtx4080-frontier.png" loading="lazy" width="1440" height="768" alt="Training-loop time versus held-out PSNR for PERF-GS, LiteGS, SAD-GS, SkipGS and FastGS-Big on the same RTX 4080">
-        <p class="caption">The dashed line connects measured configurations that improve PSNR as more training time becomes available. <a class="arrow-out" href="https://github.com/electronicarts/perf-gs/blob/HEAD/docs/benchmarks.md#rtx-4080-comparison">Method settings and measurements</a></p>
-      </details>
+        <figcaption class="caption">The dashed line connects measured configurations that improve PSNR as more training time becomes available. <a class="arrow-out" href="https://github.com/electronicarts/perf-gs/blob/HEAD/docs/benchmarks.md#rtx-4080-comparison">Method settings and measurements</a></figcaption>
+      </figure>
+      <p class="resource-links"><a href="mipnerf360_litegs_4080.csv" download>LiteGS RTX 4080 CSV</a><a href="mipnerf360_peers_4080.csv" download>SAD-GS / SkipGS / FastGS-Big CSV</a><a href="https://github.com/electronicarts/perf-gs/blob/HEAD/docs/mipnerf360_3k.md">Reproduction protocol &amp; patches</a></p>
     </section>
 
     <section class="shell section getting-started" id="quickstart" aria-labelledby="start-heading">
       <div><h2 id="start-heading">Train your own scene</h2>
-        <p>Perf-gs was designed to be extremely simple to <a href="https://github.com/electronicarts/perf-gs#quickstart">setup and install</a>.<br>
-          <pre><code>git clone https://github.com/electronicarts/perf-gs.git
+        <p>PERF-GS is designed to be simple to <a href="https://github.com/electronicarts/perf-gs#quickstart">set up and install</a>.</p>
+        <pre><code>git clone https://github.com/electronicarts/perf-gs.git
 cd perf-gs
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .</code></pre>  
-        After installation, launch the hub and click <strong>Open dataset folder...</strong>. For photos, click <strong>Install reconstruction tools</strong> if prompted, then <strong>Reconstruct to COLMAP</strong>. An existing COLMAP scene opens directly.</p>
+.\.venv\Scripts\python.exe -m pip install -e .</code></pre>
+        <p>After installation, launch the hub and click <strong>Open dataset folder...</strong>. For photos, click <strong>Install reconstruction tools</strong> if prompted, then <strong>Reconstruct to COLMAP</strong>. An existing COLMAP scene opens directly.</p>
         <pre><code>python -m trainer.frontend.app --hub</code></pre>
         <p>Once the point cloud appears, choose a preset and click <strong>Start Training</strong>. Explore the result and save it with <strong>Export PLY...</strong>.</p>
         <a class="inline-link arrow-out" href="https://github.com/electronicarts/perf-gs#quickstart">Installation and quickstart</a>
@@ -382,6 +508,36 @@ py -3.11 -m venv .venv
         <a href="assets/room_hub.png"><img src="assets/room_hub.png" width="1978" height="1249" loading="lazy" alt="Room scene in the hub before training, with the Balanced preset selected"></a>
         <figcaption class="caption">Train after 3,000 steps (left) and Room ready to train (right).</figcaption>
       </figure>
+    </section>
+
+    <section class="shell section text-section faq" id="faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">Frequently asked questions</h2>
+      <div class="faq-list">
+        <article class="faq-item">
+          <h3>How fast is PERF-GS for 3D Gaussian Splatting (3DGS) training?</h3>
+          <p>Across all nine Mip-NeRF 360 scenes on an RTX 4090 (seed 42, Graphdeco RGB8 evaluation), PERF-GS averages <strong>10.51 s at 27.13 dB PSNR</strong> in Ultrafast (3,000 steps), <strong>15.91 s at 27.40 dB</strong> in Balanced, <strong>22.68 s at 27.90 dB</strong> in Quality (3,500 steps), and <strong>122.66 s at 28.23 dB</strong> in Quality+ (29.84 dB on the 7-scene subset). All nine Ultrafast scenes finish in 94.6 s of total training-loop time.</p>
+        </article>
+        <article class="faq-item">
+          <h3>How fast is PERF-GS compared to LiteGS, SAD-GS, SkipGS, and FastGS?</h3>
+          <p>Measured headless on the same RTX 4080 (16 GB) across all nine Mip-NeRF 360 scenes with Graphdeco RGB8 PSNR, PERF-GS Quality reaches <strong>27.90 dB in 32.44 s</strong> versus LiteGS (27.58 dB in 59.27 s), SAD-GS (27.19 dB in 159.21 s), SkipGS on FastGS Standard (27.43 dB in 184.26 s), and FastGS-Big (27.83 dB in 325.86 s). PERF-GS Quality is <strong>1.8× faster than LiteGS</strong> and <strong>10.0× faster than FastGS-Big</strong> at higher 9-scene PSNR.</p>
+        </article>
+        <article class="faq-item">
+          <h3>What is the difference between training-loop time and end-to-end time?</h3>
+          <p>Training-loop time measures the optimization loop through final GPU synchronization, excluding scene loading, stereo initialization, held-out evaluation, and PLY export. End-to-end time (<em>Launch to synced PLY</em>) covers process startup through disk-synced PLY export. On the RTX 4080, PERF-GS averages <strong>17.62 s loop / 31.28 s launch-to-PLY</strong> for Ultrafast and <strong>25.97 s loop / 41.30 s launch-to-PLY</strong> for Balanced.</p>
+        </article>
+        <article class="faq-item">
+          <h3>Does PERF-GS require CUDA, PyTorch, or an NVIDIA GPU?</h3>
+          <p>No. PERF-GS is built in Python and Slang via SlangPy and runs on <strong>Vulkan and Direct3D 12</strong> with no CUDA or PyTorch dependency for training. It is tested on NVIDIA (RTX 4050 Laptop, RTX 4080, RTX 4090), AMD (Radeon RX 7900 XT), and Apple Silicon (M2 via MoltenVK using automatic 32-bit fixed-point gradient accumulators).</p>
+        </article>
+        <article class="faq-item">
+          <h3>How much GPU VRAM does PERF-GS require?</h3>
+          <p>The default Balanced preset streams training photos from system RAM and finishes Mip-NeRF 360 in <strong>2.80–2.85 GiB</strong> of process-local VRAM across tested NVIDIA and AMD GPUs, running on a 6 GB RTX 4050 Laptop GPU. Quality uses 4.80–4.85 GiB, and Ultrafast uses 5.29–5.41 GiB when caching all training photos and structure maps on GPU.</p>
+        </article>
+        <article class="faq-item">
+          <h3>What license does PERF-GS use and how are benchmarks reproduced?</h3>
+          <p>PERF-GS is open-source under the <strong>BSD 3-Clause License</strong> (Electronic Arts). All published Mip-NeRF 360, Tanks &amp; Temples, and Deep Blending benchmarks include per-scene CSV data, system records, reproduction scripts, and external trainer patches in the GitHub repository, evaluated at seed 42 with the pinned Graphdeco RGB8 PSNR, SSIM, and VGG LPIPS scorer.</p>
+        </article>
+      </div>
     </section>
 
     <section class="shell section citation" id="citation" aria-labelledby="cite-heading">
@@ -396,6 +552,6 @@ py -3.11 -m venv .venv
       <a class="inline-link arrow-out" href="https://github.com/electronicarts/perf-gs/blob/HEAD/CITATION.cff">Citation file</a>
     </section>
   </main>
-  <footer><div class="shell"><span>PERF-GS · Electronic Arts</span><span><a href="https://github.com/electronicarts/perf-gs/blob/HEAD/LICENSE">Software license</a> · <a href="https://github.com/electronicarts/perf-gs/blob/HEAD/NOTICE.md">Notices</a> · Layout inspired by <a href="https://nerfies.github.io/">Nerfies</a></span></div></footer>
+  <footer><div class="shell"><span>PERF-GS · Electronic Arts</span><span><a href="https://github.com/electronicarts/perf-gs/blob/HEAD/LICENSE">Software license</a> · <a href="https://github.com/electronicarts/perf-gs/blob/HEAD/NOTICE.md">Notices</a> · <a href="llms.txt">llms.txt</a> · Layout inspired by <a href="https://nerfies.github.io/">Nerfies</a></span></div></footer>
 </body>
 </html>

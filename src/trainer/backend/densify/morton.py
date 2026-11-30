@@ -10,6 +10,7 @@ import slangpy as spy
 from trainer.backend.compute.algorithms import PrefixScan, RadixSort
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
+from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.arena import ArenaCommitter
 from trainer.backend.memory.buffers import (
     AdamResources,
@@ -32,7 +33,7 @@ def morton_bounds(means: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return low - 0.2 * extent, high + 0.2 * extent
 
 
-class MortonReorder:
+class MortonReorder(ComputePass):
     """Permutes primitives (and their optimizer state) into Morton order for cache locality.
 
     Slot-indexed densification statistics are not permuted: the caller clears them afterwards.
@@ -53,8 +54,7 @@ class MortonReorder:
                  eta: EtaResources | None, sh: SphericalHarmonicsResources | None,
                  sort: RadixSort, scan: PrefixScan, arena: ArenaCommitter,
                  capacity: int) -> None:
-        self._commands = commands
-        self._k = kernels.load(self.KERNELS)
+        super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
         self._eta = eta
@@ -64,22 +64,24 @@ class MortonReorder:
         self._arena = arena
         self._capacity = capacity
 
-    def reorder(self, world_min, world_max, carry_eta: bool = False) -> None:
-        """Sort by each mean's Morton code inside the given box; a stale box only degrades locality."""
+    def record(self, world_min, world_max, carry_eta: bool = False) -> None:
+        """Record the Morton re-sort into the active command batch."""
+        if carry_eta and self._eta is None:
+            raise RuntimeError("carry_eta requires EtaResources")
         world_min = np.asarray(world_min, dtype=np.float32).reshape(3)
         world_max = np.asarray(world_max, dtype=np.float32).reshape(3)
         inv_extent = (1.0 / np.maximum(world_max - world_min, 1e-6)).astype(np.float32)
-        commands, k, capacity = self._commands, self._k, self._capacity
+        k, capacity = self._k, self._capacity
         primitive, adam, sh, arena = self._primitive, self._adam, self._sh, self._arena
         count = self._count
         pairs = self._sort.resources
 
-        with commands.recording("morton_sort") as recording, commands.marker_group("morton_sort"):
-            commands.dispatch(k.snapshot_count, "morton_snapshot",
+        with self._marker_group("morton_sort"):
+            self._dispatch(k.snapshot_count, "morton_snapshot",
                 thread_count=[1, 1, 1],
                 src=primitive.active_count.storage,
                 dst=count.storage)
-            commands.dispatch(k.encode, "morton_encode",
+            self._dispatch(k.encode, "morton_encode",
                 thread_count=[capacity, 1, 1],
                 gaussians=primitive.values.storage,
                 count_buf=count.storage,
@@ -91,7 +93,7 @@ class MortonReorder:
                 max_splats=capacity)
             _, _, order = self._sort.sort(count)
 
-            commands.dispatch(k.scatter_gaussian, "morton_scatter_gaussian",
+            self._dispatch(k.scatter_gaussian, "morton_scatter_gaussian",
                 thread_count=[capacity, 1, 1],
                 gaussians_in=primitive.values.storage,
                 sorted_values=order.storage,
@@ -99,7 +101,7 @@ class MortonReorder:
                 gaussians_out=arena.storage,
                 max_splats=capacity)
             arena.commit(primitive.values, count)
-            commands.dispatch(k.scatter_adam, "morton_scatter_adam",
+            self._dispatch(k.scatter_adam, "morton_scatter_adam",
                 thread_count=[capacity, 1, 1],
                 adam_state_in=adam.state.storage,
                 sorted_values=order.storage,
@@ -108,7 +110,7 @@ class MortonReorder:
                 max_splats=capacity)
             arena.commit(adam.state, count)
             if sh is not None:
-                commands.dispatch(k.scatter_features, "morton_scatter_features",
+                self._dispatch(k.scatter_features, "morton_scatter_features",
                     thread_count=[capacity, 1, 1],
                     features_rest_in=sh.features_rest.storage,
                     sorted_values=order.storage,
@@ -122,10 +124,16 @@ class MortonReorder:
                     sh.moment_planes, count,
                     sorted_values=order.storage, count_buf=count.storage)
             if carry_eta:
-                commands.dispatch(k.scatter_eta, "morton_scatter_eta",
+                assert self._eta is not None
+                self._dispatch(k.scatter_eta, "morton_scatter_eta",
                     thread_count=[capacity, 1, 1],
                     sorted_values=order.storage,
                     count_buf=count.storage,
                     **self._eta.scatter_kwargs(),
                     max_splats=capacity)
-                recording.after_submit(self._eta.swap)
+                self._commands.after_submit(self._eta.swap)
+
+    def reorder(self, world_min, world_max, carry_eta: bool = False) -> None:
+        """Sort by each mean's Morton code inside the given box; a stale box only degrades locality."""
+        with self._commands.recording("morton_sort"):
+            self.record(world_min, world_max, carry_eta=carry_eta)

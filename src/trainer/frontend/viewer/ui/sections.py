@@ -116,7 +116,7 @@ def header(panel: Panel, view: View) -> None:
 
 
 def dataset_section(panel: Panel, view: View, actions: Actions) -> None:
-    """What am I working on — and, when nothing is loaded, the way to begin."""
+    """What am I working on - and, when nothing is loaded, the way to begin."""
     _dataset_empty(panel, view, actions)
     _dataset_working(panel, view)
     _dataset_error(panel, view, actions)
@@ -461,7 +461,7 @@ def loss_section(panel: Panel, view: View, *, rows: int = 10) -> None:
 
 
 def _loss_trend(history: Sequence[tuple[int, float]]) -> str:
-    """Change across the window, as a percentage — the number a run is judged by."""
+    """Change across the window, as a percentage - the number a run is judged by."""
     if len(history) < 2:
         return ""
     first, last = history[0][1], history[-1][1]

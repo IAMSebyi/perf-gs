@@ -82,7 +82,7 @@ _TRAINING_LIVE = (*_TRAINING_BUSY, TrainingState.PAUSED)
 
 
 def format_duration(seconds: float | None) -> str:
-    """``1m 23s`` / ``2h 04m`` — reading time, not raw seconds."""
+    """``1m 23s`` / ``2h 04m`` - reading time, not raw seconds."""
     if seconds is None:
         return "--"
     seconds = max(0, int(seconds))
@@ -96,7 +96,7 @@ def format_duration(seconds: float | None) -> str:
 
 
 def format_count(value: int) -> str:
-    """``7.82M`` / ``148k`` / ``940`` — splat counts at a glance, no fake digits."""
+    """``7.82M`` / ``148k`` / ``940`` - splat counts at a glance, no fake digits."""
     value = int(value)
     if value >= 1_000_000:
         return f"{value / 1_000_000:.2f}M"
@@ -124,7 +124,7 @@ class DatasetInfo:
 
     @property
     def name(self) -> str:
-        """The leaf directory — how a user refers to a dataset ("kitchen")."""
+        """The leaf directory - how a user refers to a dataset ("kitchen")."""
         return self.path.replace("\\", "/").rstrip("/").rpartition("/")[2] or self.path
 
     @property
@@ -133,7 +133,7 @@ class DatasetInfo:
                 KIND_IMAGES: "image folder"}.get(self.kind, "unrecognized folder")
 
     def summary(self) -> str:
-        """``148 images · 1920x1080 · 1.7M points`` — only what is known."""
+        """``148 images · 1920x1080 · 1.7M points`` - only what is known."""
         parts: list[str] = []
         if self.images:
             parts.append(f"{self.images:,} images")
@@ -177,7 +177,7 @@ class TrainingStats:
 
 @dataclass(frozen=True)
 class ResultInfo:
-    """The reconstruction that currently exists — the object the user acts on.
+    """The reconstruction that currently exists - the object the user acts on.
 
     Deliberately has no quality metric: the only live PSNR is one sampled camera, not a test score.
     """
@@ -340,7 +340,7 @@ class Snapshot:
 
     @property
     def training_live(self) -> bool:
-        """A run exists and has not finished — includes PAUSED."""
+        """A run exists and has not finished - includes PAUSED."""
         return self.training_state in _TRAINING_LIVE
 
     @property
@@ -391,7 +391,7 @@ class Snapshot:
         if self.trainable:
             return "ready to train"
         if self.dataset_state == DatasetState.READY:
-            return "dataset ready — needs reconstruction"
+            return "dataset ready - needs reconstruction"
         return "no dataset"
 
     @property
@@ -464,7 +464,7 @@ class Snapshot:
 
     @property
     def can_stop(self) -> bool:
-        """Stopping keeps what has been optimized so far — it is not a cancel."""
+        """Stopping keeps what has been optimized so far - it is not a cancel."""
         return self.training_state in (TrainingState.RUNNING, TrainingState.PAUSED,
                                         TrainingState.FINALIZING)
 
@@ -518,7 +518,7 @@ class Snapshot:
             return ""
         return {
             "drop": "Drop a dataset folder onto the window to begin.",
-            "install_tools": "Images need COLMAP — install the reconstruction tools.",
+            "install_tools": "Images need COLMAP - install the reconstruction tools.",
             "reconstruct": "Images found. Reconstruct them into a COLMAP scene.",
             "train": "Dataset is ready. Start training.",
             "pause": "Training. Pause or stop it at any time.",

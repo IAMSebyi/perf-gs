@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-# "[12/300]", "[180/360 MB]" — colmap's own counters, and our download's.
+# "[12/300]", "[180/360 MB]" - colmap's own counters, and our download's.
 _COUNTER = re.compile(r"\[(\d+)\s*/\s*(\d+)")
 
 

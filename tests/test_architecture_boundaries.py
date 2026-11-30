@@ -122,3 +122,99 @@ def test_shared_layers_do_not_import_frontend_or_backend() -> None:
                 if module.startswith(("trainer.frontend", "trainer.backend")):
                     offenders.append((path.relative_to(ROOT).as_posix(), lineno, module))
     assert offenders == []
+
+
+def test_backend_compute_passes_share_base_and_densifier_hierarchy() -> None:
+    from trainer.backend.compute.algorithms import PrefixScan, RadixSort
+    from trainer.backend.compute.passes import ComputePass
+    from trainer.backend.densify.densifier import Densifier
+    from trainer.backend.densify.morton import MortonReorder
+    from trainer.backend.densify.opacity import OpacityReset
+    from trainer.backend.densify.removal import RemovalPruner
+    from trainer.backend.densify.statistics import DensifyStatistics
+    from trainer.backend.densify.structure_densifier import StructureDensifier
+    from trainer.backend.densify.structure_tensor import StructureTensor
+    from trainer.backend.memory.arena import ArenaCommitter
+    from trainer.backend.optimize.adam import AdamOptimizer
+    from trainer.backend.optimize.regularization import Regularizer
+    from trainer.backend.render.backward import RasterBackward
+    from trainer.backend.render.losses import ImageLoss
+    from trainer.backend.render.mip_filter import MipFilter
+    from trainer.backend.render.rasterizer import Rasterizer
+
+    recordable = (
+        Rasterizer, ImageLoss, RasterBackward, MipFilter,
+        Regularizer, AdamOptimizer,
+        MortonReorder, SimpleDensifier, StructureDensifier, StructureTensor, RemovalPruner,
+    )
+    multi_op = (PrefixScan, RadixSort, ArenaCommitter, DensifyStatistics, OpacityReset)
+
+    for cls in (*recordable, *multi_op):
+        assert issubclass(cls, ComputePass), cls.__name__
+        assert cls.KERNELS, f"{cls.__name__} must declare KERNELS"
+    for cls in recordable:
+        assert callable(getattr(cls, "record", None)), f"{cls.__name__} must define record()"
+
+    for densifier in (SimpleDensifier, StructureDensifier):
+        assert issubclass(densifier, Densifier)
+        assert set(Densifier.KERNELS) <= set(densifier.KERNELS)
+
+
+def test_compute_pass_merges_inherited_and_extra_kernels() -> None:
+    from types import SimpleNamespace
+    from trainer.backend.compute.passes import ComputePass
+
+    class BasePass(ComputePass):
+        KERNELS = {"a": ("base.slang", "a"), "b": ("base.slang", "b")}
+
+    class ChildPass(BasePass):
+        KERNELS = {"b": ("child.slang", "b2"), "c": ("child.slang", "c")}
+        EXTRA = {"d": ("extra.slang", "d")}
+
+    loaded = {}
+    library = SimpleNamespace(load=lambda specs: loaded.update(specs) or SimpleNamespace(**specs))
+    instance = ChildPass(commands=None, kernels=library, extra_kernels=(ChildPass.EXTRA,))  # type: ignore[arg-type]
+
+    assert BasePass.KERNELS == {"a": ("base.slang", "a"), "b": ("base.slang", "b")}
+    assert ChildPass.KERNELS == {
+        "a": ("base.slang", "a"),
+        "b": ("child.slang", "b2"),
+        "c": ("child.slang", "c"),
+    }
+    assert loaded == {**ChildPass.KERNELS, "d": ("extra.slang", "d")}
+    assert instance._k.d == ("extra.slang", "d")
+
+
+def test_command_recorder_after_submit_defers_until_submit_succeeds() -> None:
+    import pytest
+    from types import SimpleNamespace
+    from trainer.backend.compute.gpu import CommandRecorder, SubmitHandle
+
+    events = []
+
+    class FakeRuntime:
+        def command_batch(self, label: str):
+            events.append(("begin", label))
+            return SimpleNamespace(label=label)
+
+        def submit(self, batch):
+            events.append(("submit", batch.label))
+            return SubmitHandle(7)
+
+    recorder = CommandRecorder(FakeRuntime())  # type: ignore[arg-type]
+    with recorder.recording("ok"):
+        recorder.after_submit(lambda: events.append(("commit", "ok")))
+        assert ("commit", "ok") not in events
+    assert events == [("begin", "ok"), ("submit", "ok"), ("commit", "ok")]
+
+    events.clear()
+    with pytest.raises(RuntimeError, match="boom"):
+        with recorder.recording("fail"):
+            recorder.after_submit(lambda: events.append(("commit", "fail")))
+            raise RuntimeError("boom")
+    assert events == [("begin", "fail")]
+
+    # Outside a batch, commits run immediately.
+    events.clear()
+    recorder.after_submit(lambda: events.append(("immediate",)))
+    assert events == [("immediate",)]

@@ -52,7 +52,7 @@ def _starts(exe: Path, progress: ProgressCallable) -> bool:
         progress(f"[recon] {exe.name} did not launch: {e}")
         return False
     if rc in _DLL_FAILURE:
-        progress(f"[recon] {exe.name} cannot load its DLLs (exit {rc}) — no CUDA runtime?")
+        progress(f"[recon] {exe.name} cannot load its DLLs (exit {rc}) - no CUDA runtime?")
         return False
     return True
 
@@ -121,7 +121,7 @@ class ReconTools:
                 self._install(tool, self.recon_cuda, progress)
         progress("[stage] done")
         ready = self.is_ready()
-        progress(f"[recon] tools READY — {self.summary()}" if ready else
+        progress(f"[recon] tools READY - {self.summary()}" if ready else
                  "[recon] SETUP FAILED: no colmap. Install it and pass --colmap-bin.")
         return ready
 
@@ -132,7 +132,7 @@ class ReconTools:
 
     def _install(self, tool: str, cuda: bool, progress: ProgressCallable) -> str | None:
         if not _WINDOWS:
-            progress(f"[recon] no prebuilt {tool} for this platform — install it (e.g. conda install -c conda-forge {tool}) or pass --{tool}-bin")
+            progress(f"[recon] no prebuilt {tool} for this platform - install it (e.g. conda install -c conda-forge {tool}) or pass --{tool}-bin")
             return None
         dest = self.dir / f"{tool}-{_variant(cuda)}"
         dest.mkdir(parents=True, exist_ok=True)

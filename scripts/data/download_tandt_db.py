@@ -39,7 +39,7 @@ SET_DATASETS: dict[str, tuple[str, ...]] = {
 TERMS_NOTICE = (
     "NOTE: Tanks & Temples and Deep Blending are redistributed for RESEARCH by "
     "the 3D Gaussian Splatting authors and carry their originators' terms. Only "
-    "download if your use complies — see https://www.tanksandtemples.org/ and "
+    "download if your use complies - see https://www.tanksandtemples.org/ and "
     "http://visual.cs.ucl.ac.uk/pubs/deepblending/ ."
 )
 

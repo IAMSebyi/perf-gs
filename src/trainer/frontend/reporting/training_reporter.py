@@ -39,7 +39,7 @@ class TrainingReporter:
 
     def write_header(self) -> None:
         log = self._artifacts.log_txt
-        log.write(f"# v2 training log — scene={self._args.scene}, "
+        log.write(f"# v2 training log - scene={self._args.scene}, "
                   f"backend={self._args.backend}\n")
         log.write(f"# iters={self._args.iters}, "
                   f"resolution={self._scene.width}x{self._scene.height}, "

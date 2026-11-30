@@ -51,7 +51,7 @@ def main() -> int:
                          "VkDeviceMemory allocations (not just individual "
                          "VkBuffer/VkImage contents). Increases capture "
                          "overhead + file size but is what you want for "
-                         "'where is my 20 GB going' — it exposes the full "
+                         "'where is my 20 GB going' - it exposes the full "
                          "device-memory objects the Memory view groups "
                          "resources under. Pass --no-full-gpu-allocs to skip.")
     ap.add_argument("--open", action=argparse.BooleanOptionalAction, default=True,

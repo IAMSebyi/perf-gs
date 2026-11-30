@@ -338,7 +338,7 @@ class ImagePanel(tk.Frame):
         if cw < 4 or ch < 4:
             return
         if self._pil is None:
-            self.canvas.create_text(cw / 2, ch / 2, fill=AXIS, text="—",
+            self.canvas.create_text(cw / 2, ch / 2, fill=AXIS, text="-",
                                     font=("", 20))
             self._photo = None
             return
@@ -464,7 +464,7 @@ class InspectorApp(tk.Tk):
         bar.columnconfigure(1, weight=1)
 
     def _label_for(self, run: Run | None) -> str:
-        return run.name if run else "(none — click Browse…)"
+        return run.name if run else "(none - click Browse…)"
 
     def _build_body(self):
         paned = tk.PanedWindow(self, orient="horizontal", bg=BG, sashwidth=6,
@@ -528,7 +528,7 @@ class InspectorApp(tk.Tk):
         it_frame = tk.Frame(right, bg=BG)
         it_frame.pack(side="top", fill="x")
         tk.Label(it_frame, text="Iteration", fg=FG, bg=BG).pack(side="left")
-        self.iter_label = tk.Label(it_frame, text="—", fg=FG, bg=BG, width=10)
+        self.iter_label = tk.Label(it_frame, text="-", fg=FG, bg=BG, width=10)
         self.iter_label.pack(side="right")
         self._iters: list[int] = []
         self.iter_scale = tk.Scale(it_frame, from_=0, to=0, orient="horizontal",
@@ -685,7 +685,7 @@ class InspectorApp(tk.Tk):
         n = len(self._iters)
         if n == 0:
             self.iter_scale.config(from_=0, to=0, state="disabled")
-            self.iter_label.config(text="—")
+            self.iter_label.config(text="-")
             return
         self.iter_scale.config(from_=0, to=n - 1, state="normal")
         self.iter_scale.set(n - 1)
@@ -725,7 +725,7 @@ class InspectorApp(tk.Tk):
 
         for run, panel, tag in ((self.run_a, self.panel_a, "Run A"),
                                 (self.run_b, self.panel_b, "Run B")):
-            panel.set_title(tag if not run else f"{tag} — {run.name}")
+            panel.set_title(tag if not run else f"{tag} - {run.name}")
             if not run or cam_idx is None:
                 panel.show(None, "")
                 continue

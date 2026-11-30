@@ -58,7 +58,7 @@ class Dock:
 
     @property
     def thickness_px(self) -> float:
-        """Panel thickness in device pixels — what ImGui is given."""
+        """Panel thickness in device pixels - what ImGui is given."""
         return self._thickness * self.scale
 
     @property

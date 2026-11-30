@@ -289,7 +289,7 @@ def build_report(
     loop_timing: dict,
     process_started_at: float,
 ) -> dict:
-    """Assemble the full record. Pure aggregation — no GPU work."""
+    """Assemble the full record. Pure aggregation - no GPU work."""
     wall = float(getattr(result, "wall_time_seconds", 0.0) or 0.0)
     observation = float(loop_timing.get("observation_s", 0.0) or 0.0)
     completed = int(getattr(result, "iterations", 0) or 0)
