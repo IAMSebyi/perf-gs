@@ -8,21 +8,16 @@ import numpy as np
 import pytest
 import slangpy as spy
 
-from trainer.backend.compute.device import SHADERS_DIR, create_device
+from trainer.backend.compute.device import SHADERS_DIR
 from trainer.backend.compute.gpu import CommandBatch, GpuRuntime
 
 
-@pytest.fixture(params=["vulkan", "d3d12"], scope="module")
-def copy_gpu(request):
-    try:
-        device = create_device(backend=request.param)
-    except Exception as error:
-        pytest.skip(f"backend unavailable: {error}")
+@pytest.fixture(scope="module")
+def copy_gpu(gpu_device):
     path = str(SHADERS_DIR / "densify/copy_active.slang")
-    prepare = device.create_compute_kernel(device.load_program(path, ["prepareActiveCopyArgs"]))
-    copy = device.create_compute_kernel(device.load_program(path, ["copyActiveRecords"]))
-    yield device, GpuRuntime(device), prepare, copy
-    device.close()
+    prepare = gpu_device.create_compute_kernel(gpu_device.load_program(path, ["prepareActiveCopyArgs"]))
+    copy = gpu_device.create_compute_kernel(gpu_device.load_program(path, ["copyActiveRecords"]))
+    return gpu_device, GpuRuntime(gpu_device), prepare, copy
 
 
 def _uint_buffer(device, values: np.ndarray, *, indirect: bool = False):

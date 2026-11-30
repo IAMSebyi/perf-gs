@@ -52,5 +52,11 @@ Benchmarks = "https://github.com/electronicarts/perf-gs/blob/HEAD/docs/benchmark
 [tool.setuptools]
 license-files = ["LICENSE", "NOTICE.md"]
 
+[tool.ruff.lint]
+select = ["E9", "F"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "gpu: requires a Vulkan or D3D12 GPU adapter",
+]

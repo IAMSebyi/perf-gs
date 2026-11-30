@@ -11,7 +11,6 @@ import slangpy as spy
 from _colmap_testkit import write_colmap_scene
 from _pipeline_testkit import TestPipeline
 
-from trainer.backend.compute.device import create_device
 from trainer.backend.densify.structure_tensor import StructureTensor
 from trainer.backend.memory import budget
 from trainer.backend.platform.dxgi import query_video_memory
@@ -25,16 +24,6 @@ from trainer.frontend.viewer.viewer import Viewer
 GIB = budget.GIB
 CAMERA = simple_camera(width=16, height=16, eye=(0.0, 0.0, 0.0),
                        target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0), fovy_degrees=60.0)
-
-
-@pytest.fixture(params=["vulkan", "d3d12"])
-def device(request):
-    try:
-        device = create_device(backend=request.param)
-    except Exception as error:  # noqa: BLE001
-        pytest.skip(f"backend unavailable: {error}")
-    yield device
-    device.close()
 
 
 def _three_splats(device, **kwargs) -> TestPipeline:
@@ -76,6 +65,7 @@ def test_available_bytes_reserves_headroom(monkeypatch) -> None:
     assert budget.available_bytes(4, "gpu") == 4 * GIB - GIB // 2
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(sys.platform != "win32", reason="DXGI is Windows-only")
 def test_query_video_memory_reports_this_process() -> None:
     measured = query_video_memory("no such adapter")   # falls back to the largest GPU
@@ -83,7 +73,8 @@ def test_query_video_memory_reports_this_process() -> None:
     assert measured[0] > 0 and measured[1] >= 0
 
 
-def test_allocated_bytes_cover_the_planned_allocation(device) -> None:
+def test_allocated_bytes_cover_the_planned_allocation(gpu_device) -> None:
+    device = gpu_device
     pipeline = _three_splats(device)
     owned = budget.allocated_bytes(pipeline.buffers)
     assert owned["raster.output_image"] >= 16 * 16 * 16
@@ -93,7 +84,8 @@ def test_allocated_bytes_cover_the_planned_allocation(device) -> None:
     assert sum(owned.values()) >= planned
 
 
-def test_streamed_target_matches_resident_texture(device) -> None:
+def test_streamed_target_matches_resident_texture(gpu_device) -> None:
+    device = gpu_device
     target = np.zeros((16, 16, 3), np.float32)
     target[..., 0] = 0.5
     lrs = AdamLRs(mean=1e-2, scale=1e-2, rot=1e-3, opacity=1e-2, color=1e-2)
@@ -109,7 +101,8 @@ def test_streamed_target_matches_resident_texture(device) -> None:
     np.testing.assert_array_equal(results[0], results[1])
 
 
-def test_streamed_structure_fields_match_resident_texture(device) -> None:
+def test_streamed_structure_fields_match_resident_texture(gpu_device) -> None:
+    device = gpu_device
     target = np.random.default_rng(0).uniform(0.0, 1.0, (16, 16, 3)).astype(np.float32)
     builder = StructureTensor(device, 16, 16)
     results = []
@@ -134,7 +127,8 @@ def test_streamed_structure_fields_match_resident_texture(device) -> None:
     np.testing.assert_array_equal(results[0], results[1])
 
 
-def test_sort_stats_count_demand_and_dropped_pairs(device) -> None:
+def test_sort_stats_count_demand_and_dropped_pairs(gpu_device) -> None:
+    device = gpu_device
     roomy = _three_splats(device, max_sort_pairs=1024)
     roomy.render(CAMERA)
     peak, dropped = roomy.buffers.sort.stats.to_numpy().view(np.uint32)
@@ -144,7 +138,8 @@ def test_sort_stats_count_demand_and_dropped_pairs(device) -> None:
     assert list(tight.buffers.sort.stats.to_numpy().view(np.uint32)) == [peak, 1]
 
 
-def test_viewer_grows_to_the_snapshot(device) -> None:
+def test_viewer_grows_to_the_snapshot(gpu_device) -> None:
+    device = gpu_device
     train = _three_splats(device)
     viewer = Viewer(device, width=16, height=16, max_splats=1)
     viewer.update_gaussians(train)
@@ -195,8 +190,8 @@ def _train_scene(device, tmp_path, monkeypatch, residency: str) -> np.ndarray:
         app.runtime.artifacts.close_all()
 
 
-def test_streamed_training_matches_resident(device, tmp_path, monkeypatch) -> None:
+def test_streamed_training_matches_resident(gpu_device, tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    resident = _train_scene(device, tmp_path, monkeypatch, "gpu")
-    streamed = _train_scene(device, tmp_path, monkeypatch, "stream")
+    resident = _train_scene(gpu_device, tmp_path, monkeypatch, "gpu")
+    streamed = _train_scene(gpu_device, tmp_path, monkeypatch, "stream")
     np.testing.assert_array_equal(resident, streamed)

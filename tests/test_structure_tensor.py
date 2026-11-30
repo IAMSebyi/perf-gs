@@ -13,10 +13,7 @@ import numpy as np
 import pytest
 
 from structure_tensor_reference import EPS, principal_eigenvalue, structure_tensor_field
-from trainer.backend.compute.device import create_device
 from trainer.backend.densify.structure_tensor import StructureTensor
-
-BACKENDS = ["vulkan", "d3d12"]
 
 
 def _grating(h: int, w: int, omega: float, axis: str) -> np.ndarray:
@@ -25,13 +22,6 @@ def _grating(h: int, w: int, omega: float, axis: str) -> np.ndarray:
     coord = xx if axis == "x" else yy
     value = 0.5 + 0.5 * np.sin(2.0 * np.pi * omega * coord)
     return np.stack([value, value, value], axis=-1).astype(np.float32)
-
-
-def _device(backend: str):
-    try:
-        return create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
 
 
 def _assert_field_close(reference: np.ndarray, gpu: np.ndarray) -> None:
@@ -95,19 +85,17 @@ def test_wavelength_monotone_and_stable() -> None:
 
 # -- GPU parity ---------------------------------------------------------------------
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_gpu_matches_reference_on_random_texture(backend: str) -> None:
+def test_gpu_matches_reference_on_random_texture(gpu_device) -> None:
     image = np.random.default_rng(0).random((40, 48, 3), dtype=np.float32)
-    gpu = StructureTensor(_device(backend), 48, 40).compute(image)
+    gpu = StructureTensor(gpu_device, 48, 40).compute(image)
     _assert_field_close(structure_tensor_field(image), gpu)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("axis", ["x", "y"])
-def test_gpu_matches_reference_on_grating(backend: str, axis: str) -> None:
+def test_gpu_matches_reference_on_grating(gpu_device, axis: str) -> None:
     image = _grating(64, 64, omega=0.1, axis=axis)
     reference = structure_tensor_field(image)
-    gpu = StructureTensor(_device(backend), 64, 64).compute(image)
+    gpu = StructureTensor(gpu_device, 64, 64).compute(image)
     _assert_field_close(reference, gpu)
     lam_ref = principal_eigenvalue(reference)[16:48, 16:48]
     lam_gpu = principal_eigenvalue(gpu)[16:48, 16:48]
@@ -115,9 +103,8 @@ def test_gpu_matches_reference_on_grating(backend: str, axis: str) -> None:
                                atol=1e-3 * (float(np.abs(lam_ref).max()) + 1e-8))
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_one_instance_serves_successive_views(backend: str) -> None:
-    builder = StructureTensor(_device(backend), 40, 32)
+def test_one_instance_serves_successive_views(gpu_device) -> None:
+    builder = StructureTensor(gpu_device, 40, 32)
     for omega in (0.05, 0.15):
         image = _grating(32, 40, omega=omega, axis="x")
         _assert_field_close(structure_tensor_field(image), builder.compute(image))

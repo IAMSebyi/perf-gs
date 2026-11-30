@@ -8,7 +8,9 @@ from argparse import Namespace
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from PIL import Image
+from _gpu_testkit import require_or_skip_backend
 
 from trainer.backend.compute.device import create_device
 from trainer.backend.compute.fixed_point import (
@@ -76,11 +78,15 @@ def test_specialization_compiles_hardness_away_only_when_target_le_one() -> None
     assert shader_defines(off) is None
 
 
+@pytest.mark.gpu
 def test_a_run_compiles_in_the_session_of_its_own_specialization() -> None:
     """The hub's device predates the panel, so a run with other compile-time settings gets its
     own Slang session, once per specialization; the device's session serves its own defines."""
     launch = shader_specialization(_parse("--hub"))
-    device = create_device(defines=shader_defines(launch))
+    try:
+        device = create_device(defines=shader_defines(launch))
+    except Exception as exc:  # noqa: BLE001
+        require_or_skip_backend("vulkan", exc)
     sessions = SlangSessions(device)
     assert sessions.session_for(launch) is device.slang_session
 
@@ -135,9 +141,13 @@ def test_fixed_point_format_follows_device_atomic_int64_capability(monkeypatch) 
     assert fixed_point_shader_defines(device) == {"FIXED_POINT_INT32": "1"}
 
 
+@pytest.mark.gpu
 def test_int32_device_preserves_fixed_point_define_across_slang_sessions() -> None:
     launch = shader_specialization(_parse("--hub"))
-    device = create_device(defines={"FIXED_POINT_INT32": "1", **(shader_defines(launch) or {})})
+    try:
+        device = create_device(defines={"FIXED_POINT_INT32": "1", **(shader_defines(launch) or {})})
+    except Exception as exc:  # noqa: BLE001
+        require_or_skip_backend("vulkan", exc)
     try:
         assert fixed_point_format(device) is FIXED_POINT_INT32
         sessions = SlangSessions(device)
