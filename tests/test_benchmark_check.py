@@ -67,6 +67,9 @@ def test_any_sort_overflow_fails_immediately() -> None:
 
 
 def test_load_checked_in_csvs_and_auto_match_gpu() -> None:
+    expected_default_keys = {
+        (preset, scene) for preset in gate.DEFAULT_PRESETS for scene in gate.DEFAULT_SCENES
+    }
     for gpu in (
         "NVIDIA GeForce RTX 4090",
         "NVIDIA GeForce RTX 4080",
@@ -76,8 +79,35 @@ def test_load_checked_in_csvs_and_auto_match_gpu() -> None:
         csv_path = gate.find_default_baseline_csv(gpu)
         assert csv_path is not None and csv_path.is_file(), gpu
         rows = gate.load_rows(csv_path)
-        assert len(rows) >= 27
-        assert {r.preset for r in rows} >= {"ultrafast", "balanced", "quality"}
+        keys = {r.key for r in rows}
+        assert expected_default_keys <= keys, (gpu, sorted(expected_default_keys - keys))
+        if gpu == "NVIDIA GeForce RTX 4050 Laptop GPU":
+            all_keys = {(p, s) for p in gate.DEFAULT_PRESETS for s in gate.ALL_SCENES}
+            assert all_keys <= keys
+
+
+def test_scene_suites_and_default_selection() -> None:
+    default_args = gate.build_parser().parse_args([])
+    assert gate.resolve_scenes(default_args.scenes) == list(gate.MIPNERF360_SCENES)
+    assert len(gate.resolve_scenes("mipnerf360")) == 9
+    assert len(gate.resolve_scenes("all")) == 13
+    assert gate.resolve_scenes("quick") == ["bicycle", "kitchen"]
+    assert gate.resolve_scenes("quick,stump,bicycle") == ["bicycle", "kitchen", "stump"]
+    assert gate.resolve_scenes("tandt,db") == ["train", "truck", "drjohnson", "playroom"]
+
+
+def test_missing_baseline_scenes_fail_fast_before_running(tmp_path, monkeypatch, capsys) -> None:
+    base_file = tmp_path / "base.json"
+    gate.save_snapshot(base_file, [_row(preset="ultrafast", scene="bicycle")], {})
+    monkeypatch.setattr(gate, "probe_gpu", lambda backend: "Test GPU")
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("run_suite should not be called when baseline is missing scenes")
+
+    monkeypatch.setattr(gate, "run_suite", _must_not_run)
+    rc = gate.main(["--scenes", "bicycle,truck", "--presets", "ultrafast", "--baseline", str(base_file)])
+    assert rc == 2
+    assert "truck" in capsys.readouterr().err
 
 
 def test_snapshot_roundtrip_and_offline_cli_exit_code(tmp_path, capsys) -> None:

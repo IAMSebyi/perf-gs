@@ -24,22 +24,25 @@ PERF-GS uses a simple three-tier verification workflow:
 | **Lint** | Syntax errors, undefined names, unused imports/vars | `ruff check src tests scripts` | Yes (required) |
 | **CPU tests** | Unit tests, CLI/config, COLMAP, UI state, packaging, architecture boundaries, doc links (~580 tests, ~20 s) | `pytest -m "not gpu"` | Yes (required) |
 | **GPU tests** | Shaders, forward/backward parity, finite-difference gradients, densification, synthetic convergence | `pytest -m gpu --require-backends=vulkan,d3d12` | Local GPU |
-| **Benchmark gate** | Speed, PSNR, SSIM, splat count, VRAM, and sort overflows vs baseline | `python scripts/running/benchmark_check.py` | Local GPU |
+| **Benchmark gate** | Full 9-scene Mip-NeRF 360 speed, PSNR, SSIM, splats, VRAM, and sort overflows vs baseline | `python scripts/running/benchmark_check.py` | Local GPU |
 
 On macOS (where Direct3D 12 is unavailable), pass `--require-backends=vulkan`.
 
 ## 4. Benchmark Gate (Required for Backend / Shader / Optimizer PRs)
 
-If your PR modifies `shaders/`, `src/trainer/backend/`, presets, or optimization schedules, run the sentinel benchmark gate (`bicycle` + `kitchen` across `ultrafast`, `balanced`, and `quality`) and paste the Markdown summary into your PR description:
+If your PR modifies `shaders/`, `src/trainer/backend/`, presets, or optimization schedules, run the benchmark gate (default: all 9 Mip-NeRF 360 scenes across `ultrafast`, `balanced`, and `quality`) and paste the Markdown summary into your PR description:
 
 ```powershell
-# Compare against the checked-in CSV for your GPU (RTX 4090, RTX 4080, RX 7900 XT, RTX 4050 Laptop):
+# Default — full 9-scene Mip-NeRF 360 against the checked-in CSV for your GPU
+# (RTX 4090, RTX 4080, RX 7900 XT, RTX 4050 Laptop):
 python scripts/running/benchmark_check.py
 
-# Or run a live same-GPU A/B comparison against master:
+# Live same-GPU A/B comparison against master (9 Mip-NeRF 360 scenes, or all 13 across Mip-NeRF 360 + T&T + DB):
 python scripts/running/benchmark_check.py --base master
+python scripts/running/benchmark_check.py --scenes all --base master
 
-# Quick single-scene smoke check during development (~15 s):
+# Faster subset checks during development:
+python scripts/running/benchmark_check.py --scenes quick                  # bicycle + kitchen
 python scripts/running/benchmark_check.py --scenes stump --presets ultrafast
 ```
 
