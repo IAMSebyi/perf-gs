@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=70.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -40,7 +40,8 @@ dependencies = [
 dev = [
     "pytest",
     "ruff",
-    "setuptools>=61",
+    # bdist_wheel moved into setuptools in 70.1 (needed by test_packaging.py).
+    "setuptools>=70.1",
 ]
 
 [project.urls]
