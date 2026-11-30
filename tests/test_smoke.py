@@ -20,25 +20,26 @@ from pathlib import Path
 import numpy as np
 import pytest
 import slangpy as spy
+from _gpu_testkit import BACKENDS, require_or_skip_backend
 
 from trainer.backend.compute.device import create_device
-
-BACKENDS = ["vulkan", "d3d12"]
 
 
 def _try_create_device(backend: str) -> spy.Device:
     try:
         return create_device(backend)
     except Exception as exc:  # backend unavailable on host
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+        require_or_skip_backend(backend, exc)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_device_creates(backend: str) -> None:
     device = _try_create_device(backend)
     assert device is not None
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_shader_compiles_and_dispatches(backend: str) -> None:
     device = _try_create_device(backend)

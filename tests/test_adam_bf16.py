@@ -7,9 +7,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from _colmap_testkit import write_colmap_scene
+from _gpu_testkit import BACKENDS, get_slang_session, require_or_skip_backend
 from _pipeline_testkit import TestPipeline
 
-from trainer.backend.compute.device import create_device
 from trainer.backend.memory.buffers import GRAD_SCALAR_COMPONENTS
 from trainer.backend.optimize.adam import AdamOptimizer
 from trainer.backend.render.pipeline import TrainingPipeline
@@ -28,22 +28,17 @@ V_IDX = [3, 4, 5, 9, 10, 11, 16, 17, 18, 19, 21, 25, 26, 27]
 BF16_ULP = 2.0 ** -7
 
 
-@pytest.fixture(params=["vulkan", "d3d12"])
+@pytest.fixture(params=BACKENDS)
 def backend(request):
     return request.param
 
 
-def _device(backend: str, defines=None):
-    try:
-        return create_device(backend=backend, defines=defines)
-    except Exception as error:  # noqa: BLE001
-        pytest.skip(f"backend unavailable: {error}")
-
-
-def _splats(device, count: int = 3) -> TestPipeline:
+def _splats(device, count: int = 3, *, defines=None) -> TestPipeline:
+    session = get_slang_session(device, defines)
     pipeline = TestPipeline(device=device, width=16, height=16, max_splats=16,
                             appearance_config=AppearanceConfig(sh_degree=1),
-                            loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0))
+                            loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
+                            slang_session=session)
     pipeline.set_primitive_from_numpy(
         means=np.array([[0.0, 0.0, 3.0], [0.2, 0.1, 2.5], [-0.15, -0.1, 2.0]] * 6,
                        np.float32)[:count],
@@ -63,21 +58,19 @@ def _halves(words: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return (words << 16).view(np.float32), (words & 0xFFFF0000).view(np.float32)
 
 
-def test_bf16_moments_halve_memory_and_round_only_the_stored_moments(backend) -> None:
+def test_bf16_moments_halve_memory_and_round_only_the_stored_moments(gpu_device) -> None:
     target = np.zeros((16, 16, 3), np.float32)
     target[..., 0] = 0.5
     lrs = AdamLRs(mean=1e-2, scale=1e-2, rot=1e-3, opacity=1e-2, color=1e-2)
     runs = {}
     for name, defines in (("fp32", None), ("bf16", BF16)):
-        device = _device(backend, defines)
-        pipeline = _splats(device)
+        pipeline = _splats(gpu_device, defines=defines)
         pipeline.targets.select(pipeline.targets.pack(target))
         pipeline.train_step(CAMERA, lrs=lrs, active_sh_degree=1)
-        device.wait_for_idle()
+        gpu_device.wait_for_idle()
         b = pipeline.buffers
         runs[name] = [_words(b.primitive.values), _words(b.sh.features_rest),
                       _words(b.adam.state), _words(b.sh.adam_rest)]
-        device.close()
     gaussians, features, adam, adam_rest = runs["fp32"]
     gaussians_b, features_b, adam_b, adam_rest_b = runs["bf16"]
 
@@ -97,11 +90,10 @@ def test_bf16_moments_halve_memory_and_round_only_the_stored_moments(backend) ->
     np.testing.assert_allclose(v, rest[:, 1], rtol=BF16_ULP, atol=0)
 
 
-def test_stochastic_rounding_keeps_the_second_moment_moving(backend) -> None:
+def test_stochastic_rounding_keeps_the_second_moment_moving(gpu_device) -> None:
     """Each step moves v by 0.1% (1 - beta2), under half a bf16 ulp: rounding
     to nearest would leave it at its start value forever."""
-    device = _device(backend, BF16)
-    pipeline = _splats(device, count=16)
+    pipeline = _splats(gpu_device, count=16, defines=BF16)
     b = pipeline.buffers
     start = np.full(16 * 14, np.float32(0.25).view(np.uint32), np.uint32)  # m=0, v=0.25
     b.adam.state.storage.copy_from_numpy(start)
@@ -119,13 +111,13 @@ def test_stochastic_rounding_keeps_the_second_moment_moving(backend) -> None:
                  "lr_color": 0.0, "bias_correction1": 1.0, "bias_correction2": 1.0,
                  "step": step},
             pixels_per_step=1.0)
-    device.wait_for_idle()
+    gpu_device.wait_for_idle()
     _, v = _halves(_words(b.adam.state))
-    device.close()
     exact = 1.0 - 0.75 * 0.999 ** steps
     assert abs(v.mean() / exact - 1.0) < 0.01
 
 
+@pytest.mark.gpu
 def test_bf16_training_run_with_sh_and_densification(backend, tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     scene = write_colmap_scene(tmp_path / "scene", views=[
@@ -143,7 +135,10 @@ def test_bf16_training_run_with_sh_and_densification(backend, tmp_path, monkeypa
     monkeypatch.setattr("trainer.frontend.factory.TrainingPipeline",
                         lambda **kwargs: TrainingPipeline(max_sort_pairs=512, **kwargs))
     app = TrainingApplication(args)
-    app.prepare_training_context()
+    try:
+        app.prepare_training_context()
+    except Exception as error:  # noqa: BLE001
+        require_or_skip_backend(backend, error)
     try:
         app.build_training_loop().launch_training_loop()
         app.pipeline.runtime.wait_for_idle()
@@ -155,6 +150,7 @@ def test_bf16_training_run_with_sh_and_densification(backend, tmp_path, monkeypa
         app.device.close()
 
 
+@pytest.mark.gpu
 def test_a_hub_run_turns_bf16_on_after_the_device_exists(backend, tmp_path, monkeypatch) -> None:
     """The hub creates its device before the panel is read; a run switched to bf16 there
     must still get the bf16 layout (from its own Slang session) and train."""
@@ -178,7 +174,10 @@ def test_a_hub_run_turns_bf16_on_after_the_device_exists(backend, tmp_path, monk
 
     monkeypatch.setattr(TrainingApplication, "_create_device", device_then_panel)
     app = TrainingApplication(args)
-    app.prepare_training_context()
+    try:
+        app.prepare_training_context()
+    except Exception as error:  # noqa: BLE001
+        require_or_skip_backend(backend, error)
     try:
         assert app.pipeline.slang_session is not app.device.slang_session
         # bf16 packs each scalar's m and v into one word: 14 words a splat, not 28.

@@ -15,13 +15,11 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _gpu_testkit import get_slang_session
 from _pipeline_testkit import TestPipeline
 
-from trainer.backend.compute.device import create_device, create_slang_session
 from trainer.config.config import LossConfig
 from trainer.data.dataset import simple_camera
-
-BACKENDS = ["vulkan", "d3d12"]
 
 GRAD_NAMES = [
     "mean_x", "mean_y", "mean_z",
@@ -54,30 +52,23 @@ def _target(h: int, w: int) -> np.ndarray:
     return np.stack([xx, yy, (1.0 - xx) * yy], axis=-1).astype(np.float32)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_large_live_bucket_dispatch(backend: str) -> None:
+def test_large_live_bucket_dispatch(gpu_device) -> None:
     """Native-resolution scenes can use more than 65,535 pairs of live buckets."""
     import slangpy as spy
 
     from trainer.backend.compute.device import SHADERS_DIR
 
-    try:
-        device = create_device(backend=backend)
-    except RuntimeError as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-    try:
-        program = device.load_program(str(SHADERS_DIR / "rasterize/tile_binned/live_buckets.slang"),
-                                      ["prepareBucketDispatchArgs"])
-        kernel = device.create_compute_kernel(program)
-        total = spy.NDBuffer(device=device, dtype="uint", shape=(1,))
-        args = spy.NDBuffer(device=device, dtype="uint", shape=(3,))
-        for count, expected in ((0, [1, 1, 1]), (131070, [65535, 1, 1]), (131071, [65535, 2, 1])):
-            total.copy_from_numpy(np.array([count], dtype=np.uint32))
-            kernel.dispatch(thread_count=[1, 1, 1], live_bucket_total=total.storage,
-                            dispatch_args=args.storage, max_buckets=count)
-            np.testing.assert_array_equal(args.to_numpy(), expected)
-    finally:
-        device.close()
+    device = gpu_device
+    program = device.load_program(str(SHADERS_DIR / "rasterize/tile_binned/live_buckets.slang"),
+                                  ["prepareBucketDispatchArgs"])
+    kernel = device.create_compute_kernel(program)
+    total = spy.NDBuffer(device=device, dtype="uint", shape=(1,))
+    args = spy.NDBuffer(device=device, dtype="uint", shape=(3,))
+    for count, expected in ((0, [1, 1, 1]), (131070, [65535, 1, 1]), (131071, [65535, 2, 1])):
+        total.copy_from_numpy(np.array([count], dtype=np.uint32))
+        kernel.dispatch(thread_count=[1, 1, 1], live_bucket_total=total.storage,
+                        dispatch_args=args.storage, max_buckets=count)
+        np.testing.assert_array_equal(args.to_numpy(), expected)
 
 
 def _grads_with(pipeline: TestPipeline, scene, camera):
@@ -89,15 +80,11 @@ def _grads_with(pipeline: TestPipeline, scene, camera):
     return pipeline.read_gradients()
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(("per_bucket", "scan_mode"), [
     (False, 0), (True, 0), (True, 1),
 ], ids=["per-tile", "flat-buckets", "flat-separate-scan"])
-def test_bucket_gradients_match_perpixel(backend: str, per_bucket: bool, scan_mode: int) -> None:
-    try:
-        device = create_device(backend=backend)
-    except RuntimeError as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def test_bucket_gradients_match_perpixel(gpu_device, per_bucket: bool, scan_mode: int) -> None:
+    device = gpu_device
 
     # Both pipelines receive identical inputs. The kernel variant is selected at construction.
     size = 64
@@ -106,7 +93,7 @@ def test_bucket_gradients_match_perpixel(backend: str, per_bucket: bool, scan_mo
                            target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),
                            fovy_degrees=60.0)
     def gradients(per_splat, per_bucket, scan_mode):
-        session = (create_slang_session(device, {"BACKWARD_BLEND_SCAN_MODE": str(scan_mode)})
+        session = (get_slang_session(device, {"BACKWARD_BLEND_SCAN_MODE": str(scan_mode)})
                    if scan_mode else device.slang_session)
         pipeline = TestPipeline(device=device, width=size, height=size, max_splats=128,
                                 use_persplat_backward=per_splat, use_flat_bucket_backward=per_bucket,
@@ -123,14 +110,10 @@ def test_bucket_gradients_match_perpixel(backend: str, per_bucket: bool, scan_mo
         np.testing.assert_allclose(actual[name], ref[name], atol=tolerance, rtol=0.0, err_msg=name)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_projection_backward_resets_the_seeds(backend: str) -> None:
+def test_projection_backward_resets_the_seeds(gpu_device) -> None:
     """projection_backward consumes the 2D seeds and leaves them zero, so a
     second backward without any clear yields the same geometry gradients."""
-    try:
-        device = create_device(backend=backend)
-    except RuntimeError as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
 
     W = H = 64
     pipeline = TestPipeline(device=device, width=W, height=H, max_splats=128,

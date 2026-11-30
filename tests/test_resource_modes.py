@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from trainer.backend.compute.device import create_device
 from trainer.backend.memory import buffers
 from trainer.backend.render.pipeline import TrainingPipeline, _module_for_reflection
 from trainer.config.config_types import DensificationMode
@@ -15,17 +14,8 @@ from trainer.frontend.cli import build_parser
 from _colmap_testkit import write_colmap_scene
 
 
-@pytest.fixture(params=["vulkan", "d3d12"])
-def device(request):
-    try:
-        device = create_device(backend=request.param)
-    except Exception as error:
-        pytest.skip(f"backend unavailable: {error}")
-    yield device
-    device.close()
-
-
-def test_structure_allocation_is_optional_and_zeroed(device, monkeypatch):
+def test_structure_allocation_is_optional_and_zeroed(gpu_device, monkeypatch):
+    device = gpu_device
     allocate = buffers.allocate
 
     def dirty_allocate(*args, **kwargs):
@@ -52,8 +42,8 @@ def test_structure_allocation_is_optional_and_zeroed(device, monkeypatch):
             assert not hasattr(pipeline.buffers, "split_factor_x")
 
 
-def test_budget_accounts_for_optional_structure_resources(device):
-    module = _module_for_reflection(device)
+def test_budget_accounts_for_optional_structure_resources(gpu_device):
+    module = _module_for_reflection(gpu_device)
     sizes = dict(max_splats=7_000_000, width=16, height=16, max_sort_pairs=1024)
     simple = buffers.estimate_allocation_bytes(module, **sizes)
     structure = buffers.estimate_allocation_bytes(module, **sizes, structure_aware=True)
@@ -78,7 +68,8 @@ def test_only_training_camera_targets_are_uploaded(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", list(DensificationMode))
-def test_training_loop_runs_with_mode_specific_resources(device, mode, tmp_path, monkeypatch):
+def test_training_loop_runs_with_mode_specific_resources(gpu_device, mode, tmp_path, monkeypatch):
+    device = gpu_device
     monkeypatch.chdir(tmp_path)
     scene = write_colmap_scene(tmp_path / "scene", views=[
         (f"{i}.png", 16, 16, 20.0) for i in range(4)])

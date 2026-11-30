@@ -18,36 +18,26 @@ forward pass with cluster_cull enabled:
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from _pipeline_testkit import TestPipeline
 from trainer.backend.memory.buffers import CLUSTER_SIZE
 from trainer.config.config import RasterConfig
 from trainer.data.dataset import simple_camera
-from trainer.backend.compute.device import create_device
 
 
-BACKENDS = ["vulkan", "d3d12"]
-
-
-def _setup(backend: str, max_splats: int, cluster_cull: bool) -> TestPipeline:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def _setup(gpu_device, max_splats: int, cluster_cull: bool) -> TestPipeline:
     return TestPipeline(
-        device=device, width=128, height=128, max_splats=max_splats,
+        device=gpu_device, width=128, height=128, max_splats=max_splats,
         raster_config=RasterConfig(cluster_cull=cluster_cull),
     )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_cluster_cull_kills_offscreen_cluster(backend: str) -> None:
+def test_cluster_cull_kills_offscreen_cluster(gpu_device) -> None:
     # 2 clusters * 128 splats = 256 gaussians. Slots [0, 128) live at
     # z=+5 in front of the camera; slots [128, 256) live at z=-5 behind.
     n = 2 * CLUSTER_SIZE
     max_splats = 512  # round up so num_clusters = 4 (only first 2 are live)
-    pipeline = _setup(backend, max_splats=max_splats, cluster_cull=True)
+    pipeline = _setup(gpu_device, max_splats=max_splats, cluster_cull=True)
 
     means = np.zeros((n, 3), dtype=np.float32)
     means[:CLUSTER_SIZE, 2] = 5.0    # in-frustum cluster
@@ -91,14 +81,13 @@ def test_cluster_cull_kills_offscreen_cluster(backend: str) -> None:
         "over-culled or the scene is degenerate")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_cluster_cull_off_is_noop(backend: str) -> None:
+def test_cluster_cull_off_is_noop(gpu_device) -> None:
     """With cluster_cull=False, cluster_visible stays all-ones (seeded at
     allocate) and bin_count treats every splat normally — a splat behind
     the camera still gets tile_count=0 via the near-plane cull, not the
     cluster gate. This test guards against accidental activation."""
     n = CLUSTER_SIZE
-    pipeline = _setup(backend, max_splats=256, cluster_cull=False)
+    pipeline = _setup(gpu_device, max_splats=256, cluster_cull=False)
 
     means = np.zeros((n, 3), dtype=np.float32)
     means[:, 2] = 5.0

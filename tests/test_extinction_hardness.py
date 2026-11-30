@@ -27,13 +27,11 @@ import pytest
 from _pipeline_testkit import TestPipeline
 from trainer.config.config import LossConfig
 from trainer.data.dataset import simple_camera
-from trainer.backend.compute.device import create_device
 
 # Reuse the exact scene / target / parameter table the alpha-over finite-diff
 # test uses, so this is a like-for-like check with only the compositor changed.
 from test_gradients import _scene, _target, PARAM_TABLE
 
-BACKENDS = ["vulkan", "d3d12"]
 K = 2.0
 
 
@@ -45,13 +43,9 @@ def _camera(w: int, h: int):
     )
 
 
-def _setup(backend: str, w: int, h: int, hardness: float):
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:  # pragma: no cover - backend availability
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def _setup(gpu_device, w: int, h: int, hardness: float):
     pipeline = TestPipeline(
-        device=device, width=w, height=h, max_splats=16,
+        device=gpu_device, width=w, height=h, max_splats=16,
         loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
     )
     # Hardness is applied render-state now (the schedule owns it in production);
@@ -66,10 +60,9 @@ def _loss_for(pipeline: TestPipeline, scene: dict, camera) -> float:
     return pipeline.read_loss()
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_hardened_gradients_finite_difference(backend: str) -> None:
+def test_hardened_gradients_finite_difference(gpu_device) -> None:
     W = H = 16
-    pipeline = _setup(backend, W, H, K)
+    pipeline = _setup(gpu_device, W, H, K)
     camera = _camera(W, H)
     pipeline.targets.set_image(_target(H, W))
     scene = _scene()
@@ -116,8 +109,7 @@ def test_hardened_gradients_finite_difference(backend: str) -> None:
                     + "\n".join(mismatches))
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_hardness_increases_extinction(backend: str) -> None:
+def test_hardness_increases_extinction(gpu_device) -> None:
     """k>1 must decay transmittance faster: since every splat's transStep is
     raised to k, the stacked T_hardened = (prod (1-a_i))^k = T_base^k, so the
     written alpha channel (1 - T) is >= the alpha-over default everywhere and
@@ -127,14 +119,14 @@ def test_hardness_increases_extinction(backend: str) -> None:
     scene = _scene()
     target = _target(H, W)
 
-    base = _setup(backend, W, H, 1.0)
+    base = _setup(gpu_device, W, H, 1.0)
     base.targets.set_image(target)
     base.set_primitive_from_numpy(**scene)
     base.forward_and_loss(camera)
     base.device.wait_for_idle()
     a_base = base.buffers.raster.output_image.to_numpy()[..., 3].astype(np.float64)
 
-    hard = _setup(backend, W, H, K)
+    hard = _setup(gpu_device, W, H, K)
     hard.targets.set_image(target)
     hard.set_primitive_from_numpy(**scene)
     hard.forward_and_loss(camera)

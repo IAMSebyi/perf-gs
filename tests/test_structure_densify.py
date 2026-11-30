@@ -703,7 +703,7 @@ def test_eta_max_scale_is_independent_of_int32_fixed_point(gpu_device) -> None:
     """eta_max_{x,y,z} are uint InterlockedMax buffers, so FIXED_POINT_INT32=1
     must encode and decode them at ETA_FIXED_SCALE=65536 rather than FIXED_SCALE=4096."""
     import slangpy as spy
-    from trainer.backend.compute.device import create_slang_session
+    from _gpu_testkit import get_slang_session
     from trainer.backend.compute.kernels import KernelLibrary
 
     p = _setup(gpu_device, max_splats=64)
@@ -725,7 +725,7 @@ def test_eta_max_scale_is_independent_of_int32_fixed_point(gpu_device) -> None:
     ref_eta = {k: int(_read_eta(p, 1)[k][0]) for k in ("max_x", "max_y", "max_z")}
     assert any(v > 0 for v in ref_eta.values())
 
-    session = create_slang_session(p.device, {"FIXED_POINT_INT32": "1"})
+    session = get_slang_session(p.device, {"FIXED_POINT_INT32": "1"})
     kernels = KernelLibrary(p.device, session)
     score_k = kernels.kernel("densify/score_structure_aware.slang", "scoreStructureAware")
     decide_k = kernels.kernel("densify/decide_actions_structure.slang", "decideActionsStructure")

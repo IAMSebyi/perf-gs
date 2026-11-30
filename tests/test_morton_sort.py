@@ -16,22 +16,13 @@ Verifies that after one ``pipeline.morton.reorder(world_min, world_max)``:
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from _pipeline_testkit import TestPipeline
-from trainer.backend.compute.device import create_device
 from trainer.backend.densify.morton import morton_bounds
 
 
-BACKENDS = ["vulkan", "d3d12"]
-
-
-def _setup(backend: str, max_splats: int = 64) -> TestPipeline:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-    return TestPipeline(device=device, width=32, height=32, max_splats=max_splats)
+def _setup(gpu_device, max_splats: int = 64) -> TestPipeline:
+    return TestPipeline(device=gpu_device, width=32, height=32, max_splats=max_splats)
 
 
 def _spread21(v: int) -> int:
@@ -63,10 +54,9 @@ def _cpu_morton(means: np.ndarray, world_min: np.ndarray,
                     dtype=np.uint64)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_morton_sort_permutes_gaussians(backend: str) -> None:
+def test_morton_sort_permutes_gaussians(gpu_device) -> None:
     max_splats = 64
-    pipeline = _setup(backend, max_splats=max_splats)
+    pipeline = _setup(gpu_device, max_splats=max_splats)
 
     # 32 gaussians deliberately scrambled in memory. Colors + opacities
     # made unique per index so we can identify each one after sorting.
@@ -132,10 +122,9 @@ def test_morton_sort_permutes_gaussians(backend: str) -> None:
     assert int(counter) == n, f"counter changed after Morton: {counter} != {n}"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_morton_sort_empty_scene_is_noop(backend: str) -> None:
+def test_morton_sort_empty_scene_is_noop(gpu_device) -> None:
     """n=0 must not crash and must leave state alone."""
-    pipeline = _setup(backend, max_splats=32)
+    pipeline = _setup(gpu_device, max_splats=32)
     world_min = np.array([-1.0, -1.0, -1.0], dtype=np.float32)
     world_max = np.array([1.0, 1.0, 1.0], dtype=np.float32)
     pipeline.morton.reorder(world_min, world_max)

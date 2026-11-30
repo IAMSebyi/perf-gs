@@ -15,22 +15,13 @@ from pathlib import Path
 import re
 
 import numpy as np
-import pytest
 import slangpy as spy
 
-from trainer.backend.compute.device import SHADERS_DIR, create_device
+from trainer.backend.compute.device import SHADERS_DIR
 
-BACKENDS = ["vulkan", "d3d12"]
 DISK_SHADER = SHADERS_DIR / "primitives" / "disk" / "vertical.slang"
 CHANNELS = 7
 FIXED_SCALE = 65536.0
-
-
-def _device(backend: str):
-    try:
-        return create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
 
 
 def _kernel(device, entry: str):
@@ -91,9 +82,8 @@ def test_disk_has_no_gaussian_dependency() -> None:
     assert "primitives/gaussian" not in code
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_disk_uses_shared_forward_blend(backend: str) -> None:
-    device = _device(backend)
+def test_disk_uses_shared_forward_blend(gpu_device) -> None:
+    device = gpu_device
     rows = np.array([
         [8.0, 8.0, np.log(8.0), 0.5, 0.8, 0.2, 0.1],
         [11.0, 8.0, np.log(6.0), -0.2, 0.1, 0.7, 0.3],
@@ -141,9 +131,8 @@ def test_disk_uses_shared_forward_blend(backend: str) -> None:
     np.testing.assert_allclose(got, np.asarray(expected), atol=2e-5, rtol=2e-5)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_disk_generic_backward_matches_finite_difference(backend: str) -> None:
-    device = _device(backend)
+def test_disk_generic_backward_matches_finite_difference(gpu_device) -> None:
+    device = gpu_device
     rows = np.array([
         [3.0, 4.0, np.log(5.0), 0.3, 0.2, 0.4, 0.6],
         [8.0, 2.0, np.log(4.0), -0.7, 0.7, 0.1, 0.3],
@@ -176,9 +165,8 @@ def test_disk_generic_backward_matches_finite_difference(backend: str) -> None:
     np.testing.assert_allclose(got, expected, atol=3e-3, rtol=3e-2)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_disk_generic_adam_matches_numpy(backend: str) -> None:
-    device = _device(backend)
+def test_disk_generic_adam_matches_numpy(gpu_device) -> None:
+    device = gpu_device
     rows = np.array([
         [3.0, 4.0, np.log(5.0), 0.3, 0.2, 0.4, 0.6],
         [8.0, 2.0, np.log(4.0), -0.7, 0.7, 0.1, 0.3],

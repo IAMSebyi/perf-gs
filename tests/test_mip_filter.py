@@ -8,11 +8,10 @@ Unseen/empty slots get 0; a visible gaussian gets min_depth * sqrt(0.2) / max_fo
 from __future__ import annotations
 
 import numpy as np
-import pytest
 import slangpy as spy
 
 from _pipeline_testkit import TestPipeline
-from trainer.backend.compute.device import SHADERS_DIR, create_device
+from trainer.backend.compute.device import SHADERS_DIR
 from trainer.backend.compute.gpu import CommandRecorder, GpuRuntime
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.memory.buffers import MipResources, PrimitiveStorage
@@ -20,20 +19,13 @@ from trainer.backend.memory.layout import StructLayout
 from trainer.backend.render.mip_filter import MipFilter
 from trainer.data.dataset import simple_camera
 
-BACKENDS = ["vulkan", "d3d12"]
+
+def _setup(gpu_device, max_splats: int = 64) -> TestPipeline:
+    return TestPipeline(device=gpu_device, width=64, height=64, max_splats=max_splats)
 
 
-def _setup(backend: str, max_splats: int = 64) -> TestPipeline:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-    return TestPipeline(device=device, width=64, height=64, max_splats=max_splats)
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_compute_3d_filter_basic(backend: str) -> None:
-    p = _setup(backend)
+def test_compute_3d_filter_basic(gpu_device) -> None:
+    p = _setup(gpu_device)
     # Two gaussians in front of a camera at z=0 looking toward +z.
     means = np.array([[0.0, 0.0, 3.0], [0.5, -0.3, 4.0]], dtype=np.float32)
     p.set_primitive_from_numpy(
@@ -63,17 +55,13 @@ def test_compute_3d_filter_basic(backend: str) -> None:
     assert np.all(dead == 0.0), "empty slots must remain zero"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_filter_indirect_live_count_and_dead_tail(backend: str) -> None:
+def test_filter_indirect_live_count_and_dead_tail(gpu_device) -> None:
     """Cross the 65,535-group boundary, then shrink to an empty population.
 
     Only filter resources are needed here; avoid allocating a complete second
     training pipeline just to exercise a large dispatch and its tail clear.
     """
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
     capacity, live = 100_000, 65_539
     module = spy.Module.load_from_file(device, str(SHADERS_DIR / "common/types.slang"))
     gaussian = module.layout.find_type_by_name("Gaussian3D")
@@ -111,11 +99,9 @@ def test_filter_indirect_live_count_and_dead_tail(backend: str) -> None:
     mip_filter.compute()
     commands.runtime.wait_for_submit(commands.last_submit_id)
     assert np.all(primitive.filter_3d.to_numpy() == 0), "stale filters survived shrink"
-    device.close()
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_mip_on_gradients_finite_difference(backend: str) -> None:
+def test_mip_on_gradients_finite_difference(gpu_device) -> None:
     """Finite-difference validate the backward with Mip-Splatting ON, including
     the DIFFERENTIABLE opacity compensation (coef3d/coef2d -> scale/cov/mean).
 
@@ -125,10 +111,7 @@ def test_mip_on_gradients_finite_difference(backend: str) -> None:
     perturbation it would include a d(filter)/d(mean) path the analytic (per
     mip-splatting) intentionally omits, and the test would spuriously fail.
     """
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
 
     from test_gradients import _scene, _target, PARAM_TABLE
     from trainer.config.config import LossConfig, RasterConfig

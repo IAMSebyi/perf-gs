@@ -12,24 +12,19 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _gpu_testkit import get_slang_session
 from _pipeline_testkit import TestPipeline
 
-from trainer.backend.compute.device import create_device
 from trainer.config.config import DensifyConfig, StructureConfig
 from trainer.config.config import DensificationProperties, IterationContextualVariables
 from trainer.data.dataset import simple_camera
 
-BACKENDS = ["vulkan", "d3d12"]
 SIZE = 32
 FIXED_SCALE = 65536.0
 
 
-def _pipeline(backend: str) -> TestPipeline:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:  # pragma: no cover - backend availability
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-    return TestPipeline(device=device, width=SIZE, height=SIZE, max_splats=16)
+def _pipeline(gpu_device) -> TestPipeline:
+    return TestPipeline(device=gpu_device, width=SIZE, height=SIZE, max_splats=16)
 
 
 def _splats(x: list[float], z: list[float], opacity: list[float]) -> dict:
@@ -64,9 +59,8 @@ def _backward(pipeline: TestPipeline, camera, track: bool) -> None:
     pipeline.runtime.wait_for_idle()
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_backward_tracks_the_blend_weight(backend: str) -> None:
-    pipeline = _pipeline(backend)
+def test_backward_tracks_the_blend_weight(gpu_device) -> None:
+    pipeline = _pipeline(gpu_device)
     camera = simple_camera(width=SIZE, height=SIZE, eye=(0.0, 0.0, 0.0),
                            target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),
                            fovy_degrees=60.0)
@@ -84,15 +78,14 @@ def test_backward_tracks_the_blend_weight(backend: str) -> None:
     np.testing.assert_allclose(_blend_weight(pipeline, 3), expected, rtol=1e-3, atol=1e-3)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("structure", [False, True], ids=["simple", "structure"])
 @pytest.mark.parametrize(("min_weight", "survivors"),
                          [(0.0, [-3.0, -1.0, 1.0, 3.0]), (1.0, [-1.0, 1.0, 3.0])],
                          ids=["off", "on"])
-def test_densify_prunes_underweight_splats(backend: str, structure: bool,
+def test_densify_prunes_underweight_splats(gpu_device, structure: bool,
                                            min_weight: float,
                                            survivors: list[float]) -> None:
-    pipeline = _pipeline(backend)
+    pipeline = _pipeline(gpu_device)
     x = [-3.0, -1.0, 1.0, 3.0]
     pipeline.set_primitive_from_numpy(**_splats(x, [5.0] * 4, [0.9] * 4))
     # Per visible view: 0.5 px (pruned), 2 px (kept), never shown (kept), 50 px.
@@ -116,9 +109,8 @@ def test_densify_prunes_underweight_splats(backend: str, structure: bool,
     np.testing.assert_allclose(np.sort(means), survivors, atol=1e-6)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_removal_cost_matches_rendering_without_each_splat(backend: str) -> None:
-    pipeline = _pipeline(backend)
+def test_removal_cost_matches_rendering_without_each_splat(gpu_device) -> None:
+    pipeline = _pipeline(gpu_device)
     camera = simple_camera(width=SIZE, height=SIZE, eye=(0.0, 0.0, 0.0),
                            target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),
                            fovy_degrees=60.0)
@@ -145,12 +137,11 @@ def test_removal_cost_matches_rendering_without_each_splat(backend: str) -> None
     np.testing.assert_allclose(pipeline.primitives.read()["mean"], scene["means"][keep])
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_removal_cost_int32_matches_omission_and_saturates(backend: str) -> None:
+def test_removal_cost_int32_matches_omission_and_saturates(gpu_device) -> None:
     import slangpy as spy
-    from trainer.backend.compute.device import SHADERS_DIR, create_slang_session
+    from trainer.backend.compute.device import SHADERS_DIR
 
-    pipeline = _pipeline(backend)
+    pipeline = _pipeline(gpu_device)
     camera = simple_camera(width=SIZE, height=SIZE, eye=(0.0, 0.0, 0.0),
                            target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),
                            fovy_degrees=60.0)
@@ -166,7 +157,7 @@ def test_removal_cost_int32_matches_omission_and_saturates(backend: str) -> None
     image = render([0, 1, 2])
     expected = [np.sum((image - omitted) ** 2) for omitted in omissions]
 
-    session = create_slang_session(pipeline.device, {"FIXED_POINT_INT32": "1"})
+    session = get_slang_session(pipeline.device, {"FIXED_POINT_INT32": "1"})
     program = session.load_program(str(SHADERS_DIR / "densify/removal_cost.slang"), ["accumulateRemovalCost"])
     kernel = pipeline.device.create_compute_kernel(program)
     scores_buf = spy.NDBuffer(

@@ -26,10 +26,6 @@ import pytest
 from _pipeline_testkit import TestPipeline
 from trainer.config.config import LossConfig
 from trainer.data.dataset import simple_camera
-from trainer.backend.compute.device import create_device
-
-
-BACKENDS = ["vulkan", "d3d12"]
 
 
 def _scene():
@@ -76,12 +72,8 @@ def _target(h: int, w: int) -> np.ndarray:
     return np.ones((h, w, 3), dtype=np.float32)
 
 
-def _setup_pipeline(backend: str, w: int, h: int) -> TestPipeline:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-    p = TestPipeline(device=device, width=w, height=h, max_splats=16,
+def _setup_pipeline(gpu_device, w: int, h: int) -> TestPipeline:
+    p = TestPipeline(device=gpu_device, width=w, height=h, max_splats=16,
                      loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0))
     return p
 
@@ -112,10 +104,9 @@ def _loss_for(pipeline: TestPipeline, scene: dict, camera) -> float:
     return pipeline.read_loss()
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_gradients_finite_difference(backend: str) -> None:
+def test_gradients_finite_difference(gpu_device) -> None:
     W = H = 16
-    pipeline = _setup_pipeline(backend, W, H)
+    pipeline = _setup_pipeline(gpu_device, W, H)
     camera = simple_camera(
         width=W, height=H,
         eye=(0.0, 0.0, 0.0), target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),

@@ -9,17 +9,14 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _gpu_testkit import get_gpu_device
 from _pipeline_testkit import TestPipeline
 
-from trainer.backend.compute.device import create_device
 from trainer.data.dataset import simple_camera
 
 
 def _render_scene(backend: str) -> np.ndarray:
-    try:
-        device = create_device(backend=backend)
-    except RuntimeError as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = get_gpu_device(backend)
 
     W, H = 128, 128
     pipeline = TestPipeline(device=device, width=W, height=H, max_splats=32)
@@ -57,6 +54,7 @@ def _render_scene(backend: str) -> np.ndarray:
     return pipeline.read_output_image()
 
 
+@pytest.mark.gpu
 def test_vulkan_d3d12_parity() -> None:
     vk = _render_scene("vulkan")
     dx = _render_scene("d3d12")
@@ -65,10 +63,7 @@ def test_vulkan_d3d12_parity() -> None:
 
 def _render_dense(backend: str) -> np.ndarray:
     """Render a multi-bucket scene (>32 splats per tile)."""
-    try:
-        device = create_device(backend=backend)
-    except RuntimeError as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = get_gpu_device(backend)
 
     W, H = 128, 128
     n = 400
@@ -99,6 +94,7 @@ def _render_dense(backend: str) -> np.ndarray:
     return pipeline.read_output_image()
 
 
+@pytest.mark.gpu
 def test_dense_vulkan_d3d12_parity() -> None:
     vk = _render_dense("vulkan")
     dx = _render_dense("d3d12")

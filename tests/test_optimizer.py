@@ -15,16 +15,12 @@ zeroed grad accumulators are compared to a numpy Adam reference.
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from _pipeline_testkit import TestPipeline
 from trainer.config.config import LossConfig
-from trainer.backend.compute.device import create_device
 from trainer.backend.memory.buffers import GRAD_SCALAR_COMPONENTS
 from trainer.backend.optimize.adam import AdamOptimizer
 
-
-BACKENDS = ["vulkan", "d3d12"]
 
 # MUST match adam.slang.
 BETA1 = 0.9
@@ -59,12 +55,8 @@ def _adam_scalar(param, grad, lr, bc1, bc2):
     return param, m, v
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_adam_step_matches_reference(backend: str) -> None:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:  # pragma: no cover - backend availability
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def test_adam_step_matches_reference(gpu_device) -> None:
+    device = gpu_device
 
     W = H = 8
     max_splats = 16

@@ -30,14 +30,12 @@ import dataclasses
 import numpy as np
 import pytest
 
+from _gpu_testkit import get_slang_session
 from _pipeline_testkit import TestPipeline
 from trainer.backend.render import stbn_table as stbn
 from trainer.config.config import LossConfig, StbnConfig, StbnVariables
 from trainer.backend.compute.execution import TILE_AREA, TILE_HEIGHT, TILE_WIDTH
 from trainer.data.dataset import simple_camera
-from trainer.backend.compute.device import create_device
-
-BACKENDS = ["vulkan", "d3d12"]
 
 GRAD_NAMES = [
     "mean_x", "mean_y", "mean_z",
@@ -90,7 +88,7 @@ def _camera():
                          fovy_degrees=60.0)
 
 
-def _pipeline(backend: str, *, compacted: bool, budget: int = BUDGET,
+def _pipeline(gpu_device, *, compacted: bool, budget: int = BUDGET,
               ssim: float = 0.0, source: str = stbn.SOURCE_NVIDIA,
               select_mode: str = stbn.SELECT_GLOBAL) -> TestPipeline:
     """A pipeline whose SHADER DEFINES and StbnConfig agree.
@@ -105,18 +103,16 @@ def _pipeline(backend: str, *, compacted: bool, budget: int = BUDGET,
     and the backward takes its loop bound from the table.
     """
     defines = {"STBN_ENABLED": "1"} if compacted else None
-    try:
-        device = create_device(backend=backend, defines=defines)
-    except Exception as exc:                                   # noqa: BLE001
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    session = get_slang_session(gpu_device, defines)
     return TestPipeline(
-        device=device, width=W, height=H, max_splats=128,
+        device=gpu_device, width=W, height=H, max_splats=128,
         loss_config=LossConfig(ssim_weight=ssim, alpha_weight=0.0),
         stbn_config=StbnConfig(
             source=source, pixel_fraction=budget / TILE_AREA,
             backward_compacted=compacted,
             select_mode=select_mode,
         ),
+        slang_session=session,
     )
 
 
@@ -168,11 +164,10 @@ def _compare(a: dict, b: dict, *, label_a: str, label_b: str,
 
 # ------------------------------------------------------------------ the loss
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("select_mode",
                          [stbn.SELECT_GLOBAL, stbn.SELECT_TILE_RANK])
 def test_loss_zeroes_unsampled_pixels_and_scales_the_sampled_ones(
-        backend: str, select_mode: str) -> None:
+        gpu_device, select_mode: str) -> None:
     """The mask is DEFINED here, so pin it against the mask table directly.
 
     Unsampled pixels must be exactly zero (the backward's licence to skip them),
@@ -186,7 +181,7 @@ def test_loss_zeroes_unsampled_pixels_and_scales_the_sampled_ones(
     slice_index = 11
     expected = _expected_mask(select_mode, BUDGET, slice_index)
 
-    pipeline = _pipeline(backend, compacted=False, select_mode=select_mode)
+    pipeline = _pipeline(gpu_device, compacted=False, select_mode=select_mode)
     scene, camera = _deep_scene(), _camera()
 
     pipeline.set_primitive_from_numpy(**scene)
@@ -217,9 +212,8 @@ def test_loss_zeroes_unsampled_pixels_and_scales_the_sampled_ones(
                                rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 def test_mask_off_in_a_compacted_build_matches_a_plain_dense_backward(
-        backend: str) -> None:
+        gpu_device) -> None:
     """A mask-OFF backward inside an STBN_ENABLED build must be the dense gradient.
 
     This is the dense REFERENCE that any sparse-vs-dense comparison is measured
@@ -236,10 +230,10 @@ def test_mask_off_in_a_compacted_build_matches_a_plain_dense_backward(
     """
     scene, camera = _deep_scene(), _camera()
 
-    plain = _pipeline(backend, compacted=False, source=stbn.SOURCE_WHITE)
+    plain = _pipeline(gpu_device, compacted=False, source=stbn.SOURCE_WHITE)
     reference = _gradients(plain, scene, camera, None)
 
-    compacted = _pipeline(backend, compacted=True, source=stbn.SOURCE_WHITE)
+    compacted = _pipeline(gpu_device, compacted=True, source=stbn.SOURCE_WHITE)
     measured = _gradients(compacted, scene, camera, None)
 
     _compare(measured, reference, label_a="compacted(mask off)",
@@ -248,8 +242,7 @@ def test_mask_off_in_a_compacted_build_matches_a_plain_dense_backward(
 
 # --------------------------------------------------- reference vs compacted
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_compacted_backward_matches_the_full_pixel_reference(backend: str) -> None:
+def test_compacted_backward_matches_the_full_pixel_reference(gpu_device) -> None:
     """THE correctness gate for the fast path.
 
     Same scene, same slice, same budget; the only difference is whether the
@@ -264,30 +257,28 @@ def test_compacted_backward_matches_the_full_pixel_reference(backend: str) -> No
     scene, camera = _deep_scene(), _camera()
     variables = StbnVariables(slice_index=7, pixels_per_tile=BUDGET)
 
-    reference = _gradients(_pipeline(backend, compacted=False), scene, camera,
+    reference = _gradients(_pipeline(gpu_device, compacted=False), scene, camera,
                            variables)
-    compacted = _gradients(_pipeline(backend, compacted=True), scene, camera,
+    compacted = _gradients(_pipeline(gpu_device, compacted=True), scene, camera,
                            variables)
     _compare(reference, compacted, label_a="reference", label_b="compacted")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_compacted_backward_matches_reference_with_ssim(backend: str) -> None:
+def test_compacted_backward_matches_reference_with_ssim(gpu_device) -> None:
     """Same gate with the SSIM term on, since SSIM masks at a different point in
     the loss (pass 2's output, not pass 1's maps) and is the default objective."""
     _asset_or_skip()
     scene, camera = _deep_scene(), _camera()
     variables = StbnVariables(slice_index=3, pixels_per_tile=BUDGET)
 
-    reference = _gradients(_pipeline(backend, compacted=False, ssim=0.2),
+    reference = _gradients(_pipeline(gpu_device, compacted=False, ssim=0.2),
                            scene, camera, variables)
-    compacted = _gradients(_pipeline(backend, compacted=True, ssim=0.2),
+    compacted = _gradients(_pipeline(gpu_device, compacted=True, ssim=0.2),
                            scene, camera, variables)
     _compare(reference, compacted, label_a="reference", label_b="compacted")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_full_budget_is_bit_identical_to_no_mask_at_all(backend: str) -> None:
+def test_full_budget_is_bit_identical_to_no_mask_at_all(gpu_device) -> None:
     """The off switch must be inert, not merely cheap.
 
     A budget of TILE_AREA means "sample everything", and the kernels take that as
@@ -296,7 +287,7 @@ def test_full_budget_is_bit_identical_to_no_mask_at_all(backend: str) -> None:
     less and every default run would be paying for a feature it disabled.
     """
     scene, camera = _deep_scene(), _camera()
-    pipeline = _pipeline(backend, compacted=False, source=stbn.SOURCE_WHITE)
+    pipeline = _pipeline(gpu_device, compacted=False, source=stbn.SOURCE_WHITE)
 
     unmasked = _gradients(pipeline, scene, camera, None)
     full = _gradients(pipeline, scene, camera,
@@ -309,9 +300,8 @@ def test_full_budget_is_bit_identical_to_no_mask_at_all(backend: str) -> None:
 
 # ------------------------------------------------------------- unbiasedness
 
-@pytest.mark.parametrize("backend", BACKENDS)
 def test_sparse_gradient_is_centred_on_the_dense_one_over_a_visit_cycle(
-        backend: str) -> None:
+        gpu_device) -> None:
     """The claim that keeps the learning rate untouched.
 
     A single sparse step is a noisy estimate — that is the trade. What must hold
@@ -326,9 +316,9 @@ def test_sparse_gradient_is_centred_on_the_dense_one_over_a_visit_cycle(
     """
     spec = _asset_or_skip()
     scene, camera = _deep_scene(), _camera()
-    pipeline = _pipeline(backend, compacted=True)
+    pipeline = _pipeline(gpu_device, compacted=True)
 
-    dense_pipeline = _pipeline(backend, compacted=False)
+    dense_pipeline = _pipeline(gpu_device, compacted=False)
     dense = _gradients(dense_pipeline, scene, camera, None)
 
     n_slices = min(spec.slices, 32)
@@ -354,8 +344,7 @@ def test_sparse_gradient_is_centred_on_the_dense_one_over_a_visit_cycle(
             f"dense gradient — the 1/rho weighting looks miscalibrated")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_a_budget_of_a_whole_tile_is_representable(backend: str) -> None:
+def test_a_budget_of_a_whole_tile_is_representable(gpu_device) -> None:
     """The backward stages a FULL tile and clamps the runtime budget to it, so
     every budget in [1, TILE_AREA] is expressible - there is no capacity a
     schedule can outgrow, and therefore nothing to validate against. (There used
@@ -363,7 +352,7 @@ def test_a_budget_of_a_whole_tile_is_representable(backend: str) -> None:
     occupancy. At an 8x8 tile those arrays are under 2 KB of ~100 KB per SM, so it
     bought nothing and the knob is now a hand-only diagnostic.)"""
     scene, camera = _deep_scene(), _camera()
-    pipeline = _pipeline(backend, compacted=True, source=stbn.SOURCE_WHITE)
+    pipeline = _pipeline(gpu_device, compacted=True, source=stbn.SOURCE_WHITE)
     grads = _gradients(pipeline, scene, camera,
                        StbnVariables(slice_index=0, pixels_per_tile=TILE_AREA))
     assert np.isfinite(grads["opacity"]).all()
