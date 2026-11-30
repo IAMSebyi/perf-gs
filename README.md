@@ -7,6 +7,7 @@
 [![Languages: Python and Slang](https://img.shields.io/badge/languages-Python%20%2B%20Slang-CF7434)](#architecture-from-a-high-level)
 [![Backends: Vulkan and D3D12](https://img.shields.io/badge/backends-Vulkan%20%2B%20D3D12-355B3E)](#requirements)
 
+<<<<<<< HEAD
 PERF-GS is an open-source 3D Gaussian Splatting (3DGS) trainer built on Python and Slang that runs on NVIDIA, AMD, and Apple Silicon GPUs via Vulkan or Direct3D 12-no CUDA or PyTorch required. Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, train in seconds, and export standard PLY models.
 
 Across all nine Mip-NeRF 360 scenes on an **RTX 4090** (training loop mean, Graphdeco RGB8 evaluation), PERF-GS averages:
@@ -14,6 +15,16 @@ Across all nine Mip-NeRF 360 scenes on an **RTX 4090** (training loop mean, Grap
 - **27.40 dB in 15.91 s** (*Balanced*, 3,000 steps, **2.81 GiB** VRAM)
 - **27.90 dB in 22.68 s** (*Quality*, 3,500 steps)
 - **28.23 dB in 122.66 s** (*Quality+*, 29.84 dB on the 7-scene subset)
+=======
+Across the nine Mip-NeRF 360 scenes on an **RTX 4090**, PERF-GS averages:
+- **27.13 dB in 10.51 s** (*Ultrafast*)
+- **27.40 dB in 15.91 s** (*Balanced*)
+- **27.90 dB in 22.68 s** (*Quality*)
+- **28.23 dB in 122.66 s** (*Quality+*).
+
+To the best of our knowledge (as of November 2026), PERF-GS is the fastest open-source 3DGS trainer, outperforming [LiteGS](https://github.com/MooreThreads/LiteGS), [SAD-GS](https://github.com/LinjieLyu/SADGS), and [FastGS](https://github.com/fastgs/FastGS) in training speed with competitive or higher reconstruction quality and low VRAM usage (down to **2.80 GiB** with *Balanced* on a 6 GB RTX 4050 Laptop GPU).<br>
+Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, and train a 3DGS model with Slang on Vulkan or D3D12, no CUDA or PyTorch required :)<br>
+>>>>>>> 1155516f5f689826c0805240b3fa3c231c9d50d5
 
 To the best of our knowledge (as of November 2026), PERF-GS is the fastest open-source 3DGS trainer. On the same RTX 4080, *Quality* trains **1.8× faster than [LiteGS](https://github.com/MooreThreads/LiteGS)**, **4.9× faster than [SAD-GS](https://github.com/LinjieLyu/SADGS)**, **5.7× faster than [SkipGS](https://github.com/ASU-ESIC-FAN-Lab/SkipGS)**, and **10.0× faster than [FastGS-Big](https://github.com/fastgs/FastGS)** at higher 9-scene PSNR, while *Balanced* fits in **2.80 GiB** of VRAM on a 6 GB RTX 4050 Laptop GPU.
 
