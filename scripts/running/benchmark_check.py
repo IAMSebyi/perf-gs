@@ -2,15 +2,21 @@
 
 """PR & local benchmark regression gate for speed, quality, splat count, and VRAM.
 
-Runs a compact sentinel suite (default: bicycle + kitchen across ultrafast,
-balanced, quality) and compares results against either:
+Runs the full 9-scene Mip-NeRF 360 suite by default across ultrafast, balanced,
+and quality (27 runs), and compares results against either:
   - the checked-in docs/data CSV for the active GPU (default),
   - a saved baseline JSON/CSV (--baseline), or
   - a live A/B run of a Git ref such as master in a temporary worktree (--base).
 
+Named ``--scenes`` suites: ``mipnerf360`` (default, 9 scenes), ``all`` (all 13
+scenes: Mip-NeRF 360 + Tanks & Temples + Deep Blending), ``tandt`` (2), ``db``
+(2), and ``quick`` (``bicycle,kitchen``).
+
 Examples:
   python scripts/running/benchmark_check.py
   python scripts/running/benchmark_check.py --base master
+  python scripts/running/benchmark_check.py --scenes all --base master
+  python scripts/running/benchmark_check.py --scenes quick
   python scripts/running/benchmark_check.py --scenes stump --presets ultrafast
   python scripts/running/benchmark_check.py --save-baseline outputs/benchmarks/base.json
   python scripts/running/benchmark_check.py --compare base.json head.json
@@ -37,7 +43,22 @@ from typing import Literal, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATASET_ROOTS = ("360_v2", "360_extra_scenes", "tandt", "db")
-DEFAULT_SCENES = ("bicycle", "kitchen")
+MIPNERF360_SCENES = (
+    "bicycle", "flowers", "garden", "stump", "treehill",
+    "bonsai", "counter", "kitchen", "room",
+)
+TANDT_SCENES = ("train", "truck")
+DB_SCENES = ("drjohnson", "playroom")
+ALL_SCENES = MIPNERF360_SCENES + TANDT_SCENES + DB_SCENES
+QUICK_SCENES = ("bicycle", "kitchen")
+SCENE_SUITES: dict[str, tuple[str, ...]] = {
+    "mipnerf360": MIPNERF360_SCENES,
+    "tandt": TANDT_SCENES,
+    "db": DB_SCENES,
+    "all": ALL_SCENES,
+    "quick": QUICK_SCENES,
+}
+DEFAULT_SCENES = MIPNERF360_SCENES
 DEFAULT_PRESETS = ("ultrafast", "balanced", "quality")
 
 Status = Literal["PASS", "WARN", "FAIL"]
@@ -593,14 +614,29 @@ def _split_csv_arg(value: str) -> list[str]:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
+def resolve_scenes(value: str) -> list[str]:
+    """Expand suite names (``mipnerf360``, ``all``, ``tandt``, ``db``, ``quick``) and deduplicate."""
+    resolved: list[str] = []
+    for token in _split_csv_arg(value):
+        suite = SCENE_SUITES.get(token.lower())
+        if suite is not None:
+            resolved.extend(suite)
+        else:
+            resolved.append(token)
+    return list(dict.fromkeys(resolved))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Check speed, quality, splat count, and VRAM regressions against a baseline.",
     )
     ap.add_argument(
         "--scenes",
-        default=",".join(DEFAULT_SCENES),
-        help=f"Comma-separated scenes (default: {','.join(DEFAULT_SCENES)}).",
+        default="mipnerf360",
+        help=(
+            "Comma-separated scene names or suites: mipnerf360 (default, 9 scenes), "
+            "all (13 scenes across Mip-NeRF 360 + T&T + DB), tandt, db, quick (bicycle,kitchen)."
+        ),
     )
     ap.add_argument(
         "--presets",
@@ -645,7 +681,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.markdown.write_text(md, encoding="utf-8")
         return 0 if report.status != "FAIL" else 1
 
-    scenes = _split_csv_arg(args.scenes)
+    scenes = resolve_scenes(args.scenes)
     presets = _split_csv_arg(args.presets)
     gpu = probe_gpu(args.backend)
 
@@ -683,6 +719,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_label = baseline_path.resolve().relative_to(REPO_ROOT).as_posix()
         except ValueError:
             base_label = str(baseline_path)
+        base_keys = {row.key for row in base_rows}
+        missing_keys = [(p, s) for p in presets for s in scenes if (p, s) not in base_keys]
+        if missing_keys:
+            missing_scenes = list(dict.fromkeys(s for _, s in missing_keys))
+            if len(missing_keys) == len(missing_scenes) * len(presets):
+                missing_desc = f"scene(s): {', '.join(missing_scenes)}"
+            else:
+                missing_desc = ", ".join(f"{p}/{s}" for p, s in missing_keys)
+            print(
+                f"error: baseline {base_label!r} is missing {missing_desc}. "
+                "Use --base master for a live A/B comparison, or --scenes mipnerf360.",
+                file=sys.stderr,
+            )
+            return 2
 
     cand_rows, cand_tag = run_suite(
         REPO_ROOT, scenes, presets,

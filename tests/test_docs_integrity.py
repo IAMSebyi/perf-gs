@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def test_markdown_and_html_local_links_resolve() -> None:
     missing: list[tuple[str, str]] = []
-    md_files = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+    md_files = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *sorted((ROOT / "docs").glob("*.md"))]
     for md in md_files:
         text = md.read_text(encoding="utf-8")
         for target in re.findall(r"\]\(([^)\s]+)\)", text):
