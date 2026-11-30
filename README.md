@@ -1,11 +1,11 @@
-# PERF-GS: 3DGS in 10 seconds
-
-**Efficient, extensible, dependency-free, low-memory 3D Gaussian Splatting training in Python and Slang. No CUDA or PyTorch required.**
-
 [![Project Page](https://img.shields.io/badge/Project-Page-blue.svg)](https://electronicarts.github.io/perf-gs/)
 [![Platforms: Windows and macOS](https://img.shields.io/badge/platforms-Windows%20%2B%20macOS-4A6B82)](#requirements)
 [![Languages: Python and Slang](https://img.shields.io/badge/languages-Python%20%2B%20Slang-CF7434)](#architecture-from-a-high-level)
 [![Backends: Vulkan and D3D12](https://img.shields.io/badge/backends-Vulkan%20%2B%20D3D12-355B3E)](#requirements)
+
+# PERF-GS: 3DGS in 10 seconds
+
+**Efficient, extensible, dependency-free, low-memory 3D Gaussian Splatting training in Python and Slang. No CUDA or PyTorch required.**
 
 PERF-GS is an open-source 3D Gaussian Splatting (3DGS) trainer built on Python and Slang that runs on NVIDIA, AMD, and Apple Silicon GPUs via Vulkan or Direct3D 12-no CUDA or PyTorch required. Open a folder of photos (with built-in COLMAP reconstruction) or an existing COLMAP scene in the standalone app, train in seconds, and export standard PLY models.
 
