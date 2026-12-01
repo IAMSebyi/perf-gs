@@ -259,8 +259,8 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "stream_every")
     parser.add_argument("--vram-budget-gib", type=float, default=0.0,
                     help="GPU memory this process may use, in GiB. 0 (default) = "
-                         "the budget Windows (DXGI) grants the process; no limit "
-                         "where that is unavailable. --max-splats is lowered "
+                         "the platform VRAM budget (DXGI on Windows, NVML/sysfs on "
+                         "Linux); no limit where unavailable. --max-splats is lowered "
                          "(with a warning) when it would not fit.")
     _shared(parser, "image_residency")
     _shared(parser, "adam_moments")

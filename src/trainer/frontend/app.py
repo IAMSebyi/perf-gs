@@ -20,7 +20,7 @@ import slangpy as spy
 
 from trainer.backend.densify.structure_tensor import StructureTensor
 from trainer.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity
-from trainer.backend.platform.dxgi import query_video_memory
+from trainer.backend.platform import query_video_memory
 from trainer.backend.render.pipeline import (
     TrainingPipeline,
     _module_for_reflection,

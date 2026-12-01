@@ -4,7 +4,11 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import sys
 import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -32,6 +36,59 @@ def _progress_relay(state: Session, parser):
         if parsed is not None:
             state.set_progress(parsed.label, parsed.fraction)
     return relay
+
+
+def _linux_dialog(cmd: list[str]) -> Path | None:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode == 0:
+        chosen = proc.stdout.strip()
+        return Path(chosen) if chosen else None
+    stderr = proc.stderr.strip()
+    if proc.returncode == 1 and "cannot open display" not in stderr.lower():
+        return None
+    raise RuntimeError(stderr or f"{cmd[0]} exited {proc.returncode}")
+
+
+def _call_platform_dialog(call: Callable[[], Path | None],
+                          linux_candidates: Sequence[list[str]]) -> Path | None:
+    try:
+        return call()
+    except RuntimeError as error:
+        if not sys.platform.startswith("linux") or "unimplemented" not in str(error).lower():
+            raise
+    for cmd in linux_candidates:
+        if exe := shutil.which(cmd[0]):
+            return _linux_dialog([exe, *cmd[1:]])
+    raise RuntimeError("No native Linux file dialog helper (zenity or kdialog) found")
+
+
+def _choose_folder_dialog(platform) -> Path | None:
+    return _call_platform_dialog(platform.choose_folder_dialog, (
+        ["zenity", "--file-selection", "--directory", "--title=Open dataset folder"],
+        ["kdialog", "--getexistingdirectory", str(Path.home()), "--title", "Open dataset folder"],
+    ))
+
+
+def _save_ply_dialog(platform, filters) -> Path | None:
+    return _call_platform_dialog(lambda: platform.save_file_dialog(filters), (
+        ["zenity", "--file-selection", "--save", "--confirm-overwrite",
+         "--filename=output.ply", "--file-filter=Gaussian model | *.ply", "--title=Export PLY"],
+        ["kdialog", "--getsavefilename", str(Path.cwd() / "output.ply"),
+         "*.ply | Gaussian model (*.ply)", "--title", "Export PLY"],
+    ))
+
+
+def _reveal_folder(folder: Path) -> None:
+    """Open ``folder`` in the platform's file manager (user-initiated, local only)."""
+    if sys.platform == "win32":
+        os.startfile(str(folder))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(folder)], start_new_session=True)
+    else:
+        opener = shutil.which("xdg-open")
+        if opener is None:
+            raise OSError("xdg-open is not available")
+        subprocess.Popen([opener, str(folder)], start_new_session=True)
 
 class TrainingHub:
     def __init__(self, app: TrainingApplication) -> None:
@@ -173,7 +230,7 @@ class TrainingHub:
                 from slangpy import platform
                 call_ui = self.app._viewer.call_on_main_thread
                 try:
-                    folder = call_ui(platform.choose_folder_dialog)
+                    folder = call_ui(lambda: _choose_folder_dialog(platform))
                 except (AttributeError, OSError, RuntimeError):
                     state.notify("Folder picker unavailable. Drop a dataset folder onto the window.", WARN)
                 else:
@@ -342,7 +399,7 @@ class TrainingHub:
         call_ui = self.app._viewer.call_on_main_thread
         try:
             filters = [platform.FileDialogFilter("Gaussian model", "*.ply")]
-            path = call_ui(lambda: platform.save_file_dialog(filters))
+            path = call_ui(lambda: _save_ply_dialog(platform, filters))
         except (AttributeError, OSError, RuntimeError):
             path = self.app.paths.root / "output.ply"
             if path.exists():
@@ -379,15 +436,14 @@ class TrainingHub:
         return True
 
     def _hub_reveal_export(self) -> None:
-        """Open the exported file's folder in the OS file manager.
-        Windows-only on purpose: ``os.startfile`` needs no extra dependency."""
+        """Open the exported file's folder in the OS file manager."""
         state = self.app._viewer.state
         exported = state.snapshot().result.exported_path
         if not exported:
             return
         folder = Path(exported).parent
         try:
-            os.startfile(str(folder))   # user-initiated, this machine only
+            _reveal_folder(folder)
         except (AttributeError, OSError) as error:
             state.result_failed(f"Could not open {folder}: {error}")
             state.notify("Could not open the folder", ERROR)
