@@ -198,7 +198,7 @@ class PpispResources:
     image: spy.Texture
     params: spy.NDBuffer             # one row per training view, then the parameter mean
     moments: spy.NDBuffer
-    gradients: spy.NDBuffer          # sharded fp32 sums for the active view
+    gradients: spy.NDBuffer          # sharded sums for the active view
 
 
 @dataclass
@@ -287,12 +287,12 @@ class GaussianBuffers:
     backward: BackwardResources | None = None
     gradients: GradientResources | None = None
     loss: LossResources | None = None
+    ppisp: PpispResources | None = None
     adam: AdamResources | None = None
     densification: DensificationResources | None = None
     mip: MipResources | None = None
     eta: EtaResources | None = None
     structure: StructureSplitResources | None = None
-    ppisp: PpispResources | None = None
 
     @property
     def num_tiles(self) -> int:
@@ -500,7 +500,7 @@ def allocate(
             image=allocator.tex(spy.Format.rgba32_float, "ppisp_image"),
             params=allocator.typed_buffer("ppisp.params", "float", (ppisp_view_count + 1) * PPISP_PARAMS),
             moments=allocator.typed_buffer("ppisp.moments", "float", ppisp_view_count * PPISP_PARAMS * 2),
-            gradients=allocator.uint_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
+            gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )
     grad_params = {name: allocator.fixed_buffer(f"grad_buffers[{name}]", max_splats)
                    for name in GRAD_SCALAR_COMPONENTS}

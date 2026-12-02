@@ -69,19 +69,24 @@ void ppispForward(
                                        centeredParams(params, view_slot, num_views, 3u)), rgba.a);
 }
 
-void accumulateGradient(RWStructuredBuffer<uint> gradients, uint index, float value)
+void accumulateGradient(RWStructuredBuffer<fixed_t> gradients, uint index, float value)
 {
-    // Integer CAS keeps fp32 accumulation available without float-atomic support.
-    uint current;
-    InterlockedOr(gradients[index], 0u, current);
+    if (!isfinite(value)) return;
+#ifdef FIXED_POINT_INT32
+    // Keep fp32 range and precision when int64 buffer atomics are unavailable.
+    int current;
+    InterlockedOr(gradients[index], 0, current);
     [allow_uav_condition]
     while (true)
     {
-        uint previous;
-        InterlockedCompareExchange(gradients[index], current, asuint(asfloat(current) + value), previous);
+        int previous;
+        InterlockedCompareExchange(gradients[index], current, asint(asfloat(current) + value), previous);
         if (previous == current) return;
         current = previous;
     }
+#else
+    InterlockedAdd(gradients[index], toFixed(value));
+#endif
 }
 
 [shader("compute")]
@@ -92,7 +97,7 @@ void ppispBackward(
     RWTexture2D<float4> output_image,
     RWTexture2D<float4> image_gradient,
     StructuredBuffer<float> params,
-    RWStructuredBuffer<uint> gradients,
+    RWStructuredBuffer<fixed_t> gradients,
     uniform uint2 frame_dim,
     uniform uint view_slot,
     uniform uint num_views)
@@ -131,7 +136,7 @@ void ppispAdamStep(
     uint3 dtid: SV_DispatchThreadID,
     RWStructuredBuffer<float> params,
     RWStructuredBuffer<float> moments,
-    RWStructuredBuffer<uint> gradients,
+    RWStructuredBuffer<fixed_t> gradients,
     uniform uint view_slot,
     uniform uint num_views,
     uniform float inv_pixels,
@@ -143,8 +148,12 @@ void ppispAdamStep(
     for (uint shard = 0u; shard < PPISP_GRADIENT_SHARDS; ++shard)
     {
         uint index = shard * PPISP_PARAMS + c;
+#ifdef FIXED_POINT_INT32
         grad += asfloat(gradients[index]);
-        gradients[index] = 0u;
+#else
+        grad += fromFixed(gradients[index]);
+#endif
+        gradients[index] = fixed_t(0);
     }
     if (lr_scale == 0.0 || !isfinite(grad)) return;
 

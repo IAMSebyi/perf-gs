@@ -9,6 +9,7 @@ from collections.abc import Sequence
 import numpy as np
 import slangpy as spy
 
+from trainer.backend.compute.fixed_point import fixed_point_format
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.compute.passes import ComputePass
@@ -32,6 +33,7 @@ class Ppisp(ComputePass):
                  views: Sequence[int]) -> None:
         super().__init__(commands, kernels)
         self._r = resources
+        self._gradient_dtype = fixed_point_format(kernels.session).dtype
         self._slots = {index: slot for slot, index in enumerate(views)}
         self._visits = [0] * len(views)
         self._threads = [width, height, 1]
@@ -40,7 +42,8 @@ class Ppisp(ComputePass):
 
     def reset(self) -> None:
         r = self._r
-        for buffer, dtype in ((r.params, np.float32), (r.moments, np.float32), (r.gradients, np.uint32)):
+        for buffer, dtype in ((r.params, np.float32), (r.moments, np.float32),
+                              (r.gradients, self._gradient_dtype)):
             buffer.copy_from_numpy(np.zeros(tuple(buffer.shape), dtype=dtype))
         self._visits = [0] * len(self._slots)
 

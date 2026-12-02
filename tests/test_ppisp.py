@@ -8,9 +8,11 @@ import json
 
 import numpy as np
 import pytest
+from _gpu_testkit import get_slang_session
 from PIL import Image
 from plyfile import PlyData
 
+from trainer.backend.compute.fixed_point import FIXED_POINT_INT32, INT32_DEFINE, fixed_point_format
 from trainer.backend.memory.buffers import PPISP_PARAMS
 from trainer.backend.render.pipeline import TrainingPipeline, estimate_pipeline_bytes
 from trainer.common.color import srgb_to_linear
@@ -21,10 +23,12 @@ from trainer.frontend.app import TrainingApplication
 from trainer.frontend.cli import parse_args
 
 
-def test_ppisp_backward_matches_finite_differences(gpu_device) -> None:
+@pytest.mark.parametrize("force_int32", [False, True], ids=["native", "cas"])
+def test_ppisp_backward_matches_finite_differences(gpu_device, force_int32) -> None:
     width, height = 65, 69
+    session = get_slang_session(gpu_device, {INT32_DEFINE: "1"} if force_int32 else None)
     pipeline = TrainingPipeline(gpu_device, width, height, max_splats=1, max_sort_pairs=128,
-                                ppisp_views=(1, 3))
+                                ppisp_views=(1, 3), slang_session=session)
     r = pipeline.buffers.ppisp
     output = pipeline.buffers.raster.output_image
     gradient = pipeline.buffers.loss.image_gradient
@@ -65,7 +69,11 @@ def test_ppisp_backward_matches_finite_differences(gpu_device) -> None:
     gradient.copy_from_numpy(seed)
     isp.record_backward(output, gradient, slot)
     canonical = gradient.to_numpy()
-    sums = r.gradients.to_numpy().view(np.float32).reshape(-1, PPISP_PARAMS).sum(axis=0)
+    fmt = fixed_point_format(session)
+    raw = r.gradients.to_numpy()
+    assert raw.dtype == fmt.dtype
+    values = raw.view(np.float32) if fmt is FIXED_POINT_INT32 else raw / fmt.scale
+    sums = values.reshape(-1, PPISP_PARAMS).sum(axis=0)
     np.testing.assert_array_equal(canonical[..., 3], seed[..., 3])
     np.testing.assert_array_equal(canonical[np.all(seed == 0.0, axis=-1)], 0.0)
 
