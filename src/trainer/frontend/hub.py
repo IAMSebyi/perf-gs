@@ -358,10 +358,12 @@ class TrainingHub:
 
     def _stbn_download_needed(self, setup) -> bool:
         """Whether the run samples NVIDIA's STBN masks and they are not cached yet."""
+        from trainer.frontend.stbn_download import is_valid_nvidia_volume
+
         args = self.app.args
         return (setup.get("stbn_pixel_fraction") < 1.0
                 and args.stbn_source == stbn_table.SOURCE_NVIDIA and not args.stbn_file
-                and not stbn_table.nvidia_volume_path().is_file())
+                and not is_valid_nvidia_volume(stbn_table.nvidia_volume_path()))
 
     def _hub_ensure_stbn(self, setup) -> bool:
         """Download the accepted masks if needed. A failed download leaves the previous model available."""

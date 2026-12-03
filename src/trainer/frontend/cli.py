@@ -370,8 +370,8 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["nvidia", "white", "file"],
                     help="Where the spatiotemporal blue noise comes from. "
                          "'nvidia' (default): the pregenerated scalar STBN from "
-                         "github.com/NVIDIA-RTX/STBN, fetched by "
-                         "scripts/data/download_stbn.py (NON-COMMERCIAL license). "
+                         "github.com/NVIDIA-RTX/STBN, fetched on demand into .stbn/ "
+                         "(or ahead of time via scripts/data/download_stbn.py; NON-COMMERCIAL license). "
                          "'white': independent random per-tile permutations - the "
                          "CONTROL that isolates what the blue-noise arrangement "
                          "buys, since it shares the exact per-tile count and every "
