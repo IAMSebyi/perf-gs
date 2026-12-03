@@ -274,8 +274,9 @@ SETTINGS: tuple[Setting, ...] = (
                  "gradient stays an unbiased estimate of the full-image one and "
                  "the LR needs no retuning. The mask advances per CAMERA VISIT, "
                  "so repeat visits of one view walk the mask's temporal axis "
-                 "instead of resampling the same pixels. Requires the asset: "
-                 "python scripts/data/download_stbn.py (non-commercial license). "
+                 "instead of resampling the same pixels. Fetched automatically "
+                 "into .stbn/ on CLI runs (or via python scripts/data/download_stbn.py; "
+                 "non-commercial license). "
                  "Mutually exclusive with --backward-pixel-stride > 1.",
             minimum=0.02, maximum=1.0, speed=0.01, fmt="%.3f",
             note="1 = every pixel (off)"),
