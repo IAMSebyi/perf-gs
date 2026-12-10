@@ -12,7 +12,7 @@ import numpy as np
 from trainer.data.colmap import _find_sparse_dir, _parse_cameras_bin, _parse_images_bin
 
 
-def _sample_tracks(features, intrinsics, image):
+def _sample_tracks(features, intrinsics, image, mask=None):
     xy, ids = features["xy"], features["id"]
     size = np.array([intrinsics["width"], intrinsics["height"]])
     center = [intrinsics["cx"], intrinsics["cy"]]
@@ -24,6 +24,9 @@ def _sample_tracks(features, intrinsics, image):
     radius = max(1., width / 720)
     inside = (np.minimum(pixels, [width - 1, height - 1] - pixels) > radius + 2).all(axis=1)
     active = np.flatnonzero(inside)
+    if mask is not None:
+        keep = cv2.remap(mask.astype(np.float32), pixels[:, 0], pixels[:, 1], cv2.INTER_NEAREST)
+        active = active[keep[active] >= 0.99]
     if not len(active):
         return ids[:0], log_gain[:0], np.empty(0)
     offsets = np.array(list(product((-1, 0, 1), repeat=2)), np.float32) * radius
@@ -73,7 +76,10 @@ def fit_lens_strength(scene_dir: Path, train_images: dict[str, int], targets) ->
         return 0., 0
     intrinsics = cameras[sensors.pop()]
     tracks = {r["name"]: r["tracks"] for r in records if "tracks" in r}
-    views = [_sample_tracks(tracks[n], intrinsics, targets[train_images[n]]) for n in samples if n in tracks]
+    views = [_sample_tracks(
+        tracks[n], intrinsics, targets[train_images[n]],
+        targets[train_images[n]][..., 3] if targets[train_images[n]].shape[-1] == 4 else None,
+    ) for n in samples if n in tracks]
     rng = np.random.default_rng(872)
     pairs = [pair for a, b in combinations(views, 2) if (pair := _contrasts(a, b, rng)) is not None]
     if not pairs:

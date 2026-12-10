@@ -91,6 +91,18 @@ Each run writes its resolved `config.json`, training `log.jsonl` and `densify_lo
 | `--write-ground-truths` | Save the corresponding reference photos as `cams/cam_*/gt.png`. |
 | `--save-ply` | Export `output.ply` after the last step. Works independently of evaluation. |
 
+### Dataset masks
+
+Pass `--mask-mode ignore`, `segment`, or `segment_and_ignore` to use image alpha and
+sidecar masks from `masks/`. A sidecar is matched as `masks/<image name>`,
+`masks/<image name>.png`, or `masks/<stem>_mask.png`. `ignore` removes masked pixels
+from the photometric loss and metrics and skips fully masked raster tiles. `segment`
+keeps masked pixels out of RGB loss but supervises them as empty space. `segment_and_ignore`
+uses sidecar values below 128 as ignored, 128 through 250 as segmented, and 251 or above
+as valid; it does not skip tiles because segmented pixels still require alpha supervision.
+Masks are also applied to stereo seed selection, lens calibration, and structure-aware
+densification. Mask-enabled evaluation reports PSNR and SSIM over valid pixels only.
+
 To train room headlessly, export the result and open it in the PLY viewer, run
 
 ```sh
