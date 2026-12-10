@@ -209,7 +209,7 @@ def evaluate_test_views(
         # Same float render as PSNR/SSIM, so all three metrics describe one image.
         lpips_render = rendered if valid is None else np.where(valid[..., None], rendered, target)
         record["lpips"] = (perceptual.lpips(lpips_render, target)
-                                if lpips_ready else None)
+                                if lpips_ready and (valid is None or valid.any()) else None)
         if render_dir is not None:
             name = f"cam_{cam_i:04d}.png"
             Image.fromarray((rendered * 255.0 + 0.5).astype(np.uint8),
@@ -239,6 +239,7 @@ def evaluate_test_views(
         "overdraw": {key: _mean(key) for key in
                      ("walk_mean", "walk_p99", "tile_pairs", "early_out_fraction")},
         "n_test_views": len(per_view),
+        "n_metric_views": sum(r["psnr_srgb"] is not None for r in per_view),
         "n_lpips_views": sum(1 for r in per_view
                              if r.get("lpips") is not None),
         "renders_dir": (str(render_dir) if render_dir is not None else None),

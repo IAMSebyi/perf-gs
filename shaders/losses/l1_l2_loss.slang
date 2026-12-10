@@ -23,9 +23,13 @@ void computeLossGrad(
     uniform uint stbn_tile_pixels,
     uniform uint2 frame_dim,
     uniform float w_alpha,
-    uniform float lambda_l2,
-    uniform uint mask_segments,
-    uniform float mask_scale)
+    uniform float lambda_l2
+#if MASKING_ENABLED
+    , uniform uint mask_segments,
+    uniform float mask_scale,
+    uniform float segment_scale
+#endif
+    )
 {
     uint2 p = dtid.xy;
     if (p.x >= frame_dim.x || p.y >= frame_dim.y) return;
@@ -58,10 +62,15 @@ void computeLossGrad(
         float A_target = target.a;
         grad_alpha = w_alpha * sign(A_rendered - A_target);
     }
-    bool segment = MASKING_ENABLED != 0 && target.a >= 0.25 && target.a < 0.99;
+#if MASKING_ENABLED
+    bool segment = target.a >= 0.25 && target.a < 0.99;
     if (segment && mask_segments != 0u)
-        grad_alpha = sign(rendered.a);
+        grad_alpha = sign(rendered.a) * segment_scale;
+#endif
 
-    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale,
-                      grad_alpha * stbn_scale * mask_scale);
+#if MASKING_ENABLED
+    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale, grad_alpha * stbn_scale);
+#else
+    dL_dC[p] = float4(grad_rgb * stbn_scale, grad_alpha * stbn_scale);
+#endif
 }

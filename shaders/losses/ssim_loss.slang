@@ -78,7 +78,7 @@ void ssimComputeMaps(
         int2 q = apronTexel(gid, i);
         float3 x = float3(0.0), y = float3(0.0);
 #if MASKING_ENABLED
-        float mask = 0.0;
+        float mask = 1.0;
 #endif
         if (insideFrame(q, frame_dim))
         {
@@ -216,9 +216,13 @@ void ssimGradient(
     uniform uint2 frame_dim,
     uniform float lambda_ssim,
     uniform float w_alpha,
-    uniform float lambda_l2,
-    uniform uint mask_segments,
-    uniform float mask_scale)
+    uniform float lambda_l2
+#if MASKING_ENABLED
+    , uniform uint mask_segments,
+    uniform float mask_scale,
+    uniform float segment_scale
+#endif
+    )
 {
     uint t = gtid.y * TILE + gtid.x;
     for (uint i = t; i < APRON_TEXELS; i += THREADS)
@@ -288,13 +292,15 @@ void ssimGradient(
     float4 rendered = output_image[p];
     float4 target = target_image[p];
     bool keep = MASKING_ENABLED == 0 || target.a >= 0.99;
+#if MASKING_ENABLED
     if (!keep)
     {
         bool segment = mask_segments != 0u && target.a >= 0.25;
         float grad_alpha = segment ? sign(rendered.a) : 0.0;
-        dL_dC[p] = float4(0.0, 0.0, 0.0, grad_alpha * stbn_scale * mask_scale);
+        dL_dC[p] = float4(0.0, 0.0, 0.0, grad_alpha * stbn_scale * segment_scale);
         return;
     }
+#endif
     float3 x = rendered.rgb;
     float3 y = target.rgb;   // sRGB, no linearization
 
@@ -313,6 +319,9 @@ void ssimGradient(
     if (w_alpha > 0.0)
         grad_alpha = w_alpha * sign(rendered.a - target.a);
 
-    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale,
-                      grad_alpha * stbn_scale * mask_scale);
+#if MASKING_ENABLED
+    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale, grad_alpha * stbn_scale * mask_scale);
+#else
+    dL_dC[p] = float4(grad_rgb * stbn_scale, grad_alpha * stbn_scale);
+#endif
 }

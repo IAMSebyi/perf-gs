@@ -443,11 +443,13 @@ def test_preview_cache_reuses_pristine_points_and_tracks_loader_inputs(tmp_path,
     args = hub.app.args
     args.scene = str(path)
     args.stereo_init, args.max_splats = True, 64
+    args.mask_mode = "none"
     args.densify_from, args.densify_to, args.densify_every = 0, 3, 1
     def reject_reparse(*args, **kwargs):
         raise AssertionError("Starting from preview unexpectedly reopened the COLMAP files")
     monkeypatch.setattr(scene, "load_colmap", reject_reparse)
-    def add_point(dataset, train_indices, limit):
+    def add_point(dataset, train_indices, limit, mask_mode):
+        assert mask_mode == "none"
         assert train_indices == [1, 3]
         for k, value in dataset.initial_points.items():
             dataset.initial_points[k] = np.concatenate((value, value[:1]))

@@ -10,6 +10,7 @@ from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import LossResources
+from trainer.backend.render.targets import TargetImages
 from trainer.config.config import LossConfig
 
 
@@ -38,8 +39,7 @@ class ImageLoss(ComputePass):
     def image_gradient(self) -> spy.Texture:
         return self._r.image_gradient
 
-    def record(self, *, rendered: spy.Texture, target: spy.Texture, mask_scale: float,
-               stbn_kwargs: dict) -> None:
+    def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict) -> None:
         config, r = self.config, self._r
         threads = [self._width, self._height, 1]
         dims = spy.uint2(self._width, self._height)
@@ -66,8 +66,6 @@ class ImageLoss(ComputePass):
                     lambda_ssim=config.ssim_weight,
                     w_alpha=config.alpha_weight,
                     lambda_l2=config.l2_weight,
-                    mask_segments=int(config.mask_segments),
-                    mask_scale=mask_scale,
                     **stbn_kwargs)
         else:
             with self._marker_group("l1_l2_loss"):
@@ -79,6 +77,20 @@ class ImageLoss(ComputePass):
                     frame_dim=dims,
                     w_alpha=config.alpha_weight,
                     lambda_l2=config.l2_weight,
-                    mask_segments=int(config.mask_segments),
-                    mask_scale=mask_scale,
                     **stbn_kwargs)
+
+
+class MaskedImageLoss(ImageLoss):
+    """Image loss with per-view mask normalization."""
+
+    def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
+                 resources: LossResources, width: int, height: int,
+                 config: LossConfig, targets: TargetImages) -> None:
+        super().__init__(commands, kernels, resources=resources, width=width,
+                         height=height, config=config)
+        self._targets = targets
+
+    def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict) -> None:
+        args = dict(stbn_kwargs, mask_segments=int(self.config.mask_segments),
+                    mask_scale=self._targets.mask_scale, segment_scale=self._targets.segment_scale)
+        super().record(rendered=rendered, target=target, stbn_kwargs=args)

@@ -21,11 +21,11 @@ def psnr(rendered: np.ndarray, target: np.ndarray) -> float:
     return -10.0 * math.log10(mse)
 
 
-def masked_psnr(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray) -> float:
-    """PSNR over the pixels selected by a boolean mask, or zero when none survive."""
+def masked_psnr(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray) -> float | None:
+    """PSNR over selected pixels, or None when the mask is empty."""
     valid = np.asarray(mask, dtype=bool)
     if not valid.any():
-        return 0.0
+        return None
     return psnr(rendered[valid], target[valid])
 
 
@@ -82,7 +82,7 @@ def ssim(rendered: np.ndarray, target: np.ndarray) -> float:
     return float(np.mean(ssim_channels))
 
 
-def masked_ssim(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray) -> float:
+def masked_ssim(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray) -> float | None:
     """SSIM whose local statistics and output average use only valid pixels."""
     from scipy.ndimage import correlate1d
 
@@ -95,13 +95,13 @@ def masked_ssim(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray) -> f
     if valid.shape != r.shape[:2]:
         raise ValueError(f"mask shape {valid.shape} != image shape {r.shape[:2]}")
     if not valid.any():
-        return 0.0
+        return None
 
     def filt(img2d: np.ndarray) -> np.ndarray:
         rows = correlate1d(img2d, _WIN_1D, axis=0, mode="constant", cval=0.0)
         return correlate1d(rows, _WIN_1D, axis=1, mode="constant", cval=0.0)
 
-    weights = filt(valid.astype(np.float64))
+    weights = filt(valid.astype(np.float64)) + 1.0 - filt(np.ones_like(valid, dtype=np.float64))
     safe = np.maximum(weights, 1e-12)
     values = []
     for c in range(r.shape[-1]):

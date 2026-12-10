@@ -91,8 +91,8 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
             return None
         left = rectify(a, ra, pa, axis)
         right = rectify(b, rb, pb, axis)
-        left_mask = rectify(a, ra, pa, axis, is_mask=True)
-        right_mask = rectify(b, rb, pb, axis, is_mask=True)
+        left_mask = rectify(a, ra, pa, axis, is_mask=True) if mask_mode != "none" else None
+        right_mask = rectify(b, rb, pb, axis, is_mask=True) if mask_mode != "none" else None
         u, v, d = _matched_pixels(left, right, left_mask, right_mask)
         z = -pb[axis, 3] / d
         x, y = (u, v) if axis == 0 else (v, u)
@@ -105,8 +105,10 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
         seen = (third[:, 2] > 0) & (uv > 0).all(axis=1) & (uv < np.subtract(size, 1)).all(axis=1) & (z < 20 * extent)
         tx, ty = uv[seen].astype(int).T
         rgb = left[v, u]
-        seen[seen] = np.mean(abs(image(check)[ty, tx].astype(np.float32) - rgb[seen]), axis=1) < 18
-        seen[seen] &= mask(check)[ty, tx] >= 0.99
+        consistent = np.mean(abs(image(check)[ty, tx].astype(np.float32) - rgb[seen]), axis=1) < 18
+        if mask_mode != "none":
+            consistent &= mask(check)[ty, tx] >= 0.99
+        seen[seen] = consistent
         return world[seen], rgb[seen], z[seen] * 1.5 / pa[0, 0]
 
     anchors = np.linspace(0, len(entries) - 1, min(28, len(entries)), dtype=int)

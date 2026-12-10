@@ -70,8 +70,6 @@ def run_post_training(
     per_cam: list[dict] = []
     total_mse_lin = 0.0
     total_mse_srgb = 0.0
-    total_mse_srgb_mask = 0.0
-    n_mask_used = 0
 
     if metrics:
         print("computing final per-camera metrics...")
@@ -97,26 +95,25 @@ def run_post_training(
             else:
                 r_srgb_metric, t_srgb_metric = r_srgb[:0], t_srgb[:0]
             mse_srgb = (float(np.mean((r_srgb_metric - t_srgb_metric) ** 2))
-                        if r_srgb_metric.size else 0.0)
+                        if r_srgb_metric.size else None)
 
             r_lin = _srgb_to_linear(r_srgb)
             t_lin = targets_linear(cam_i)
             r_lin_metric = r_lin if valid_mask is None else r_lin[valid_mask]
             t_lin_metric = t_lin if valid_mask is None else t_lin[valid_mask]
             mse_lin = (float(np.mean((r_lin_metric - t_lin_metric) ** 2))
-                       if r_lin_metric.size else 0.0)
+                       if r_lin_metric.size else None)
 
             mask = valid_mask if valid_mask is not None else (
                 (t_srgb.sum(-1) > 0.05) | (r_srgb.sum(-1) > 0.05))
             if mask.sum() > 0:
                 mse_srgb_mask = float(np.mean((r_srgb[mask] - t_srgb[mask]) ** 2))
-                total_mse_srgb_mask += mse_srgb_mask
-                n_mask_used += 1
             else:
-                mse_srgb_mask = 0.0
+                mse_srgb_mask = None
 
-            total_mse_lin += mse_lin
-            total_mse_srgb += mse_srgb
+            if mse_lin is not None:
+                total_mse_lin += mse_lin
+                total_mse_srgb += mse_srgb
             per_cam.append({
                 "cam_idx": cam_i, "image_name": entry.image_name,
                 "in_test_split": cam_i in set(test_indices),
@@ -138,9 +135,14 @@ def run_post_training(
         train_cams = [c for c in per_cam if c["cam_idx"] not in test_set]
 
         def mean_metric(cams, key):
-            return float(np.mean([c[key] for c in cams])) if cams else 0.0
+            values = [c[key] for c in cams if c[key] is not None]
+            return float(np.mean(values)) if values else None
 
-        def db_of_mean_mse(total_mse, n): return -10.0 * math.log10(max(total_mse / max(n, 1), 1e-12))
+        def db_of_mean_mse(total_mse, n):
+            return -10.0 * math.log10(max(total_mse / n, 1e-12)) if n else None
+
+        valid_test = [c for c in test_cams if c["mse_srgb"] is not None]
+        valid_all = [c for c in per_cam if c["mse_srgb"] is not None]
 
         summary = {
             # Headline paper metrics: mean of per-image PSNR/SSIM over the test split.
@@ -151,6 +153,8 @@ def run_post_training(
             "eval_holdout": bool(args.eval_holdout),
             "eval_holdout_stride": stride,
             "n_test_cams": len(test_cams),
+            "n_test_metric_cams": len(valid_test),
+            "n_metric_cams": len(valid_all),
             "n_train_cams": len(train_cams),
             # Same paper metric, other splits (train / all cams).
             "train_psnr_srgb": mean_metric(train_cams, "psnr_srgb"),
@@ -159,9 +163,9 @@ def run_post_training(
             "all_ssim_srgb": mean_metric(per_cam, "ssim_srgb"),
             # dB of mean MSE (pessimistic pooling): not the paper metric, hence the suffix.
             "test_psnr_srgb_db_of_mean_mse": db_of_mean_mse(
-                sum(c["mse_srgb"] for c in test_cams), len(test_cams)),
-            "all_psnr_srgb_db_of_mean_mse": db_of_mean_mse(total_mse_srgb, n_cams),
-            "all_psnr_linear_db_of_mean_mse": db_of_mean_mse(total_mse_lin, n_cams),
+                sum(c["mse_srgb"] for c in valid_test), len(valid_test)),
+            "all_psnr_srgb_db_of_mean_mse": db_of_mean_mse(total_mse_srgb, len(valid_all)),
+            "all_psnr_linear_db_of_mean_mse": db_of_mean_mse(total_mse_lin, len(valid_all)),
             "per_cam": per_cam,
             "n_cams": n_cams,
             "iters": completed_iters,
@@ -172,22 +176,13 @@ def run_post_training(
         }
         (run_dir / "final_psnr.json").write_text(json.dumps(summary, indent=2))
 
-        if args.eval_holdout:
-            print(f"TEST PSNR sRGB (paper):  {summary['psnr_srgb']:6.2f} dB  "
-                f"<- mean of per-image dB over {summary['n_test_cams']} held-out views "
-                f"(compare to SAD-GS/3DGS table)")
-            print(f"TEST SSIM sRGB (paper):  {summary['ssim_srgb']:6.4f}     "
-                f"<- mean of per-image SSIM, {summary['n_test_cams']} held-out views")
-            print(f"train PSNR/SSIM sRGB:    {summary['train_psnr_srgb']:6.2f} dB / "
-                f"{summary['train_ssim_srgb']:.4f}  (mean per-image, {summary['n_train_cams']} train views)")
-        else:
-            print(f"PSNR sRGB (paper):       {summary['psnr_srgb']:6.2f} dB  "
-                f"<- mean of per-image dB over all {n_cams} views (no holdout)")
-            print(f"SSIM sRGB (paper):       {summary['ssim_srgb']:6.4f}     "
-                f"<- mean of per-image SSIM over all {n_cams} views")
-        print(f"PSNR sRGB masked:        {summary['psnr_srgb_masked']:6.2f} dB  <- honest silhouette (test split)")
-        print(f"PSNR linear:             {summary['psnr_linear']:6.2f} dB  (test split, mean per-image)")
-        print(f"  [legacy dB-of-mean-MSE, all cams: {summary['all_psnr_srgb_db_of_mean_mse']:.2f} dB - NOT the paper metric]")
+        def display(key, precision=2):
+            value = summary[key]
+            return f"{value:.{precision}f}" if value is not None else "n/a"
+
+        print(f"PSNR sRGB: {display('psnr_srgb')} dB, SSIM: {display('ssim_srgb', 4)} "
+              f"({len(valid_test)}/{len(test_cams)} test views with valid pixels)")
+        print(f"PSNR linear: {display('psnr_linear')} dB")
         print(f"final gaussian count:    {summary['final_n_gaussians']}")
         print(f"run dir: {run_dir}")
 

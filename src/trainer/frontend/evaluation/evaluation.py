@@ -39,7 +39,7 @@ def eval_test_psnr_srgb(pipeline: "TrainingPipeline", scene,
                         test_indices: Sequence[int],
                         targets_srgb: Sequence[np.ndarray], *,
                         mask_enabled: bool = False,
-                        checkpoint: Checkpoint = uninterrupted) -> tuple[float, int]:
+                        checkpoint: Checkpoint = uninterrupted) -> tuple[float | None, int]:
     checkpoint()
     pipeline.runtime.wait_for_idle()
     n_g = pipeline.primitives.count()
@@ -50,10 +50,12 @@ def eval_test_psnr_srgb(pipeline: "TrainingPipeline", scene,
         r = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
         target = targets_srgb[cam_i]
         mask = _metric_mask(target, mask_enabled)
-        frames.append(masked_psnr(r, target[..., :3], mask) if mask is not None
-                      else psnr_image(r, target[..., :3]))
+        score = (masked_psnr(r, target[..., :3], mask) if mask is not None
+                 else psnr_image(r, target[..., :3]))
+        if score is not None:
+            frames.append(score)
     checkpoint()
-    return (float(np.mean(frames)) if frames else 0.0), n_g
+    return (float(np.mean(frames)) if frames else None), n_g
 
 
 def run_eval_sweep(
@@ -101,6 +103,8 @@ def run_eval_sweep(
         r_srgb = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
         t_srgb = targets_srgb[cam_i][..., :3]
         mask = _metric_mask(targets_srgb[cam_i], mask_enabled)
+        if mask is not None and not mask.any():
+            continue
         if mask is None:
             psnr_srgb_frames.append(psnr_image(r_srgb, t_srgb))
             ssim_srgb_frames.append(ssim_image(r_srgb, t_srgb))
@@ -111,19 +115,20 @@ def run_eval_sweep(
         t_lin = targets_linear(cam_i)
         psnr_lin_frames.append(masked_psnr(r_lin, t_lin, mask) if mask is not None
                                else psnr_image(r_lin, t_lin))
-        if mask is None:
-            mask = (t_srgb.sum(-1) > 0.05) | (r_srgb.sum(-1) > 0.05)
-        if mask.sum() > 0:
-            psnr_srgb_mask_frames.append(masked_psnr(r_srgb, t_srgb, mask))
+        silhouette = mask if mask is not None else (
+            (t_srgb.sum(-1) > 0.05) | (r_srgb.sum(-1) > 0.05))
+        if silhouette.any():
+            psnr_srgb_mask_frames.append(masked_psnr(r_srgb, t_srgb, silhouette))
         if lpips_ready:
-            value = perceptual.lpips(r_srgb, t_srgb)
+            lpips_render = r_srgb if mask is None else np.where(mask[..., None], r_srgb, t_srgb)
+            value = perceptual.lpips(lpips_render, t_srgb)
             if value is not None:
                 lpips_frames.append(value)
 
     checkpoint()
 
-    def _mean(values: list[float]) -> float:
-        return float(np.mean(values)) if values else 0.0
+    def _mean(values: list[float]) -> float | None:
+        return float(np.mean(values)) if values else None
 
     psnr_srgb = _mean(psnr_srgb_frames)
     ssim_srgb = _mean(ssim_srgb_frames)
@@ -137,6 +142,7 @@ def run_eval_sweep(
         "elapsed_s": elapsed_train,
         "n_gaussians": eval_n_g,
         "n_eval_cams": len(test_indices),
+        "n_metric_cams": len(psnr_srgb_frames),
         "eval_holdout": bool(eval_holdout),
         # Paper metric: mean of per-image PSNR/SSIM over the test split.
         "psnr_srgb": psnr_srgb,
@@ -151,7 +157,8 @@ def run_eval_sweep(
     lpips_text = (f"  lpips={float(np.mean(lpips_frames)):.4f}"
                   if lpips_frames else "")
     print(f"[eval] iter {it:6d}  "
-          f"psnr_srgb={psnr_srgb:5.2f}  ssim={ssim_srgb:.4f} (test, mean-of-frames)"
+          f"psnr_srgb={psnr_srgb if psnr_srgb is not None else 'n/a'}  "
+          f"ssim={ssim_srgb if ssim_srgb is not None else 'n/a'} (test, mean-of-frames)"
           f"{lpips_text}  "
           f"n_g={eval_n_g:>7d}  train_elapsed={elapsed_train:.1f}s  "
           f"(eval took {eval_dt:.1f}s)")
