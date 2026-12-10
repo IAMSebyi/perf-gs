@@ -71,6 +71,11 @@ def test_hardness_one_specialization_emits_define() -> None:
         "COMPOSITOR_HARDNESS_ONE": "1"}
 
 
+def test_masking_specialization_emits_define() -> None:
+    assert shader_defines(ShaderSpecialization(masking_enabled=True)) == {
+        "MASKING_ENABLED": "1"}
+
+
 def test_specialization_compiles_hardness_away_only_when_target_le_one() -> None:
     on = shader_specialization(_parse("--adam-moments", "fp32", "--extinction-hardness", "1"))
     assert shader_defines(on) == {"COMPOSITOR_HARDNESS_ONE": "1"}

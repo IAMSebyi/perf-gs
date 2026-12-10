@@ -11,6 +11,10 @@
 #include "../../primitives/gaussian/accutile.slang"
 #include "common/execution.slang"
 
+#ifndef MASKING_ENABLED
+#define MASKING_ENABLED 0
+#endif
+
 struct SplatTiles
 {
     EllipseParams e;
@@ -47,7 +51,18 @@ struct SplatTiles
 
     // Walks the crossed tiles strip by strip along the shorter axis and returns how many there are,
     // stopping at the nth one (nth_tile = (tx, ty)) when nth is below that count.
-    uint walk(uint nth, out uint2 nth_tile)
+    static bool tileEnabled(uint tx, uint ty, StructuredBuffer<uint> tile_mask,
+                            uint mask_enabled, uint num_tiles_x)
+    {
+#if MASKING_ENABLED
+        return mask_enabled == 0u || tile_mask[ty * num_tiles_x + tx] != 0u;
+#else
+        return true;
+#endif
+    }
+
+    uint walk(uint nth, out uint2 nth_tile,
+              StructuredBuffer<uint> tile_mask, uint mask_enabled, uint num_tiles_x)
     {
         nth_tile = uint2(0u);
         uint count = 0u;
@@ -59,10 +74,24 @@ struct SplatTiles
                 if (!accuTileRowTiles(e, mean_2d, bbox_min, bbox_max, y_d_args,
                                       ty, tile_min.x, tile_max.x, lo, hi))
                     continue;
-                uint n = hi - lo + 1u;
+                uint n = 0u;
+                for (uint tx = lo; tx <= hi; ++tx)
+                    n += tileEnabled(tx, ty, tile_mask, mask_enabled, num_tiles_x) ? 1u : 0u;
                 if (nth - count < n)
                 {
-                    nth_tile = uint2(lo + nth - count, ty);
+                    uint wanted = nth - count;
+                    for (uint tx = lo; tx <= hi; ++tx)
+                    {
+                        if (tileEnabled(tx, ty, tile_mask, mask_enabled, num_tiles_x))
+                        {
+                            if (wanted == 0u)
+                            {
+                                nth_tile = uint2(tx, ty);
+                                break;
+                            }
+                            --wanted;
+                        }
+                    }
                     return count + n;
                 }
                 count += n;
@@ -76,10 +105,24 @@ struct SplatTiles
                 if (!accuTileColTiles(e, mean_2d, bbox_min, bbox_max, x_d_args,
                                       tx, tile_min.y, tile_max.y, lo, hi))
                     continue;
-                uint n = hi - lo + 1u;
+                uint n = 0u;
+                for (uint ty = lo; ty <= hi; ++ty)
+                    n += tileEnabled(tx, ty, tile_mask, mask_enabled, num_tiles_x) ? 1u : 0u;
                 if (nth - count < n)
                 {
-                    nth_tile = uint2(tx, lo + nth - count);
+                    uint wanted = nth - count;
+                    for (uint ty = lo; ty <= hi; ++ty)
+                    {
+                        if (tileEnabled(tx, ty, tile_mask, mask_enabled, num_tiles_x))
+                        {
+                            if (wanted == 0u)
+                            {
+                                nth_tile = uint2(tx, ty);
+                                break;
+                            }
+                            --wanted;
+                        }
+                    }
                     return count + n;
                 }
                 count += n;

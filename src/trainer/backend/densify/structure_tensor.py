@@ -148,6 +148,7 @@ class StructureTensor(ComputePass):
                 "build a StructureTensor per resolution")
         rgba = np.zeros((height, width, 4), dtype=np.float32)
         rgba[..., :3] = image[..., :3]
+        rgba[..., 3] = 1.0
         self.image.copy_from_numpy(np.ascontiguousarray(rgba))
         with self._commands.recording("structure_tensor"):
             self.record(self.image, self.output)

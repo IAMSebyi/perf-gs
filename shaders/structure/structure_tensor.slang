@@ -2,6 +2,10 @@
 
 static const float ST_EPS = 1e-8;
 
+#ifndef MASKING_ENABLED
+#define MASKING_ENABLED 0
+#endif
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void blurH(
@@ -23,10 +27,22 @@ void blurH(
     {
         int x = clamp(int(p.x) + i, 0, W - 1);   // mode="nearest"
         float w = exp(-float(i * i) * inv2s2);
-        acc += w * src[uint2(uint(x), p.y)];
-        wsum += w;
+        float4 value = src[uint2(uint(x), p.y)];
+        if (MASKING_ENABLED != 0)
+        {
+            acc.rgb += w * value.a * value.rgb;
+            wsum += w * value.a;
+        }
+        else
+        {
+            acc += w * value;
+            wsum += w;
+        }
     }
-    dst[p] = acc / wsum;
+    if (MASKING_ENABLED != 0)
+        dst[p] = float4(acc.rgb / max(wsum, 1e-6), min(wsum, 1.0));
+    else
+        dst[p] = acc / wsum;
 }
 
 [shader("compute")]
@@ -50,10 +66,22 @@ void blurV(
     {
         int y = clamp(int(p.y) + i, 0, H - 1);   // mode="nearest"
         float w = exp(-float(i * i) * inv2s2);
-        acc += w * src[uint2(p.x, uint(y))];
-        wsum += w;
+        float4 value = src[uint2(p.x, uint(y))];
+        if (MASKING_ENABLED != 0)
+        {
+            acc.rgb += w * value.a * value.rgb;
+            wsum += w * value.a;
+        }
+        else
+        {
+            acc += w * value;
+            wsum += w;
+        }
     }
-    dst[p] = acc / wsum;
+    if (MASKING_ENABLED != 0)
+        dst[p] = float4(acc.rgb / max(wsum, 1e-6), min(wsum, 1.0));
+    else
+        dst[p] = acc / wsum;
 }
 
 // Di Zenzo multi-channel structure tensor of the pre-smoothed image: edge-clamped 3x3 Sobel
@@ -68,6 +96,11 @@ void sobelTensor(
 {
     uint2 p = dtid.xy;
     if (p.x >= dim.x || p.y >= dim.y) return;
+    if (MASKING_ENABLED != 0 && smoothed[p].a < 0.5)
+    {
+        tensorOut[p] = float4(0.0);
+        return;
+    }
 
     int W = int(dim.x), H = int(dim.y);
     int xm = clamp(int(p.x) - 1, 0, W - 1);
@@ -90,7 +123,7 @@ void sobelTensor(
     // Sobel_y = [[-1,-2,-1],[0,0,0],[1,2,1]] (bottom - top).
     float3 iy = (bl + 2.0 * bm + br) - (tl + 2.0 * tm + tr);
 
-    tensorOut[p] = float4(dot(ix, ix), dot(ix, iy), dot(iy, iy), 0.0);
+    tensorOut[p] = float4(dot(ix, ix), dot(ix, iy), dot(iy, iy), smoothed[p].a);
 }
 
 // Max-of-trace reduction; trace >= 0, so InterlockedMax on its IEEE bits (asuint) is the true max.
@@ -129,7 +162,7 @@ void normalizeBase(
     if (p.x >= dim.x || p.y >= dim.y) return;
     float maxt = asfloat(maxTrace[0]) + 1e-6;
     float4 v = tensor[p];
-    tensor[p] = float4(v.xyz / maxt, 0.0);
+    tensor[p] = float4(v.xyz / maxt, v.a);
 }
 
 // DoG band response: L2 norm over channels of (current_smooth - next_smooth).
@@ -144,6 +177,11 @@ void dogBand(
 {
     uint2 p = dtid.xy;
     if (p.x >= dim.x || p.y >= dim.y) return;
+    if (MASKING_ENABLED != 0 && cur[p].a < 0.5)
+    {
+        bandOut[p] = float4(0.0);
+        return;
+    }
     float3 d = cur[p].xyz - nxt[p].xyz;
     bandOut[p] = float4(sqrt(dot(d, d)), 0.0, 0.0, 0.0);
 }

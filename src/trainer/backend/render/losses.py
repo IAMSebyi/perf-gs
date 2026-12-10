@@ -38,7 +38,8 @@ class ImageLoss(ComputePass):
     def image_gradient(self) -> spy.Texture:
         return self._r.image_gradient
 
-    def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict) -> None:
+    def record(self, *, rendered: spy.Texture, target: spy.Texture, mask_scale: float,
+               stbn_kwargs: dict) -> None:
         config, r = self.config, self._r
         threads = [self._width, self._height, 1]
         dims = spy.uint2(self._width, self._height)
@@ -65,6 +66,8 @@ class ImageLoss(ComputePass):
                     lambda_ssim=config.ssim_weight,
                     w_alpha=config.alpha_weight,
                     lambda_l2=config.l2_weight,
+                    mask_segments=int(config.mask_segments),
+                    mask_scale=mask_scale,
                     **stbn_kwargs)
         else:
             with self._marker_group("l1_l2_loss"):
@@ -76,4 +79,6 @@ class ImageLoss(ComputePass):
                     frame_dim=dims,
                     w_alpha=config.alpha_weight,
                     lambda_l2=config.l2_weight,
+                    mask_segments=int(config.mask_segments),
+                    mask_scale=mask_scale,
                     **stbn_kwargs)

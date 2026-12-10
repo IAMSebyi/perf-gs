@@ -157,3 +157,24 @@ def test_ssim_grad_matches_reference(gpu_device, size: tuple[int, int]):
     # SSIM stats blow up near flat regions (D -> C2), so use a rel tolerance
     # with an absolute floor. Float32 shader vs float64 reference.
     np.testing.assert_allclose(dL_dC_gpu, dL_dC_ref, rtol=2e-3, atol=2e-4)
+
+
+def test_masked_ssim_zeroes_invalid_pixel_gradient(gpu_device):
+    width, height = 24, 24
+    pipeline = TestPipeline(
+        device=gpu_device, width=width, height=height, max_splats=16,
+        loss_config=LossConfig(ssim_weight=LAMBDA_SSIM, mask_mode="ignore"),
+    )
+    pipeline.set_primitive_from_numpy(**_scene())
+    target = np.ones((height, width, 4), dtype=np.float32)
+    target[..., :3] = _target(height, width)
+    target[:, :width // 2, 3] = 0.0
+    pipeline.targets.select(pipeline.targets.pack(target))
+    camera = simple_camera(width, height, (0.0, 0.0, 0.0), target=(0.0, 0.0, 1.0))
+
+    pipeline.forward_and_loss(camera)
+    gpu_device.wait_for_idle()
+
+    gradient = pipeline.buffers.loss.image_gradient.to_numpy()[..., :3]
+    np.testing.assert_array_equal(gradient[:, :width // 2], 0.0)
+    assert np.isfinite(gradient[:, width // 2:]).all()

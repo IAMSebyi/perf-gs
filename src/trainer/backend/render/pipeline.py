@@ -327,6 +327,7 @@ class TrainingPipeline:
         self.targets.flush()
         self.loss.record(rendered=self.buffers.raster.output_image if rendered is None else rendered,
                          target=self.targets.active,
+                         mask_scale=self.targets.mask_scale,
                          stbn_kwargs=self._stbn_kwargs(contextual))
 
     def record_backward(self, contextual: IterationContextualVariables) -> None:
@@ -383,6 +384,7 @@ class TrainingPipeline:
         self.record_forward(camera, contextual)
 
     def render(self, camera: Camera) -> None:
+        self.rasterizer.set_tile_mask(None)
         with self.commands.recording("render"):
             self.rasterize(camera)
         self.runtime.wait_for_idle()
