@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 from trainer.common.color import srgb_to_linear
-from trainer.common.metrics import psnr as psnr_image, ssim as ssim_image
+from trainer.common.metrics import masked_psnr, masked_ssim, psnr as psnr_image, ssim as ssim_image
 from trainer.frontend.run_control import Checkpoint, uninterrupted
 
 if TYPE_CHECKING:
@@ -38,6 +38,7 @@ def render_all_cameras(pipeline: "TrainingPipeline", scene, iter_idx: int,
 def eval_test_psnr_srgb(pipeline: "TrainingPipeline", scene,
                         test_indices: Sequence[int],
                         targets_srgb: Sequence[np.ndarray], *,
+                        mask_enabled: bool = False,
                         checkpoint: Checkpoint = uninterrupted) -> tuple[float, int]:
     checkpoint()
     pipeline.runtime.wait_for_idle()
@@ -47,7 +48,10 @@ def eval_test_psnr_srgb(pipeline: "TrainingPipeline", scene,
         checkpoint()
         pipeline.render(scene.images[cam_i].camera)
         r = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
-        frames.append(psnr_image(r, targets_srgb[cam_i][..., :3]))
+        target = targets_srgb[cam_i]
+        mask = _metric_mask(target, mask_enabled)
+        frames.append(masked_psnr(r, target[..., :3], mask) if mask is not None
+                      else psnr_image(r, target[..., :3]))
     checkpoint()
     return (float(np.mean(frames)) if frames else 0.0), n_g
 
@@ -66,6 +70,7 @@ def run_eval_sweep(
     eval_time_total: float,
     eval_holdout: bool,
     with_lpips: bool = False,
+    mask_enabled: bool = False,
     progress: Callable[[int, int], None] = lambda _done, _total: None,
     checkpoint: Checkpoint = uninterrupted,
 ) -> float:
@@ -95,14 +100,21 @@ def run_eval_sweep(
 
         r_srgb = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
         t_srgb = targets_srgb[cam_i][..., :3]
-        psnr_srgb_frames.append(psnr_image(r_srgb, t_srgb))
-        ssim_srgb_frames.append(ssim_image(r_srgb, t_srgb))
+        mask = _metric_mask(targets_srgb[cam_i], mask_enabled)
+        if mask is None:
+            psnr_srgb_frames.append(psnr_image(r_srgb, t_srgb))
+            ssim_srgb_frames.append(ssim_image(r_srgb, t_srgb))
+        else:
+            psnr_srgb_frames.append(masked_psnr(r_srgb, t_srgb, mask))
+            ssim_srgb_frames.append(masked_ssim(r_srgb, t_srgb, mask))
         r_lin = srgb_to_linear(r_srgb)
         t_lin = targets_linear(cam_i)
-        psnr_lin_frames.append(psnr_image(r_lin, t_lin))
-        mask = (t_srgb.sum(-1) > 0.05) | (r_srgb.sum(-1) > 0.05)
+        psnr_lin_frames.append(masked_psnr(r_lin, t_lin, mask) if mask is not None
+                               else psnr_image(r_lin, t_lin))
+        if mask is None:
+            mask = (t_srgb.sum(-1) > 0.05) | (r_srgb.sum(-1) > 0.05)
         if mask.sum() > 0:
-            psnr_srgb_mask_frames.append(psnr_image(r_srgb[mask], t_srgb[mask]))
+            psnr_srgb_mask_frames.append(masked_psnr(r_srgb, t_srgb, mask))
         if lpips_ready:
             value = perceptual.lpips(r_srgb, t_srgb)
             if value is not None:
@@ -144,3 +156,11 @@ def run_eval_sweep(
           f"n_g={eval_n_g:>7d}  train_elapsed={elapsed_train:.1f}s  "
           f"(eval took {eval_dt:.1f}s)")
     return eval_time_total
+
+
+def _metric_mask(target: np.ndarray, enabled: bool) -> np.ndarray | None:
+    if not enabled:
+        return None
+    if target.ndim != 3 or target.shape[-1] < 4:
+        raise ValueError("mask-enabled evaluation requires RGBA targets")
+    return target[..., 3] >= 0.99

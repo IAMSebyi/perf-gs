@@ -14,8 +14,10 @@ import numpy as np
 
 from trainer.common.color import srgb_to_linear as _srgb_to_linear
 from trainer.backend.export import save_ply
+from trainer.common.metrics import masked_psnr as _masked_psnr
+from trainer.common.metrics import masked_ssim as _masked_ssim
 from trainer.common.metrics import psnr as _psnr_image, ssim as _ssim_image
-from trainer.frontend.evaluation.evaluation import render_all_cameras
+from trainer.frontend.evaluation.evaluation import _metric_mask, render_all_cameras
 from trainer.frontend.evaluation.psnr_plot import write_psnr_curve
 from trainer.frontend.run_control import Checkpoint, uninterrupted
 
@@ -40,6 +42,7 @@ def run_post_training(
     train_wall_s: float,
     completed_iters: int,
     t_start: float,
+    mask_enabled: bool = False,
     psnr_curve: list[dict] | None = None,
     progress: Callable[[str, float], None] = lambda _label, _fraction: None,
     checkpoint: Checkpoint = uninterrupted,
@@ -86,13 +89,25 @@ def run_post_training(
             # The render is sRGB (INRIA/gsplat/SADGS convention); sRGB PSNR is the paper metric.
             r_srgb = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
             t_srgb = targets_srgb[cam_i][..., :3]
-            mse_srgb = float(np.mean((r_srgb - t_srgb) ** 2))
+            valid_mask = _metric_mask(targets_srgb[cam_i], mask_enabled)
+            if valid_mask is None:
+                r_srgb_metric, t_srgb_metric = r_srgb, t_srgb
+            elif valid_mask.any():
+                r_srgb_metric, t_srgb_metric = r_srgb[valid_mask], t_srgb[valid_mask]
+            else:
+                r_srgb_metric, t_srgb_metric = r_srgb[:0], t_srgb[:0]
+            mse_srgb = (float(np.mean((r_srgb_metric - t_srgb_metric) ** 2))
+                        if r_srgb_metric.size else 0.0)
 
             r_lin = _srgb_to_linear(r_srgb)
             t_lin = targets_linear(cam_i)
-            mse_lin = float(np.mean((r_lin - t_lin) ** 2))
+            r_lin_metric = r_lin if valid_mask is None else r_lin[valid_mask]
+            t_lin_metric = t_lin if valid_mask is None else t_lin[valid_mask]
+            mse_lin = (float(np.mean((r_lin_metric - t_lin_metric) ** 2))
+                       if r_lin_metric.size else 0.0)
 
-            mask = (t_srgb.sum(-1) > 0.05) | (r_srgb.sum(-1) > 0.05)
+            mask = valid_mask if valid_mask is not None else (
+                (t_srgb.sum(-1) > 0.05) | (r_srgb.sum(-1) > 0.05))
             if mask.sum() > 0:
                 mse_srgb_mask = float(np.mean((r_srgb[mask] - t_srgb[mask]) ** 2))
                 total_mse_srgb_mask += mse_srgb_mask
@@ -106,13 +121,15 @@ def run_post_training(
                 "cam_idx": cam_i, "image_name": entry.image_name,
                 "in_test_split": cam_i in set(test_indices),
                 "mse_linear": mse_lin,
-                "psnr_linear": _psnr_image(r_lin, t_lin),
+                "psnr_linear": (_masked_psnr(r_lin, t_lin, valid_mask)
+                                if valid_mask is not None else _psnr_image(r_lin, t_lin)),
                 "mse_srgb": mse_srgb,
-                "psnr_srgb": _psnr_image(r_srgb, t_srgb),
-                "ssim_srgb": _ssim_image(r_srgb, t_srgb),
+                "psnr_srgb": (_masked_psnr(r_srgb, t_srgb, valid_mask)
+                              if valid_mask is not None else _psnr_image(r_srgb, t_srgb)),
+                "ssim_srgb": (_masked_ssim(r_srgb, t_srgb, valid_mask)
+                              if valid_mask is not None else _ssim_image(r_srgb, t_srgb)),
                 "mse_srgb_masked": mse_srgb_mask,
-                "psnr_srgb_masked": (_psnr_image(r_srgb[mask], t_srgb[mask])
-                                    if mask.sum() > 0 else 0.0),
+                "psnr_srgb_masked": _masked_psnr(r_srgb, t_srgb, mask),
             })
 
             checkpoint()

@@ -136,6 +136,8 @@ class TrainingApplication:
         self.viewer: ViewerSession | None = None
         self.error_log: ErrorLog | None = None
         self.target_textures: dict[int, Any] = {}
+        self.target_mask_scales: dict[int, float] = {}
+        self.target_mask_tiles: dict[int, np.ndarray] = {}
         self.structure_textures: dict[int, Any] = {}
         self._stream_targets = False
         self._memory_summary: dict = {}
@@ -259,6 +261,8 @@ class TrainingApplication:
         self.pipeline = None
         self.targets = None
         self.target_textures = {}
+        self.target_mask_scales = {}
+        self.target_mask_tiles = {}
         self.structure_textures = {}
         self.scene_context = None
         self.config = None              # re-resolved by _prepare_scene
@@ -306,6 +310,7 @@ class TrainingApplication:
                     train_wall_s=result.wall_time_seconds,
                     completed_iters=result.iterations,
                     t_start=result.started_at,
+                    mask_enabled=self._config.loss.mask_enabled,
                     psnr_curve=result.psnr_curve,
                 )
         except RunStopped:
@@ -387,7 +392,8 @@ class TrainingApplication:
             scene=scene.colmapScene,
             width=scene.width,
             height=scene.height,
-            use_alpha=self.args.w_alpha > 0,
+            use_alpha=self.args.w_alpha > 0 or self.args.mask_mode != "none",
+            mask_mode=self.args.mask_mode,
         )
         if self.args.write_ground_truths:
             self.targets.write_ground_truths(self.paths.cameras)
@@ -490,6 +496,8 @@ class TrainingApplication:
                 i: pipeline.targets.upload(packed)
                 for i, packed in zip(indices, packed_targets)
             }
+        self.target_mask_scales = {i: self.targets.mask_scales[i] for i in indices}
+        self.target_mask_tiles = {i: self.targets.mask_tiles[i] for i in indices}
 
         self.structure_textures = self._structure_fields()
 
@@ -678,6 +686,7 @@ class TrainingApplication:
                 sceneContext.test_indices, self._targets.srgb,
                 render_dir=renders_dir,
                 with_lpips=bool(getattr(self.args, "eval_lpips", False)),
+                mask_enabled=self._config.loss.mask_enabled,
                 progress=lambda done, total: self._publish_finalize(
                     f"held-out view {done}/{total}", 0.05 + 0.5 * done / max(total, 1)),
                 checkpoint=self._training_runtime.viewer.checkpoint,
@@ -688,6 +697,7 @@ class TrainingApplication:
             psnr, count = eval_test_psnr_srgb(
                 self._pipeline, sceneContext.colmapScene,
                 sceneContext.test_indices, self._targets.srgb,
+                mask_enabled=self._config.loss.mask_enabled,
                 checkpoint=self._training_runtime.viewer.checkpoint)
 
         self._training_runtime.viewer.checkpoint()
@@ -958,7 +968,8 @@ class TrainingLoop:
         if not monitor.due(step):
             return False
         score, _ = eval_test_psnr_srgb(self.runtime.pipeline, self.scene.colmapScene, monitor.cameras,
-                                       self.targets.srgb, checkpoint=self.runtime.viewer.checkpoint)
+                                       self.targets.srgb, mask_enabled=self._config.loss.mask_enabled,
+                                       checkpoint=self.runtime.viewer.checkpoint)
         plateau = monitor.observe(score)
         self.runtime.artifacts.log_json.write(json.dumps({
             "event": "convergence_probe", "iter": step, "train_psnr_srgb": score,
@@ -1003,7 +1014,15 @@ class TrainingLoop:
         )
 
     def _prepare_iteration(self, context: IterationContext) -> None:
-        self.runtime.pipeline.targets.select(self.target_textures[context.camera_index])
+        self.runtime.pipeline.targets.select(
+            self.target_textures[context.camera_index],
+            mask_scale=self.target_mask_scales.get(context.camera_index, 1.0),
+        )
+        if self.runtime.pipeline.loss_config.mask_mode == "ignore":
+            self.runtime.pipeline.rasterizer.set_tile_mask(
+                self.target_mask_tiles.get(context.camera_index))
+        else:
+            self.runtime.pipeline.rasterizer.set_tile_mask(None)
 
         if context.step_number == 1:
             print(f"[determinism] iter 1 cam_idx={context.camera_index} (should match across same-seed runs)")
@@ -1137,6 +1156,7 @@ class TrainingLoop:
             self.scene.colmapScene,
             self.scene.test_indices,
             self.targets.srgb,
+            mask_enabled=self._config.loss.mask_enabled,
             checkpoint=self.runtime.viewer.checkpoint,
         )
         record = {
@@ -1173,6 +1193,7 @@ class TrainingLoop:
                     eval_time_total=self.eval_time_total,
                     eval_holdout=bool(self.args.eval_holdout),
                     with_lpips=bool(getattr(self.args, "eval_lpips", False)),
+                    mask_enabled=self._config.loss.mask_enabled,
                     progress=lambda done, total: state.set_progress(
                         "Evaluating every camera",
                         (done / total) if total else None,
