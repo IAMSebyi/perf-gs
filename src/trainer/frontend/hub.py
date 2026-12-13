@@ -49,6 +49,12 @@ class TrainingHub:
         if args.downsample is None:
             sources.update((path / "images_2", path / "poses_bounds.npy"))
         photos = dataset.image_dir
+        if (getattr(args, "fisheye_layout", "single") == "five"
+                and getattr(args, "fisheye_auto_mask", True)):
+            # Lens-boundary inference depends on source pixels, including nested folders.
+            sources.update(photos / entry.disk_name for entry in dataset.images
+                           if getattr(entry, "remap", None) is not None
+                           and entry.remap.valid_mask is not None)
         if photos.is_dir() and photos.name != "images" and (args.width is None or args.height is None):
             from trainer.data.image_io import iter_image_files
             sample = next(iter(iter_image_files(photos)), None)
@@ -64,6 +70,8 @@ class TrainingHub:
                 stamps.append((source, stat.st_size, stat.st_mtime_ns))
         return (path, args.width, args.height, args.downsample, args.init_opacity,
                 getattr(args, "pano_layout", "cubemap"), getattr(args, "pano_fov", 90.0),
+                getattr(args, "fisheye_layout", "single"),
+                getattr(args, "fisheye_auto_mask", True),
                 tuple(stamps))
 
     def _cached_colmap(self, scene_dir: str) -> ColmapDataset | None:
@@ -491,6 +499,8 @@ class TrainingHub:
                 height=self.app.args.height,
                 downsample=self.app.args.downsample,
                 init_opacity=self.app.args.init_opacity,
+                fisheye_layout=getattr(self.app.args, "fisheye_layout", "single"),
+                fisheye_auto_mask=getattr(self.app.args, "fisheye_auto_mask", True),
                 pano_layout=getattr(self.app.args, "pano_layout", "cubemap"),
                 pano_fov=getattr(self.app.args, "pano_fov", 90.0),
             )

@@ -69,14 +69,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force render width (overrides --downsample)")
     parser.add_argument("--height", type=int, default=None,
                     help="force render height (overrides --downsample)")
-    parser.add_argument("--pano-layout", type=str, default="cubemap",
-                    choices=["cubemap", "no_nadir", "horizon", "rings"],
-                    help="virtual pinhole layout when ingesting 360-degree equirectangular "
-                         "panoramas: cubemap (6 faces, full sphere), no_nadir (5 faces, drops "
-                         "tripod/operator nadir), horizon (4 equatorial faces), or rings "
-                         "(12 overlapping faces).")
-    parser.add_argument("--pano-fov", type=float, default=90.0,
-                    help="virtual pinhole field of view in degrees for equirectangular panoramas.")
+    _shared(parser, "fisheye_layout")
+    _shared(parser, "fisheye_auto_mask")
+    _shared(parser, "fisheye_batch")
+    _shared(parser, "pano_layout")
+    _shared(parser, "pano_fov")
     parser.add_argument("--preview-every", type=int, default=0,
                     help="sample training-view loss and PSNR every N iterations (default: off). "
                          "With evaluation enabled, previews also render every camera.")
@@ -465,6 +462,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "CPU so it cannot contend with the GPU workload being "
                          "timed, ~50 ms/view, and it lands inside the "
                          "already-excluded observation window.")
+    parser.add_argument("--export-projected-views", action="store_true",
+                        help="save generated perspective views and geometric/training masks before training")
+    parser.add_argument("--export-projected-views-only", action="store_true",
+                        help="export projected views and masks without initializing the GPU or training")
     parser.add_argument("--write-ground-truths",
                     action=argparse.BooleanOptionalAction, default=False,
                     help="write a reference PNG for each camera at startup (default: off).")

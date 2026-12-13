@@ -84,6 +84,8 @@ def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None 
             height=args.height,
             downsample=args.downsample,
             init_opacity=args.init_opacity,
+            fisheye_layout=getattr(args, "fisheye_layout", "single"),
+            fisheye_auto_mask=getattr(args, "fisheye_auto_mask", True),
             pano_layout=getattr(args, "pano_layout", PanoramaLayout.CUBEMAP),
             pano_fov=getattr(args, "pano_fov", 90.0),
         )
@@ -99,6 +101,9 @@ def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None 
     stride = max(args.eval_holdout_stride, 1)
     groups = [e.source_group for e in colmap_scene.images]
     test_indices, train_indices = holdout_split(camera_count, stride, bool(args.eval_holdout), groups=groups)
+    masked = any(e.remap is not None and e.remap.valid_mask is not None for e in colmap_scene.images)
+    if masked:
+        print("[fisheye] evaluation excludes invalid pixels; verify any inferred capture groups")
     if getattr(args, "stereo_init", False) and initial_count < args.max_splats:
         from trainer.data.stereo import DEFAULT_SEED_LIMIT, seed_from_stereo
         limit = min(DEFAULT_SEED_LIMIT, args.max_splats - initial_count)

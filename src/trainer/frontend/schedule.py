@@ -146,10 +146,10 @@ class LearningRateSchedule:
 class ConvergenceMonitor:
     """Check a fixed training-camera panel after population and SH capacity have settled."""
 
-    def __init__(self, train_indices: list[int], ready_step: int):
+    def __init__(self, train_indices: list[int], ready_step: int, *, sample_count: int | None = None):
         size = len(train_indices)
         self.cameras = [train_indices[i] for i in np.linspace(0, size - 1, min(8, size), dtype=int)]
-        self.interval = max(100, 4 * size)
+        self.interval = max(100, 4 * (size if sample_count is None else sample_count))
         self.first = max(ready_step, 1)
         self.reference = -math.inf
         self.stale_checks = 0

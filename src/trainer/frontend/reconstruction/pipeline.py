@@ -258,8 +258,8 @@ def _reconstruct_panorama(
     rig_config_path = work / "rig_config.json"
     rig_config_path.write_text(json.dumps(rig_config, indent=2), encoding="utf-8")
 
-    cam0 = views[0]
-    cam_params = f"{cam0.fx:.6f},{cam0.cx:.6f},{cam0.cy:.6f}"
+    first_view = views[0]
+    cam_params = f"{first_view.fx:.6f},{first_view.cx:.6f},{first_view.cy:.6f}"
 
     progress("[stage] features")
     extract_args = [
