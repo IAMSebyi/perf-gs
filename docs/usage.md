@@ -14,7 +14,42 @@ The benchmark workstations ran Windows, Python 3.11.9, SlangPy 0.42.0 and Vulkan
 
 ## Datasets
 
-Pass `--scene` the directory containing the registered photos in `images/` and the COLMAP reconstruction in `sparse/0/`. The loader accepts binary or text cameras, images and points across JPEG, PNG, WebP, BMP, and TIFF (including nested camera subfolders). Supported COLMAP camera models include pinhole (`SIMPLE_PINHOLE`, `PINHOLE`), radial/OpenCV distorted perspective (`SIMPLE_RADIAL`, `RADIAL`, `OPENCV`, `FULL_OPENCV`), fisheye/FOV (`SIMPLE_FISHEYE`, `FISHEYE`, `SIMPLE_RADIAL_FISHEYE`, `RADIAL_FISHEYE`, `OPENCV_FISHEYE`, `FOV`, `THIN_PRISM_FISHEYE`), and 360-degree equirectangular panoramas (`EQUIRECTANGULAR`). Distorted and fisheye models are undistorted on load to black-border-free pinhole views, equirectangular panoramas are projected into virtual pinhole views (`--pano-layout {cubemap,no_nadir,horizon,rings}`, `--pano-fov`), and mixed per-camera resolutions / aspect ratios train natively without stretching. For raw 360-degree panorama folders without poses, both the hub and `python -m trainer.frontend.reconstruction INPUT OUTPUT` automatically detect 2:1 equirectangular images and reconstruct them via a COLMAP 4 virtual pinhole rig. For `--downsample 2` or `4` it uses `images_2/` or `images_4/` when available and otherwise resizes on load. Use `--downsample 1` for the original resolution. [COLMAP loader](../src/trainer/data/colmap.py) · [Camera adapters](../src/trainer/data/camera_models.py) · [Panorama projection](../src/trainer/data/panorama.py)
+Pass `--scene` the directory containing the registered photos in `images/` and the COLMAP reconstruction in `sparse/0/`. The loader accepts binary or text cameras, images and points across JPEG, PNG, WebP, BMP, and TIFF (including nested camera subfolders). Supported COLMAP camera models include pinhole (`SIMPLE_PINHOLE`, `PINHOLE`), radial/OpenCV distorted perspective (`SIMPLE_RADIAL`, `RADIAL`, `OPENCV`, `FULL_OPENCV`), fisheye/FOV (`SIMPLE_FISHEYE`, `FISHEYE`, `SIMPLE_RADIAL_FISHEYE`, `RADIAL_FISHEYE`, `OPENCV_FISHEYE`, `FOV`, `THIN_PRISM_FISHEYE`, `RAD_TAN_THIN_PRISM_FISHEYE`), and 360-degree equirectangular panoramas (`EQUIRECTANGULAR`). Distorted and fisheye models are undistorted on load to black-border-free pinhole views, equirectangular panoramas are projected into virtual pinhole views (`--pano-layout {cubemap,no_nadir,horizon,rings}`, `--pano-fov`), and mixed per-camera resolutions / aspect ratios train natively without stretching. For raw 360-degree panorama folders without poses, both the hub and `python -m trainer.frontend.reconstruction INPUT OUTPUT` automatically detect 2:1 equirectangular images and reconstruct them via a COLMAP 4 virtual pinhole rig. For `--downsample 2` or `4` it uses `images_2/` or `images_4/` when available and otherwise resizes on load. Use `--downsample 1` for the original resolution. [COLMAP loader](../src/trainer/data/colmap.py) · [Camera adapters](../src/trainer/data/camera_models.py) · [Panorama projection](../src/trainer/data/panorama.py)
+
+The hub exposes the fisheye projection, update mode, panorama layout, and panorama FOV under **Advanced training settings → Cameras**. Changes apply when starting the next run.
+
+### Inspect projected views
+
+Use `--export-projected-views` to save generated perspective targets before training, or
+`--export-projected-views-only` to export without creating a GPU device or starting training:
+
+```sh
+python -m trainer.frontend.app --scene /path/to/scene --fisheye-layout five \
+  --downsample 1 --run-name inspect_fisheye --export-projected-views-only
+```
+
+The files are written under `outputs/train/<run-name>/projected_views/`: `views/` contains
+RGBA images whose alpha is the geometric validity mask, `geometric_masks/` contains that
+mask separately, and `training_masks/` contains the validity used by the loss. Mask PNGs
+use 255 for valid and 0 for invalid. A source image's alpha may make the training mask
+more restrictive. ERP faces have an all-valid geometric mask. Source subdirectories and
+filenames are retained in the output path; `manifest.json` maps every view to its source.
+The export covers all projected views, including held-out views. It includes a detected
+fisheye lens boundary when available and does not load separate mask files.
+
+### Perspective views for COLMAP fisheye cameras
+
+`--fisheye-layout five` creates five 90-degree pinhole views per registered fisheye image, plus a rear view if the calibrated sensor reaches it. The loader masks pixels outside the source image or where the distortion folds or is poorly conditioned. It can detect an approximately elliptical lens boundary across several source images and refine it using the stable dark region connected to the outside of the images. Detection is heuristic and may exclude dark scene content near the boundary; when detection is uncertain it keeps the projection mask alone and reports that in the log. For radially symmetric fisheye models it also estimates a conservative per-camera angular boundary when enough rim directions are visible and consistent. This can discard some valid peripheral pixels. Pass `--no-fisheye-auto-mask` to disable boundary detection. Source PNG alpha is also treated as a validity mask in this mode. Separate mask files are not currently loaded.
+
+```sh
+python -m trainer.frontend.app --scene /path/to/dataset --downsample 1 \
+  --fisheye-layout five \
+  --preset balanced --no-viewer --save-ply
+```
+
+Add `--fisheye-batch source` to accumulate the faces of one source photo before one Adam update. The default `--fisheye-batch view` retains the normal one-view-per-step path. The source mode accumulates SH gradients in float32, allocates extra GPU buffers, reports their size at startup, and includes them in the VRAM budget; processing multiple faces per optimizer update can also make it slower. Compare quality at equal wall time, not just iterations.
+
+Virtual-view maps and image reprojection are built on the CPU during loading; the resulting perspective images use the regular GPU trainer. Five-view projection extends the angular model beyond COLMAP's forward-facing projection; check the calibration and projected images near the periphery. Stereo initialization respects masks in all three views and excludes invalid 5×5 matching windows. PSNR and SSIM exclude invalid pixels; SSIM uses valid-window normalization. LPIPS is omitted for partially masked views. The holdout split keeps faces from a source image together and can infer synchronized fisheye captures from unambiguous filenames and consistent relative poses. Inference is not proof of synchronization: verify the log and the resulting split for each dataset. `--w-alpha` cannot be combined with these validity masks.
 
 The optional download helpers use the dataset authors’ archives. Paths below are relative to the checkout.
 
@@ -87,7 +122,7 @@ Each run writes its resolved `config.json`, training `log.jsonl` and `densify_lo
 | `--evaluation` | Evaluate once on the last iteration and write `eval_curve.jsonl`. Use `--eval-every N` for periodic sweeps. |
 | `--final-test-psnr` | `test_psnr.json`, including mean per-image sRGB PSNR on the held-out set. |
 | `--run-report` | `run_report.json` with per-view PSNR and SSIM, timings, memory and split details. Add `--save-test-renders` for PNGs in `test_renders/`. |
-| `--run-report --eval-lpips` | VGG LPIPS at evaluation resolution. Requires `torch`, `torchvision`, `lpips` and VGG weights. If the model is unavailable, the report records null LPIPS. |
+| `--run-report --eval-lpips` | VGG LPIPS at evaluation resolution. Requires `torch`, `torchvision`, `lpips` and VGG weights. If the model is unavailable or a view is partially masked, the report records null LPIPS. |
 | `--compute-final-metrics` | `output.ply`, `final_psnr.json` and per-camera renders under `cams/`. |
 | `--write-ground-truths` | Save the corresponding reference photos as `cams/cam_*/gt.png`. |
 | `--save-ply` | Export `output.ply` after the last step. Works independently of evaluation. |
