@@ -29,6 +29,7 @@ class ImageLoss(ComputePass):
                  resources: LossResources, width: int, height: int,
                  config: LossConfig) -> None:
         super().__init__(commands, kernels)
+        self._kernels = kernels
         self._r = resources
         self._width = width
         self._height = height
@@ -39,15 +40,19 @@ class ImageLoss(ComputePass):
         return self._r.image_gradient
 
     def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict,
-               width: int | None = None, height: int | None = None) -> None:
+               width: int | None = None, height: int | None = None, masked: bool = False) -> None:
         config, r = self.config, self._r
         w = self._width if width is None else int(width)
         h = self._height if height is None else int(height)
         threads = [w, h, 1]
         dims = spy.uint2(w, h)
         if config.ssim_weight > 0:
+            maps_kernel = (self._kernels.kernel("losses/ssim_loss_masked.slang", "ssimComputeMaps")
+                           if masked else self._k.ssim_maps)
+            grad_kernel = (self._kernels.kernel("losses/ssim_loss_masked.slang", "ssimGradient")
+                           if masked else self._k.ssim_grad)
             with self._marker_group("ssim_maps"):
-                self._dispatch(self._k.ssim_maps, "ssim_maps",
+                self._dispatch(maps_kernel, "ssim_maps",
                     thread_count=threads,
                     output_image=rendered,
                     target_image=target,
@@ -56,7 +61,7 @@ class ImageLoss(ComputePass):
                     ssim_m3=r.ssim_m3,
                     frame_dim=dims)
             with self._marker_group("ssim_grad"):
-                self._dispatch(self._k.ssim_grad, "ssim_grad",
+                self._dispatch(grad_kernel, "ssim_grad",
                     thread_count=threads,
                     output_image=rendered,
                     target_image=target,
@@ -70,8 +75,10 @@ class ImageLoss(ComputePass):
                     lambda_l2=config.l2_weight,
                     **stbn_kwargs)
         else:
+            loss_kernel = (self._kernels.kernel("losses/l1_l2_loss_masked.slang", "computeLossGrad")
+                           if masked else self._k.loss)
             with self._marker_group("l1_l2_loss"):
-                self._dispatch(self._k.loss, "loss",
+                self._dispatch(loss_kernel, "loss",
                     thread_count=threads,
                     output_image=rendered,
                     target_image=target,

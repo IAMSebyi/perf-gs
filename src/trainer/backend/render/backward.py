@@ -64,6 +64,7 @@ class RasterBackward(ComputePass):
         variant = (self.PER_BUCKET_KERNELS if per_bucket
                    else self.PER_SPLAT_KERNELS if per_splat else self.PER_PIXEL_KERNELS)
         super().__init__(commands, kernels, extra_kernels=(variant,))
+        self._kernels = kernels
         self._rasterizer = rasterizer
         self._primitive = primitive
         self._raster = raster
@@ -85,7 +86,8 @@ class RasterBackward(ComputePass):
         variables = contextual.densification_variables
         return variables is None or variables.track_screen_grad or not self.per_splat
 
-    def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
+    def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict,
+               sh_gradient_float=None) -> None:
         variables = contextual.densification_variables
         track_blend_weight = variables is not None and variables.track_blend_weight
         if track_blend_weight and not self.per_splat:
@@ -107,7 +109,7 @@ class RasterBackward(ComputePass):
                 self._record_per_pixel()
         if self._sh is not None:
             with self._marker_group("sh_backward"):
-                self._record_sh(contextual.sh_degree)
+                self._record_sh(contextual.sh_degree, sh_gradient_float)
 
     def _blend_kwargs(self) -> dict:
         r, grads = self._raster, self._gradients.params
@@ -223,15 +225,19 @@ class RasterBackward(ComputePass):
             grad_2d_x_iter=self._gradients.screen_x.storage,
             grad_2d_y_iter=self._gradients.screen_y.storage)
 
-    def _record_sh(self, sh_degree: int) -> None:
+    def _record_sh(self, sh_degree: int, sh_gradient_float=None) -> None:
         grads = self._gradients.params
-        self._dispatch(self._k.sh_backward, "sh_backward",
+        kernel = (self._kernels.kernel("rasterize/tile_binned/sh_backward_float.slang", "shBackward")
+                  if sh_gradient_float is not None else self._k.sh_backward)
+        extra = (dict(features_rest_grad_float=sh_gradient_float.storage) if sh_gradient_float is not None
+                 else dict(features_rest_grad=self._sh.features_rest_grad.storage))
+        self._dispatch(kernel, "sh_backward",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,
             camera=self._rasterizer.camera_buffer,
             features_rest=self._sh.features_rest.storage,
-            features_rest_grad=self._sh.features_rest_grad.storage,
+            **extra,
             grad_color_r=grads["color_r"].storage,
             grad_color_g=grads["color_g"].storage,
             grad_color_b=grads["color_b"].storage,

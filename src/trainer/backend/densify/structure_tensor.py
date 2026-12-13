@@ -62,6 +62,8 @@ class StructureTensor(ComputePass):
         if kernels is None:
             kernels = KernelLibrary(device)
         super().__init__(commands, kernels)
+        self._kernels = kernels
+        self._masked_k = None
         self.device = device
         self.runtime = commands.runtime
         self.width = int(width)
@@ -93,17 +95,29 @@ class StructureTensor(ComputePass):
     def _dispatch_2d(self, kernel, marker: str, threads: list[int], **kwargs) -> None:
         self._dispatch(kernel, marker, thread_count=threads, **kwargs)
 
+    def _variant(self, masked: bool):
+        if not masked:
+            return self._k
+        if self._masked_k is None:
+            self._masked_k = self._kernels.load({
+                name: ("structure/structure_tensor_masked.slang", entry)
+                for name, (_, entry) in self.KERNELS.items()
+            })
+        return self._masked_k
+
     def _blur(self, src: spy.Texture, dst: spy.Texture, sigma: float,
-              dim: spy.uint2, threads: list[int]) -> None:
+              dim: spy.uint2, threads: list[int], masked: bool = False) -> None:
         """Separable Gaussian (scipy ``mode='nearest'``); in place is fine."""
         radius = _blur_radius(sigma)
-        self._dispatch_2d(self._k.blur_h, "st_blur_h", threads, src=src, dst=self._scratch,
+        k = self._variant(masked)
+        self._dispatch_2d(k.blur_h, "st_blur_h", threads, src=src, dst=self._scratch,
                           dim=dim, sigma=float(sigma), radius=int(radius))
-        self._dispatch_2d(self._k.blur_v, "st_blur_v", threads, src=self._scratch, dst=dst,
+        self._dispatch_2d(k.blur_v, "st_blur_v", threads, src=self._scratch, dst=dst,
                           dim=dim, sigma=float(sigma), radius=int(radius))
 
     def record(self, src: spy.Texture, dst: spy.Texture, *,
-               width: int | None = None, height: int | None = None) -> None:
+               width: int | None = None, height: int | None = None,
+               masked: bool = False) -> None:
         """Record the field of the sRGB image in ``src`` into ``dst``; no submit."""
         w = self.width if width is None else int(width)
         h = self.height if height is None else int(height)
@@ -112,16 +126,17 @@ class StructureTensor(ComputePass):
                 f"structure tensor region {w}x{h} exceeds allocated {self.width}x{self.height}")
         dim = spy.uint2(w, h)
         threads = [w, h, 1]
-        k = self._k
+        k = self._variant(masked)
         with self._marker_group("structure_tensor"):
-            self._blur(src, self._smoothed, self.sigma_base, dim, threads)
+            self._blur(src, self._smoothed, self.sigma_base, dim, threads, masked)
             self._dispatch_2d(k.sobel_tensor, "st_sobel_tensor", threads,
                               smoothed=self._smoothed, tensorOut=self._base, dim=dim)
-            self._blur(self._base, self._base, 1.0, dim, threads)
+            self._blur(self._base, self._base, 1.0, dim, threads, masked)
             self._dispatch(k.clear_max_trace, "st_clear_max_trace",
                            thread_count=[1, 1, 1], maxTrace=self._max_trace.storage)
             self._dispatch_2d(k.reduce_max_trace, "st_reduce_max_trace", threads,
-                              tensorIn=self._base, maxTrace=self._max_trace.storage, dim=dim)
+                              tensorIn=self._base, maxTrace=self._max_trace.storage, dim=dim,
+                              **(dict(validity_image=src) if masked else {}))
             self._dispatch_2d(k.normalize_base, "st_normalize_base", threads,
                               tensor=self._base, maxTrace=self._max_trace.storage, dim=dim)
 
@@ -132,12 +147,12 @@ class StructureTensor(ComputePass):
                 sigma_inc = math.sqrt(max(1e-6, target_sigma ** 2 - sigma_accum ** 2))
                 freq_sq = (OMEGA_CALIBRATION / target_sigma) ** 2
                 following = self._cascade[level % 2]
-                self._blur(current, following, sigma_inc, dim, threads)
+                self._blur(current, following, sigma_inc, dim, threads, masked)
                 self._dispatch_2d(k.dog_band, "st_dog_band", threads, cur=current, nxt=following,
                                   bandOut=self._band, dim=dim)
                 if level > 0:
-                    self._blur(self._band, self._band, target_sigma * 2.0, dim, threads)
-                self._blur(self._base, self._integrated, self.rho_factor * target_sigma, dim, threads)
+                    self._blur(self._band, self._band, target_sigma * 2.0, dim, threads, masked)
+                self._blur(self._base, self._integrated, self.rho_factor * target_sigma, dim, threads, masked)
                 self._dispatch_2d(k.accumulate_level, "st_accumulate_level", threads,
                                   band=self._band, intTensor=self._integrated, accum=self._accum,
                                   dim=dim, gamma=float(self.gamma), freq_sq=float(freq_sq))
@@ -163,7 +178,8 @@ class StructureTensor(ComputePass):
         self.runtime.wait_for_idle()
         return np.ascontiguousarray(self.output.to_numpy()[..., :3].astype(np.float32))
 
-    def build_textures(self, targets: dict[int, spy.Texture]) -> dict[int, spy.Texture]:
+    def build_textures(self, targets: dict[int, spy.Texture], *,
+                       masked_indices: set[int] | None = None) -> dict[int, spy.Texture]:
         """One rgba16_float field texture per target texture, all on the GPU."""
         fields = {index: self.device.create_texture(
             type=spy.TextureType.texture_2d, format=spy.Format.rgba16_float,
@@ -174,6 +190,7 @@ class StructureTensor(ComputePass):
             with self._commands.recording("structure_tensor_scene"):
                 for index in indices[start:start + _SCENE_CHUNK]:
                     src = targets[index]
-                    self.record(src, fields[index], width=int(src.width), height=int(src.height))
+                    self.record(src, fields[index], width=int(src.width), height=int(src.height),
+                                masked=masked_indices is not None and index in masked_indices)
             self.runtime.wait_for_idle()
         return fields

@@ -35,6 +35,7 @@ class TargetImages:
         self.width = width
         self.height = height
         self.active: spy.Texture = owned
+        self.masked = False
         self._pending: np.ndarray | None = None
         self._staging: np.ndarray | None = None
         self._structure: spy.Texture | None = None
@@ -92,8 +93,9 @@ class TargetImages:
         """A new target texture from ``(H, W, 3)`` RGB or ``(H, W, 4)`` RGBA."""
         return self.upload(self.pack(image))
 
-    def select(self, target: spy.Texture | np.ndarray) -> None:
+    def select(self, target: spy.Texture | np.ndarray, *, masked: bool = False) -> None:
         """Bind a pre-uploaded texture, or stream a packed image with the next loss."""
+        self.masked = masked
         if isinstance(target, np.ndarray):
             self._pending = target
             self.active = self._owned
@@ -118,10 +120,10 @@ class TargetImages:
                 width=self.width, height=self.height, usage=_TEXTURE_USAGE,
                 label="structure_tensor_streamed")
         if builder.commands is self._commands:
-            builder.record(self.active, self._structure, width=width, height=height)
+            builder.record(self.active, self._structure, width=width, height=height, masked=self.masked)
         else:
             with builder.commands.attached(self._commands.batch):
-                builder.record(self.active, self._structure, width=width, height=height)
+                builder.record(self.active, self._structure, width=width, height=height, masked=self.masked)
         return self._structure
 
     def _with_alpha(self, rgb: np.ndarray) -> np.ndarray:

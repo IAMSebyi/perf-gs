@@ -94,7 +94,7 @@ class Rasterizer(ComputePass):
     def active_num_tiles(self) -> int:
         return self.active_tiles_x * self.active_tiles_y
 
-    def upload_camera(self, camera: Camera) -> None:
+    def upload_camera(self, camera: Camera, *, recorded: bool = False) -> None:
         cam_w, cam_h = camera.image_size
         if not (1 <= cam_w <= self.width and 1 <= cam_h <= self.height):
             raise ValueError(
@@ -109,10 +109,17 @@ class Rasterizer(ComputePass):
         data[16:32] = camera.proj_matrix.flatten()
         data[32:34] = np.array([cam_w, cam_h], dtype=np.float32)
         data[34:36] = COS4_SRGB_EXPONENT * self.natural_vignetting, 0.0
-        self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
+        packed = np.ascontiguousarray(data.view(np.uint8))
+        if recorded:
+            if self._commands.batch is None:
+                raise RuntimeError("recorded camera upload requires an active command batch")
+            self._commands.batch.encoder.upload_buffer_data(self.camera_buffer, 0, packed)
+        else:
+            self.camera_buffer.copy_from_numpy(packed)
 
-    def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
-        self.upload_camera(camera)
+    def record(self, camera: Camera, contextual: IterationContextualVariables, *,
+               recorded_camera: bool = False) -> None:
+        self.upload_camera(camera, recorded=recorded_camera)
         k, r = self._k, self.raster
         primitive, config = self._primitive, self.config
         width, height = self.active_width, self.active_height

@@ -307,21 +307,23 @@ class TrainingPipeline:
         """Refresh the reflection module after ``device.reload_all_programs()``."""
         self.shared_data_module = _module_for_reflection(self.device, self.slang_session)
 
-    def record_forward(self, camera: Camera, contextual: IterationContextualVariables) -> None:
-        self.rasterizer.record(camera, contextual)
+    def record_forward(self, camera: Camera, contextual: IterationContextualVariables, *,
+                       recorded_camera: bool = False) -> None:
+        self.rasterizer.record(camera, contextual, recorded_camera=recorded_camera)
 
     def record_loss(self, contextual: IterationContextualVariables) -> None:
         self.targets.flush()
         self.loss.record(rendered=self.buffers.raster.output_image,
                          target=self.targets.active,
+                         masked=self.targets.masked,
                          stbn_kwargs=self._stbn_kwargs(contextual),
                          width=self.rasterizer.active_width,
                          height=self.rasterizer.active_height)
 
-    def record_backward(self, contextual: IterationContextualVariables) -> None:
+    def record_backward(self, contextual: IterationContextualVariables, sh_gradient_float=None) -> None:
         active_w = self.rasterizer.active_width
         active_h = self.rasterizer.active_height
-        self.backward.record(contextual, self._stbn_kwargs(contextual))
+        self.backward.record(contextual, self._stbn_kwargs(contextual), sh_gradient_float=sh_gradient_float)
         variables = contextual.densification_variables
         if variables is not None and variables.structure_tensor_texture is not None:
             structure = variables.structure_tensor_texture
@@ -333,7 +335,8 @@ class TrainingPipeline:
                 kwargs["pass_idx"] = self.iteration
             with self.commands.marker_group("structure_accum"):
                 self.structure_densifier.accumulate_scores(
-                    structure, self.rasterizer.camera_buffer, **kwargs)
+                    structure, self.rasterizer.camera_buffer,
+                    validity_image=self.targets.active if self.targets.masked else None, **kwargs)
         if self.backward.tracks_screen_gradient(contextual):
             with self.commands.marker_group("accumulate_iter"):
                 self.densify_stats.accumulate(width=active_w, height=active_h)
@@ -358,6 +361,40 @@ class TrainingPipeline:
                 self.regularizer.record()
             with group("adam"):
                 self.optimizer.record(lrs, contextual.sh_degree, pixels_per_step=pixels)
+
+    def train_fisheye_batch(self, batch, *, lrs: AdamLRs,
+                            removal_step: int | None = None, reset_removal: bool = False) -> None:
+        """Accumulate view gradients and run one regularization and Adam update."""
+        if not batch:
+            raise ValueError("empty fisheye batch")
+        if not hasattr(self, "_fisheye_accumulator"):
+            from trainer.backend.render.fisheye_batch import FisheyeGradientAccumulator
+            self._fisheye_accumulator = FisheyeGradientAccumulator(self)
+        acc = self._fisheye_accumulator
+        self.set_extinction_hardness(batch[0][3].hardness_value)
+        self.set_active_sh_degree(batch[0][3].sh_degree)
+        pixels = sum(float(camera.image_size[0] * camera.image_size[1]) for camera, _, _, _ in batch)
+        old_adam, old_reg = self.optimizer._cluster_visible, self.regularizer._cluster_visible
+        try:
+            with self.commands.recording("fisheye_batch"):
+                for index, (camera, target, masked, contextual) in enumerate(batch):
+                    self.targets.select(target, masked=masked)
+                    if index == 0 and reset_removal:
+                        self.densify_stats.clear()
+                    self.record_forward(camera, contextual, recorded_camera=True)
+                    self.record_loss(contextual)
+                    self.record_backward(contextual, sh_gradient_float=acc.rest_face)
+                    if removal_step is not None:
+                        self.removal_pruner.record(removal_step, contextual.hardness_value,
+                                                   target=self.targets.active, masked=masked)
+                    acc.accumulate(first=index == 0)
+                self.optimizer._cluster_visible = self.regularizer._cluster_visible = acc.visible
+                acc.restore()
+                self.regularizer.record()
+                self.optimizer.record(lrs, batch[0][3].sh_degree, pixels_per_step=pixels,
+                                      rest_gradient_float=acc.rest)
+        finally:
+            self.optimizer._cluster_visible, self.regularizer._cluster_visible = old_adam, old_reg
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:

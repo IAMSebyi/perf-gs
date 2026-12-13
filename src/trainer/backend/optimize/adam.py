@@ -45,6 +45,7 @@ class AdamOptimizer(ComputePass):
                  cluster_visible: spy.NDBuffer, capacity: int,
                  width: int, height: int) -> None:
         super().__init__(commands, kernels)
+        self._kernels = kernels
         self._primitive = primitive
         self._adam = adam
         self._gradients = gradients
@@ -58,7 +59,8 @@ class AdamOptimizer(ComputePass):
         self.step_count = 0
 
     def record(self, lrs: AdamLRs, sh_degree: int,
-               pixels_per_step: float | None = None) -> None:
+               pixels_per_step: float | None = None,
+               rest_pixels_per_step: float | None = None, rest_gradient_float=None) -> None:
         self.step_count += 1
         bc1 = 1.0 - _BETA1 ** float(self.step_count)
         bc2 = 1.0 - _BETA2 ** float(self.step_count)
@@ -94,17 +96,21 @@ class AdamOptimizer(ComputePass):
             return
         rest_floats = self._sh.rest_floats
         active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
+        kernel = (self._kernels.kernel("optimizers/adam_float.slang", "adamStepRest")
+                  if rest_gradient_float is not None else self._k.adam_rest)
+        extra = (dict(features_rest_grad_float=rest_gradient_float.storage) if rest_gradient_float is not None
+                 else dict(features_rest_grad=self._sh.features_rest_grad.storage))
         with self._marker_group("adam_rest"):
-            self._dispatch_indirect(self._k.adam_rest, "adam_rest", args,
+            self._dispatch_indirect(kernel, "adam_rest", args,
                 features_rest=self._sh.features_rest.storage,
-                features_rest_grad=self._sh.features_rest_grad.storage,
+                **extra,
                 adam_rest=self._sh.adam_rest.storage,
                 num_gaussians_counter=count.storage,
                 cluster_visible=self._cluster_visible.storage,
                 lr_rest=lrs.sh_rest,
                 bias_correction1=bc1,
                 bias_correction2=bc2,
-                pixels_per_step=pixels,
+                pixels_per_step=pixels if rest_pixels_per_step is None else float(rest_pixels_per_step),
                 rest_floats=rest_floats,
                 active_rest_floats=active_rest,
                 max_splats=self._capacity,
