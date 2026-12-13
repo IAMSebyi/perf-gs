@@ -61,11 +61,20 @@ class TargetDataset:
 
         def decode_group(item: tuple[str, list[tuple[int, object]]]) -> list[tuple[int, np.ndarray]]:
             disk_name, members = item
-            raw = read_image_float32(scene.image_dir / disk_name, load_alpha=use_alpha)
+            has_mask = any(e.remap is not None and e.remap.valid_mask is not None for _, e in members)
+            raw = read_image_float32(scene.image_dir / disk_name, load_alpha=use_alpha or has_mask)
             produced: list[tuple[int, np.ndarray]] = []
+            resized_sources: dict[tuple[int, int], np.ndarray] = {}
             for idx, entry in members:
                 w, h = entry.camera.image_size
-                view = entry.remap.apply(raw) if entry.remap is not None else raw
+                source = raw
+                if entry.remap is not None:
+                    size = entry.remap.source_size
+                    if (raw.shape[1], raw.shape[0]) != size:
+                        if size not in resized_sources:
+                            resized_sources[size] = resize_image_float32(raw, *size)
+                        source = resized_sources[size]
+                view = entry.remap.apply(source) if entry.remap is not None else source
                 if (view.shape[1], view.shape[0]) != (w, h):
                     view = resize_image_float32(view, w, h)
                 produced.append((idx, view))

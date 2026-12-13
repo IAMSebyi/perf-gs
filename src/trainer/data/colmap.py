@@ -14,6 +14,7 @@ from trainer.data.camera_models import (
     DEFAULT_CAMERA_ADAPTERS,
     CameraAdapterRegistry,
     ColmapCameraModel,
+    five_fisheye_views,
     RemapTransform,
 )
 from trainer.data.dataset import Camera
@@ -116,18 +117,24 @@ def _parse_cameras(path: Path) -> dict[int, ColmapCameraModel]:
 def _parse_images(path: Path) -> list[dict]:
     entries: list[dict] = []
     with path.open("r", encoding="utf-8") as f:
-        lines = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
-    # Alternating: metadata, feature-points, metadata, feature-points, ...
-    for meta in lines[::2]:
-        parts = meta.split(maxsplit=9)
-        entries.append({
-            "image_id": int(parts[0]),
-            "qw": float(parts[1]), "qx": float(parts[2]),
-            "qy": float(parts[3]), "qz": float(parts[4]),
-            "tx": float(parts[5]), "ty": float(parts[6]), "tz": float(parts[7]),
-            "camera_id": int(parts[8]),
-            "name": parts[9],
-        })
+        records = iter(f)
+        for line in records:
+            meta = line.strip()
+            if not meta or meta.startswith("#"):
+                continue
+            parts = meta.split(maxsplit=9)
+            if len(parts) != 10:
+                raise ValueError(f"Invalid COLMAP image record in {path}: {meta!r}")
+            entries.append({
+                "image_id": int(parts[0]),
+                "qw": float(parts[1]), "qx": float(parts[2]),
+                "qy": float(parts[3]), "qz": float(parts[4]),
+                "tx": float(parts[5]), "ty": float(parts[6]), "tz": float(parts[7]),
+                "camera_id": int(parts[8]), "name": parts[9],
+            })
+            # COLMAP writes one points2D line per image, which may be empty.
+            if next(records, None) is None:
+                raise ValueError(f"Missing points2D line for image {parts[9]!r} in {path}")
     return entries
 
 
@@ -314,6 +321,109 @@ def _probe_pyramid_sizes(
     return sizes
 
 
+def _infer_synchronized_fisheye_groups(imgs: list[dict], cams: dict[int, ColmapCameraModel]) -> dict[str, str]:
+    """Infer paired captures from unambiguous filenames and consistent relative poses.
+
+    This is a conservative fallback for datasets without explicit rig frame metadata.
+    Filename and pose agreement are evidence, not proof, of synchronization.
+    """
+    from itertools import combinations
+
+    by_camera: dict[int, list[dict]] = {}
+    for rec in imgs:
+        if CAMERA_MODELS_BY_ID[cams[rec["camera_id"]].model_id].family == "fisheye":
+            by_camera.setdefault(rec["camera_id"], []).append(rec)
+    if len(by_camera) < 2:
+        return {}
+
+    def index(records, remove_suffix):
+        mapping, suffixes = {}, set()
+        for rec in records:
+            stem = Path(rec["name"]).stem
+            if remove_suffix:
+                stem, sep, suffix = stem.rpartition('_')
+                if not sep or not stem or not suffix:
+                    return None, None
+                suffixes.add(suffix)
+            if stem in mapping:
+                return None, None
+            mapping[stem] = rec
+        if remove_suffix and len(suffixes) != 1:
+            return None, None
+        return mapping, next(iter(suffixes), None)
+
+    centers = []
+    for records in by_camera.values():
+        for rec in records:
+            R = _quat_wxyz_to_rotmat(np.array([rec[k] for k in ("qw", "qx", "qy", "qz")]))
+            t = np.array([rec[k] for k in ("tx", "ty", "tz")])
+            centers.append(-R.T @ t)
+    centers = np.asarray(centers)
+    extent = float(np.linalg.norm(centers - centers.mean(axis=0), axis=1).max())
+    translation_tolerance = max(0.02 * extent, 1e-8)
+    parent = {rec["name"]: rec["name"] for records in by_camera.values() for rec in records}
+    member_cameras = {rec["name"]: {rec["camera_id"]} for records in by_camera.values() for rec in records}
+
+    def find(name):
+        while parent[name] != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    for left_id, right_id in combinations(sorted(by_camera), 2):
+        left, right = by_camera[left_id], by_camera[right_id]
+        if min(len(left), len(right)) < 3:
+            continue
+        best = []
+        for remove_suffix in (False, True):
+            a, suffix_a = index(left, remove_suffix)
+            b, suffix_b = index(right, remove_suffix)
+            if a is None or b is None or (remove_suffix and suffix_a == suffix_b):
+                continue
+            pairs = [(a[key], b[key]) for key in sorted(a.keys() & b.keys())]
+            if len(pairs) > len(best):
+                best = pairs
+        if len(best) < 3 or len(best) < .8 * min(len(left), len(right)):
+            continue
+        rotations, translations = [], []
+        for a, b in best:
+            ra = _quat_wxyz_to_rotmat(np.array([a[k] for k in ("qw", "qx", "qy", "qz")]))
+            rb = _quat_wxyz_to_rotmat(np.array([b[k] for k in ("qw", "qx", "qy", "qz")]))
+            ta = np.array([a[k] for k in ("tx", "ty", "tz")])
+            tb = np.array([b[k] for k in ("tx", "ty", "tz")])
+            rel = rb @ ra.T
+            rotations.append(rel)
+            translations.append(tb - rel @ ta)
+        rotations, translations = np.asarray(rotations), np.asarray(translations)
+        u, _, vh = np.linalg.svd(np.median(rotations, axis=0))
+        correction = np.diag((1., 1., np.linalg.det(u @ vh)))
+        reference = u @ correction @ vh
+        cosine = np.clip((np.trace(rotations @ reference.T, axis1=1, axis2=2) - 1) / 2, -1, 1)
+        angle = np.arccos(cosine)
+        offset = np.linalg.norm(translations - np.median(translations, axis=0), axis=1)
+        consistent = (angle <= np.deg2rad(5)) & (offset <= translation_tolerance)
+        if consistent.mean() < .9:
+            continue
+        for a, b in best:
+            ra, rb = find(a["name"]), find(b["name"])
+            if ra == rb or member_cameras[ra] & member_cameras[rb]:
+                continue
+            parent[rb] = ra
+            member_cameras[ra] |= member_cameras[rb]
+    result = {}
+    for name in parent:
+        root = find(name)
+        if len(member_cameras[root]) > 1:
+            result[name] = "\0sync:" + root
+    if result:
+        count = len(set(result.values()))
+        print(f"[eval] inferred {count} synchronized fisheye capture groups from filenames and relative poses; "
+              "verify synchronization for your dataset")
+    else:
+        print("[eval] no synchronized fisheye captures inferred; source images split independently")
+    return result
+
+
 def load_colmap(
     scene_dir: Path | str,
     width: int | None = None,
@@ -323,6 +433,8 @@ def load_colmap(
     *,
     pano_layout: PanoramaLayout | str = PanoramaLayout.CUBEMAP,
     pano_fov: float = 90.0,
+    fisheye_layout: str = "single",
+    fisheye_auto_mask: bool = True,
     adapters: CameraAdapterRegistry = DEFAULT_CAMERA_ADAPTERS,
 ) -> ColmapDataset:
     scene_dir = Path(scene_dir)
@@ -371,17 +483,41 @@ def load_colmap(
         else {}
     )
 
+    footprints = {}
+    if fisheye_layout == "five" and fisheye_auto_mask:
+        from trainer.data.lens_footprint import detect_lens_footprint
+        for cid in used_cam_ids:
+            if CAMERA_MODELS_BY_ID[cams[cid].model_id].family != "fisheye":
+                continue
+            source_paths = [img_dir / rec["name"] for rec in imgs if rec["camera_id"] == cid]
+            footprint = detect_lens_footprint(source_paths)
+            if footprint is not None:
+                footprints[cid] = footprint
+                method = "refined" if footprint.source_validity is not None else "ellipse only"
+                print(f"[fisheye] camera {cid}: detected image boundary from source frames ({method})")
+            else:
+                print(f"[fisheye] camera {cid}: no reliable lens boundary detected; "
+                      "only projection validity will be masked")
+
     expanded_by_cam = {
-        cid: adapters.expand_camera(
+        cid: (five_fisheye_views(cams[cid], downsample, (width, height), disk_sizes.get(cid),
+                                  lens_footprint=footprints.get(cid))
+              if fisheye_layout == "five" and CAMERA_MODELS_BY_ID[cams[cid].model_id].family == "fisheye"
+              else adapters.expand_camera(
             cams[cid],
             downsample=downsample,
             forced_size=(width, height),
             disk_size=disk_sizes.get(cid),
             pano_config=pano_config,
-        )
+        ))
         for cid in used_cam_ids
     }
 
+    if fisheye_layout == "five":
+        print("[fisheye] five views use an angular continuation past 90 degrees; "
+              "verify the lens calibration in the periphery")
+
+    synchronized = _infer_synchronized_fisheye_groups(imgs, cams)
     image_entries: list[ColmapImageEntry] = []
     for rec in imgs:
         specs = expanded_by_cam[rec["camera_id"]]
@@ -411,7 +547,7 @@ def load_colmap(
                     image_name=virtual_name,
                     camera=camera,
                     source_name=rec["name"],
-                    source_group=rec["name"],
+                    source_group=synchronized.get(rec["name"], rec["name"]),
                     remap=spec.remap,
                 ))
             else:
@@ -421,7 +557,7 @@ def load_colmap(
                     image_id=rec["image_id"],
                     image_name=rec["name"],
                     camera=camera,
-                    source_group=rig_group,
+                    source_group=synchronized.get(rec["name"], rig_group),
                     remap=spec.remap,
                 ))
 
@@ -498,8 +634,9 @@ def load_colmap_image(entry: ColmapImageEntry, image_dir: Path, width: int, heig
     EXIF orientation is ignored so pixels stay aligned with COLMAP intrinsics.
     """
     disk_name = getattr(entry, "source_name", None) or entry.image_name
-    array = read_image_float32(image_dir / disk_name, load_alpha=load_alpha)
     remap = getattr(entry, "remap", None)
+    masked = remap is not None and remap.valid_mask is not None
+    array = read_image_float32(image_dir / disk_name, load_alpha=load_alpha or masked)
     if remap is not None:
         array = remap.apply(array)
     if (array.shape[1], array.shape[0]) != (width, height):

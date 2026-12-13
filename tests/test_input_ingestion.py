@@ -193,20 +193,20 @@ def _synthesize_equirectangular_image(width: int, height: int) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 def test_image_io_discovers_nested_and_modern_formats(tmp_path) -> None:
-    (tmp_path / "cam0").mkdir()
-    (tmp_path / "cam1" / "sub").mkdir(parents=True)
+    (tmp_path / "collection_a").mkdir()
+    (tmp_path / "collection_b" / "sub").mkdir(parents=True)
     (tmp_path / ".hidden").mkdir()
     (tmp_path / "_recon_work").mkdir()
 
     arr = np.full((16, 24, 3), 180, dtype=np.uint8)
-    for rel in ("cam0/a.jpg", "cam0/b.webp", "cam1/c.bmp", "cam1/sub/d.tiff", "e.png"):
+    for rel in ("collection_a/a.jpg", "collection_a/b.webp", "collection_b/c.bmp", "collection_b/sub/d.tiff", "e.png"):
         Image.fromarray(arr).save(tmp_path / rel)
     Image.fromarray(arr).save(tmp_path / ".hidden" / "skip.jpg")
     Image.fromarray(arr).save(tmp_path / "_recon_work" / "skip.png")
     (tmp_path / "notes.txt").write_text("ignore")
 
     found = [p.relative_to(tmp_path).as_posix() for p in iter_image_files(tmp_path)]
-    assert found == ["cam0/a.jpg", "cam0/b.webp", "cam1/c.bmp", "cam1/sub/d.tiff", "e.png"]
+    assert found == ["collection_a/a.jpg", "collection_a/b.webp", "collection_b/c.bmp", "collection_b/sub/d.tiff", "e.png"]
 
     for rel in found:
         decoded = read_image_float32(tmp_path / rel)
@@ -721,3 +721,87 @@ def test_tartanair_converter_builds_loadable_equirectangular_colmap(tmp_path) ->
     assert ds.camera_models == ("EQUIRECTANGULAR",)
     assert len(ds.images) == 8
     assert ds.initial_points["means"].shape == (200, 3)
+
+
+def test_thin_prism_five_views_mask_and_pose(tmp_path):
+    from trainer.data.camera_models import ColmapCameraModel, five_fisheye_views
+
+    model = ColmapCameraModel(1, 10, 'THIN_PRISM_FISHEYE', 200, 200,
+                              (60., 60., 100., 100., 0., 0., 0., 0., 0., 0., 0., 0.))
+    views = five_fisheye_views(model, 1, (None, None), None)
+    assert [v.suffix for v in views[:5]] == ['_front', '_right', '_left', '_up', '_down']
+    assert len(views) in (5, 6)
+    for view in views:
+        np.testing.assert_allclose(view.cam_from_source_R @ view.cam_from_source_R.T, np.eye(3), atol=1e-12)
+        w, h = view.width, view.height
+        x, y = w // 2, h // 2
+        ray_view = np.array([(x + .5 - view.cx) / view.fx, (y + .5 - view.cy) / view.fy, 1.])
+        ray = view.cam_from_source_R.T @ ray_view
+        theta = np.arctan2(np.hypot(ray[0], ray[1]), ray[2])
+        expected = ray[:2] * theta / np.hypot(ray[0], ray[1])
+        np.testing.assert_allclose([view.remap.map_x[y, x], view.remap.map_y[y, x]],
+                                   60 * expected + 99.5, atol=1e-5)
+        image = view.remap.apply(np.ones((200, 200, 3), np.float32))
+        np.testing.assert_array_equal(image[..., 3], view.remap.valid_mask)
+    assert any(np.any(~v.remap.valid_mask) for v in views)
+
+
+def test_text_images_preserve_empty_points_records(tmp_path):
+    image = np.full((32, 32, 3), .5, dtype=np.float32)
+    scene = _write_colmap_scene_generic(
+        tmp_path / 'scene', cameras=[(1, 'PINHOLE', 32, 32, (24., 24., 16., 16.))],
+        images=[(1, (1., 0., 0., 0.), (0., 0., 0.), 1, 'first.png', image),
+                (2, (1., 0., 0., 0.), (1., 0., 0.), 1, 'second.png', image)],
+        binary=False)
+    dataset = load_colmap(scene, downsample=1)
+    assert [entry.image_name for entry in dataset.images] == ['first.png', 'second.png']
+
+
+def test_virtual_views_resize_each_source_only_once(tmp_path, monkeypatch):
+    from trainer.data import image_io
+
+    width, height = 256, 128
+    pano = _synthesize_equirectangular_image(width, height)
+    scene = _write_colmap_scene_generic(
+        tmp_path / "pano_resize", cameras=[(1, "EQUIRECTANGULAR", width, height,
+                                            (float(width), float(height)))],
+        images=[(1, (1., 0., 0., 0.), (0., 0., 0.), 1, "frame.png", pano)], binary=False)
+    dataset = load_colmap(scene, downsample=2, pano_layout="cubemap")
+    expected = [load_colmap_image(entry, dataset.image_dir, *entry.camera.image_size)
+                for entry in dataset.images]
+    resize = image_io.resize_image_float32
+    calls = []
+
+    def counted(image, width, height):
+        calls.append((width, height))
+        return resize(image, width, height)
+
+    monkeypatch.setattr(image_io, "resize_image_float32", counted)
+    targets = TargetDataset(dataset, *dataset.max_image_size, use_alpha=False)
+    assert calls == [(width // 2, height // 2)]
+    for actual, reference in zip(targets.srgb, expected):
+        np.testing.assert_array_equal(actual, reference)
+
+
+def test_fisheye_ingestion_groups_paired_sources_in_the_holdout_split(tmp_path):
+    image = np.full((32, 32, 3), .5, dtype=np.float32)
+    params = (10., 10., 16., 16., 0., 0., 0., 0.)
+    sources = []
+    for sensor in (1, 2):
+        for frame in range(4):
+            sources.append((len(sources) + 1, (1., 0., 0., 0.),
+                            (float(frame) + .1 * (sensor - 1), 0., 0.), sensor,
+                            f'camera{sensor}/frame_{frame:04d}_lens{sensor}.png', image))
+    scene = _write_colmap_scene_generic(
+        tmp_path / 'scene', cameras=[(1, 'OPENCV_FISHEYE', 32, 32, params),
+                                     (2, 'OPENCV_FISHEYE', 32, 32, params)],
+        images=sources, binary=False)
+    ds = load_colmap(scene, fisheye_layout='five', fisheye_auto_mask=False)
+    groups = [entry.source_group for entry in ds.images]
+    test, train = holdout_split(len(groups), 2, True, groups=groups)
+    test_sources = {ds.images[i].disk_name for i in test}
+    train_sources = {ds.images[i].disk_name for i in train}
+    assert len(test_sources) == len(train_sources) == 4
+    for frame in range(4):
+        a, b = (f'camera{sensor}/frame_{frame:04d}_lens{sensor}.png' for sensor in (1, 2))
+        assert (a in test_sources) == (b in test_sources)

@@ -23,6 +23,7 @@ from trainer.data.panorama import (
     build_equirectangular_remap_arrays,
     remap_equirectangular,
     virtual_views_for_panorama,
+    _cam_from_pano_rotation,
 )
 
 
@@ -47,7 +48,7 @@ _CAMERA_MODEL_SPECS: tuple[CameraModelSpec, ...] = (
     CameraModelSpec(8, "SIMPLE_RADIAL_FISHEYE", 4, "fisheye"),
     CameraModelSpec(9, "RADIAL_FISHEYE", 5, "fisheye"),
     CameraModelSpec(10, "THIN_PRISM_FISHEYE", 12, "fisheye"),
-    CameraModelSpec(11, "RAD_TAN_THIN_PRISM_FISHEYE", 16, "other"),
+    CameraModelSpec(11, "RAD_TAN_THIN_PRISM_FISHEYE", 16, "fisheye"),
     CameraModelSpec(12, "SIMPLE_DIVISION", 4, "other"),
     CameraModelSpec(13, "DIVISION", 5, "other"),
     CameraModelSpec(14, "SIMPLE_FISHEYE", 3, "fisheye"),
@@ -92,6 +93,7 @@ class RemapTransform:
     map_x: np.ndarray              # (out_h, out_w) float32
     map_y: np.ndarray              # (out_h, out_w) float32
     wrap_horizontal: bool = False  # True for 360-degree equirectangular seam wrap
+    valid_mask: np.ndarray | None = None
 
     @property
     def output_size(self) -> tuple[int, int]:
@@ -107,6 +109,11 @@ class RemapTransform:
         remapped = cv2.remap(
             image, self.map_x, self.map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
         )
+        if self.valid_mask is not None:
+            valid = self.valid_mask.astype(np.float32)
+            if remapped.shape[-1] == 4:
+                valid *= (remapped[..., 3] >= 0.999)
+            remapped = np.concatenate((remapped[..., :3], valid[..., None]), axis=-1)
         return np.ascontiguousarray(remapped)
 
 
@@ -229,13 +236,17 @@ def _project_fisheye_normalized(
     r = np.hypot(u, v)
     safe_r = np.where(r > 1e-12, r, 1.0)
 
+    if model_name == "RAD_TAN_THIN_PRISM_FISHEYE":
+        model = ColmapCameraModel(0, 11, model_name, 1, 1, (1., 1., 0., 0., *extra))
+        return _project_wide_ray(model, np.stack((u, v, np.ones_like(u)), axis=-1))
+
     if model_name == "FOV":
         omega = float(extra[0])
         if abs(omega) < 1e-8:
             return u.copy(), v.copy(), np.ones_like(u, dtype=bool)
         half_tan = np.tan(0.5 * omega)
         rd = np.arctan(2.0 * r * half_tan) / omega
-        scale = np.where(r > 1e-12, rd / safe_r, 1.0)
+        scale = np.where(r > 1e-12, rd / safe_r, 2.0 * half_tan / omega)
         return u * scale, v * scale, np.isfinite(scale)
 
     # Equidistant fisheye base: theta = atan(r), (uu, vv) = (u, v) * (theta / r).
@@ -533,6 +544,206 @@ class FisheyeDistortionAdapter(CameraIngestionAdapter):
                 remap=remap,
             )
         ]
+
+
+def _thin_prism_distortion_and_jacobian(
+    u: np.ndarray, v: np.ndarray, params: tuple[float, ...],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """COLMAP thin-prism distortion and its Jacobian in angular coordinates.
+
+    params are COLMAP's k1, k2, p1, p2, k3, k4, sx1, sy1.
+    """
+    k1, k2, p1, p2, k3, k4, sx1, sy1 = params
+    r2 = u * u + v * v
+    radial = 1.0 + r2 * (k1 + r2 * (k2 + r2 * (k3 + r2 * k4)))
+    dr = k1 + r2 * (2.0 * k2 + r2 * (3.0 * k3 + r2 * 4.0 * k4))
+    xd = u * radial + 2.0 * p1 * u * v + p2 * (r2 + 2.0 * u * u) + sx1 * r2
+    yd = v * radial + 2.0 * p2 * u * v + p1 * (r2 + 2.0 * v * v) + sy1 * r2
+    j00 = radial + 2.0 * u * u * dr + 2.0 * p1 * v + 6.0 * p2 * u + 2.0 * sx1 * u
+    j01 = 2.0 * u * v * dr + 2.0 * p1 * u + 2.0 * p2 * v + 2.0 * sx1 * v
+    j10 = 2.0 * u * v * dr + 2.0 * p2 * v + 2.0 * p1 * u + 2.0 * sy1 * u
+    j11 = radial + 2.0 * v * v * dr + 2.0 * p2 * u + 6.0 * p1 * v + 2.0 * sy1 * v
+    return xd, yd, j00, j01, j10, j11
+
+
+def _thin_prism_validity(
+    u: np.ndarray, v: np.ndarray, params: tuple[float, ...],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Keep locally orientation-preserving, numerically invertible projections.
+
+    Singular values measure local stretch independently of the image axes. A
+    near-zero minimum stretch or a condition number above 100 makes the
+    inverse unstable. These bounds are safeguards, not calibration limits.
+    """
+    xd, yd, j00, j01, j10, j11 = _thin_prism_distortion_and_jacobian(u, v, params)
+    determinant = j00 * j11 - j01 * j10
+    squared_norm = j00*j00 + j01*j01 + j10*j10 + j11*j11
+    discriminant = np.maximum(squared_norm*squared_norm - 4.0*determinant*determinant, 0.0)
+    sigma_max = np.sqrt((squared_norm + np.sqrt(discriminant)) * 0.5)
+    sigma_min = np.divide(np.abs(determinant), sigma_max,
+                          out=np.zeros_like(sigma_max), where=sigma_max > 0.0)
+    valid = (np.isfinite(xd) & np.isfinite(yd) & np.isfinite(sigma_max)
+             & (determinant > 0.0) & (sigma_min >= 1e-3)
+             & (sigma_min * 100.0 >= sigma_max))
+    return xd, yd, valid
+
+
+
+def _project_wide_ray(model: ColmapCameraModel, source: np.ndarray):
+    """Project rays into the COLMAP sensor and return normalized coordinates and validity."""
+    x, y, z = (source[..., i] for i in range(3))
+    rho = np.hypot(x, y)
+    if model.model_name == "FOV":
+        forward = z > 1e-8
+        safe_z = np.where(forward, z, 1.0)
+        xd, yd, valid = _project_fisheye_normalized("FOV", model.params[4:], x / safe_z, y / safe_z)
+        return xd, yd, valid & forward
+    theta = np.arctan2(rho, z)
+    scale = np.divide(theta, rho, out=np.zeros_like(theta), where=rho > 1e-12)
+    u, v = x * scale, y * scale
+    axis_valid = (rho > 1e-12) | (z > 0)
+    name = model.model_name
+    if name == "THIN_PRISM_FISHEYE":
+        xd, yd, valid = _thin_prism_validity(u, v, model.params[4:])
+        return xd, yd, valid & axis_valid
+    simple = name in ("SIMPLE_FISHEYE", "SIMPLE_RADIAL_FISHEYE", "RADIAL_FISHEYE")
+    extra = model.params[3 if simple else 4:]
+    r2 = theta * theta
+    if name == "RAD_TAN_THIN_PRISM_FISHEYE":
+        coeffs, p0, p1, s0, s1, s2, s3 = extra[:6], *extra[6:]
+        radial = np.ones_like(r2)
+        derivative = np.zeros_like(r2)
+        power = np.ones_like(r2)
+        for degree, k in enumerate(coeffs, 1):
+            derivative += degree * k * power
+            power = power * r2
+            radial += k * power
+        a, b = u * radial, v * radial
+        t2 = a*a + b*b
+        xd = a + 2*p1*a*b + p0*(t2+2*a*a) + s0*t2 + s1*t2*t2
+        yd = b + 2*p0*a*b + p1*(t2+2*b*b) + s2*t2 + s3*t2*t2
+        j00 = radial + 2*u*u*derivative
+        j01 = 2*u*v*derivative
+        j11 = radial + 2*v*v*derivative
+        t00 = 1 + 2*p1*b + 6*p0*a + (2*s0+4*s1*t2)*a
+        t01 = 2*p1*a + 2*p0*b + (2*s0+4*s1*t2)*b
+        t10 = 2*p0*a + 2*p1*b + (2*s2+4*s3*t2)*a
+        t11 = 1 + 2*p0*b + 6*p1*a + (2*s2+4*s3*t2)*b
+        a00, a01 = t00*j00 + t01*j01, t00*j01 + t01*j11
+        a10, a11 = t10*j00 + t11*j01, t10*j01 + t11*j11
+        det = a00*a11 - a01*a10
+        norm = a00*a00 + a01*a01 + a10*a10 + a11*a11
+        largest = np.sqrt((norm + np.sqrt(np.maximum(norm*norm-4*det*det, 0))) / 2)
+        smallest = np.divide(np.abs(det), largest, out=np.zeros_like(det), where=largest > 0)
+        valid = (det > 0) & (smallest >= 1e-3) & (100*smallest >= largest)
+        return xd, yd, valid & axis_valid
+    if name not in ("SIMPLE_FISHEYE", "FISHEYE", "SIMPLE_RADIAL_FISHEYE",
+                    "RADIAL_FISHEYE", "OPENCV_FISHEYE"):
+        raise ValueError(f"unsupported multi-view fisheye model {name!r}")
+    poly = np.ones_like(r2)
+    deriv = np.ones_like(r2)
+    power = np.ones_like(r2)
+    for degree, k in enumerate(extra, 1):
+        power = power * r2
+        poly += k * power
+        deriv += (2 * degree + 1) * k * power
+    return u * poly, v * poly, (poly > 0) & (deriv > .05) & axis_valid
+
+
+_RADIALLY_SYMMETRIC_FISHEYES = frozenset({
+    "SIMPLE_FISHEYE", "FISHEYE", "SIMPLE_RADIAL_FISHEYE", "RADIAL_FISHEYE", "OPENCV_FISHEYE",
+})
+
+
+def _observed_fisheye_angular_limit(model: ColmapCameraModel, footprint) -> float | None:
+    """Estimate a conservative angular boundary from visible parts of a lens rim.
+
+    Source pixels may be clipped by the rectangular image before they reach the
+    rim; such directions do not contribute. The uniform angular limit is used
+    only when enough directions show a consistent boundary. It complements the
+    per-pixel source footprint and numerical-distortion checks.
+    """
+    if (footprint is None or footprint.source_validity is None
+            or model.model_name not in _RADIALLY_SYMMETRIC_FISHEYES):
+        return None
+    n_azimuth, n_theta = 180, 721
+    azimuth = np.arange(n_azimuth, dtype=np.float64) * (2 * np.pi / n_azimuth)
+    theta = np.linspace(0.0, np.pi, n_theta, dtype=np.float64)
+    sine = np.sin(theta)[None, :]
+    x = np.cos(azimuth)[:, None] * sine
+    y = np.sin(azimuth)[:, None] * sine
+    z = np.broadcast_to(np.cos(theta)[None, :], x.shape)
+    xd, yd, distortion_valid = _project_wide_ray(model, np.stack((x, y, z), axis=-1))
+    fx, fy, cx, cy = _extract_focal_pp(model)
+    px = fx * xd + cx - 0.5
+    py = fy * yd + cy - 0.5
+    in_image = (distortion_valid & np.isfinite(px) & np.isfinite(py)
+                & (px >= 0) & (px <= model.width - 1)
+                & (py >= 0) & (py <= model.height - 1))
+    reachable = np.logical_and.accumulate(in_image, axis=1)
+    # Avoid passing out-of-range or nonfinite samples to the remap operation.
+    px = np.where(reachable, px, 0).astype(np.float32)
+    py = np.where(reachable, py, 0).astype(np.float32)
+    outside = reachable & ~footprint.contains(px, py, model.width, model.height)
+    observed = outside.any(axis=1)
+    # Avoid inferring a global angle from a small obstruction in one direction.
+    if observed.sum() < n_azimuth // 4:
+        return None
+    if sum(bool(np.count_nonzero(part) >= 5) for part in np.array_split(observed, 4)) < 3:
+        return None
+    boundary = theta[np.argmax(outside[observed], axis=1)]
+    lower, upper = np.quantile(boundary, (.1, .9))
+    if upper - lower > np.deg2rad(15.0):
+        return None
+    limit = float(np.quantile(boundary, .25))
+    if limit < np.deg2rad(45.0):
+        return None
+    return limit
+
+
+def five_fisheye_views(model: ColmapCameraModel, downsample: int,
+                       forced_size: tuple[int | None, int | None],
+                       disk_size: tuple[int, int] | None, *,
+                       lens_footprint=None) -> list[IngestedViewSpec]:
+    """Build perspective views for a COLMAP wide-angle camera."""
+
+    sw, sh = _scaled_source_size(model, downsample, (None, None), disk_size)
+    fx, fy, cx, cy = _extract_focal_pp(model)
+    fx, cx = fx * sw / model.width, cx * sw / model.width
+    fy, cy = fy * sh / model.height, cy * sh / model.height
+    size = max(16, int(np.ceil(np.sqrt(sw * sh / 5))))
+    w = int(forced_size[0] or size)
+    h = int(forced_size[1] or size)
+    f = size * 0.5
+    fvx, fvy = f * w / size, f * h / size
+    xx, yy = np.meshgrid((np.arange(w) + 0.5 - w / 2) / fvx,
+                         (np.arange(h) + 0.5 - h / 2) / fvy)
+    rays = np.stack((xx, yy, np.ones_like(xx)), axis=-1)
+    angular_limit = _observed_fisheye_angular_limit(model, lens_footprint)
+    if angular_limit is not None:
+        print(f"[fisheye] camera {model.camera_id}: estimated angular boundary "
+              f"{np.rad2deg(angular_limit):.1f} degrees from optical axis")
+    views = []
+    for name, yaw, pitch in (("front", 0, 0), ("right", 90, 0),
+                             ("left", -90, 0), ("up", 0, 90), ("down", 0, -90),
+                             ("back", 180, 0)):
+        rot = _cam_from_pano_rotation(yaw, pitch)
+        source = rays @ rot
+        xd, yd, distortion_valid = _project_wide_ray(model, source)
+        mx = (fx * xd + cx - 0.5).astype(np.float32)
+        my = (fy * yd + cy - 0.5).astype(np.float32)
+        valid = (distortion_valid & np.isfinite(mx) & np.isfinite(my)
+                 & (mx >= 0) & (my >= 0) & (mx <= sw - 1) & (my <= sh - 1))
+        if lens_footprint is not None:
+            valid &= lens_footprint.contains(mx, my, sw, sh)
+        if angular_limit is not None:
+            valid &= source[..., 2] >= np.cos(angular_limit) * np.linalg.norm(source, axis=-1)
+        # A rear face covers the >135-degree cap when the calibrated image sees it.
+        if name == "back" and not np.any(valid):
+            continue
+        remap = RemapTransform((sw, sh), mx, my, valid_mask=valid)
+        views.append(IngestedViewSpec("_"+name, rot, w, h, fvx, fvy, w/2, h/2, remap))
+    return views
 
 
 class EquirectangularAdapter(CameraIngestionAdapter):
