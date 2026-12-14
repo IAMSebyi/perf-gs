@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
+#include "../common/masking.slang"
+
 #include "../common/types.slang"
 #include "../common/stbn.slang"
 
@@ -85,7 +87,7 @@ void ssimComputeMaps(
             x = output_image[uint2(q)].rgb;
             y = target_image[uint2(q)].rgb;
 #if MASKING_ENABLED
-            mask = MASKING_ENABLED == 0 || target_image[uint2(q)].a >= 0.99 ? 1.0 : 0.0;
+            mask = isValidMask(target_image[uint2(q)].a) ? 1.0 : 0.0;
             x *= mask;
             y *= mask;
 #endif
@@ -187,10 +189,17 @@ void ssimComputeMaps(
     float3 m2 = (2.0 * dS_dsx2) * inv_w;
     float3 m3 = (dS_dsxy) * inv_w;
 
-    bool keep = MASKING_ENABLED == 0 || target_image[p].a >= 0.99;
-    ssim_m1[p] = keep ? float4(m1, 0.0) : float4(0.0);
-    ssim_m2[p] = keep ? float4(m2, 0.0) : float4(0.0);
-    ssim_m3[p] = keep ? float4(m3, 0.0) : float4(0.0);
+#if MASKING_ENABLED
+    if (!isValidMask(target_image[p].a))
+    {
+        m1 = float3(0.0);
+        m2 = float3(0.0);
+        m3 = float3(0.0);
+    }
+#endif
+    ssim_m1[p] = float4(m1, 0.0);
+    ssim_m2[p] = float4(m2, 0.0);
+    ssim_m3[p] = float4(m3, 0.0);
 }
 
 // Pass 2: convolve the maps, assemble the SSIM gradient, blend with L1 + alpha. STBN masks only
@@ -291,11 +300,10 @@ void ssimGradient(
 
     float4 rendered = output_image[p];
     float4 target = target_image[p];
-    bool keep = MASKING_ENABLED == 0 || target.a >= 0.99;
 #if MASKING_ENABLED
-    if (!keep)
+    if (!isValidMask(target.a))
     {
-        bool segment = mask_segments != 0u && target.a >= 0.25;
+        bool segment = mask_segments != 0u && isSegmentMask(target.a);
         float grad_alpha = segment ? sign(rendered.a) : 0.0;
         dL_dC[p] = float4(0.0, 0.0, 0.0, grad_alpha * stbn_scale * segment_scale);
         return;
@@ -315,12 +323,14 @@ void ssimGradient(
     if (lambda_l2 > 0.0)
         grad_rgb += lambda_l2 * 2.0 * (x - y);
 
+#if !MASKING_ENABLED
     float grad_alpha = 0.0;
     if (w_alpha > 0.0)
         grad_alpha = w_alpha * sign(rendered.a - target.a);
+#endif
 
 #if MASKING_ENABLED
-    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale, grad_alpha * stbn_scale * mask_scale);
+    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale, 0.0);
 #else
     dL_dC[p] = float4(grad_rgb * stbn_scale, grad_alpha * stbn_scale);
 #endif

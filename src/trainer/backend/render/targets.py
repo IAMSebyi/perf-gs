@@ -77,10 +77,6 @@ class TargetImages:
         """Bind a pre-uploaded texture, or stream a packed image with the next loss."""
         self.mask_scale = float(mask_scale)
         self.segment_scale = float(segment_scale)
-        self.select_unmasked(target)
-
-    def select_unmasked(self, target: spy.Texture | np.ndarray) -> None:
-        """Select an image without changing mask normalization."""
         if isinstance(target, np.ndarray):
             self._pending = target
             self.active = self._owned

@@ -28,8 +28,7 @@ void binEmit(
     // Sort-pair capacity; pairs past it are dropped (the host also clamps the sort count).
     uniform uint max_sort_pairs
 #if MASKING_ENABLED
-    , uniform uint mask_enabled,
-    uniform uint num_tiles_x
+    , uniform uint mask_enabled
 #endif
     )
 {
@@ -52,6 +51,7 @@ void binEmit(
     SplatTiles tiles;
     SplatTiles.make(blend_data[gid], camera[0].image_size, tiles);
     uint2 tile;
+    uint num_tiles_x = (uint(camera[0].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
 #if MASKING_ENABLED
     if (mask_enabled != 0u)
         tiles.walkMasked(pair - pair_offset_by_depth[rank], tile, tile_mask, num_tiles_x);
@@ -59,9 +59,6 @@ void binEmit(
 #endif
         tiles.walkDense(pair - pair_offset_by_depth[rank], tile);
 
-#if !MASKING_ENABLED
-    uint num_tiles_x = (uint(camera[0].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
-#endif
     tile_keys[pair] = tile.y * num_tiles_x + tile.x;
     values[pair] = gid;
 }

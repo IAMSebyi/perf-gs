@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
+#include "../common/masking.slang"
+
 // L1 (+ optional L2) photometric loss gradient with optional alpha supervision, in sRGB as in 3DGS.
 // Sum-over-pixels convention (no 1/N), matching the backward rasterizer's accumulation.
 
@@ -45,31 +47,28 @@ void computeLossGrad(
 
     float4 rendered = output_image[p];
     float4 target = target_image[p];
-    bool keep = MASKING_ENABLED == 0 || target.a >= 0.99;
-
-    float3 C = rendered.rgb;
-    float3 T = target.rgb;   // sRGB, compared directly (no linearization)
-
-    float3 diff = C - T;
-    float3 grad_rgb = keep ? sign(diff) : float3(0.0); // L1
-    if (lambda_l2 > 0.0)
-        grad_rgb += keep ? lambda_l2 * 2.0 * diff : float3(0.0);
-
-    float grad_alpha = 0.0;
-    if (w_alpha > 0.0 && (MASKING_ENABLED == 0 || keep))
-    {
-        float A_rendered = rendered.a;
-        float A_target = target.a;
-        grad_alpha = w_alpha * sign(A_rendered - A_target);
-    }
 #if MASKING_ENABLED
-    bool segment = target.a >= 0.25 && target.a < 0.99;
-    if (segment && mask_segments != 0u)
-        grad_alpha = sign(rendered.a) * segment_scale;
+    if (!isValidMask(target.a))
+    {
+        float grad_alpha = mask_segments != 0u && isSegmentMask(target.a)
+            ? sign(rendered.a) * segment_scale : 0.0;
+        dL_dC[p] = float4(0.0, 0.0, 0.0, grad_alpha * stbn_scale);
+        return;
+    }
+#endif
+    float3 diff = rendered.rgb - target.rgb;
+    float3 grad_rgb = sign(diff);
+    if (lambda_l2 > 0.0)
+        grad_rgb += lambda_l2 * 2.0 * diff;
+
+#if !MASKING_ENABLED
+    float grad_alpha = 0.0;
+    if (w_alpha > 0.0)
+        grad_alpha = w_alpha * sign(rendered.a - target.a);
 #endif
 
 #if MASKING_ENABLED
-    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale, grad_alpha * stbn_scale);
+    dL_dC[p] = float4(grad_rgb * stbn_scale * mask_scale, 0.0);
 #else
     dL_dC[p] = float4(grad_rgb * stbn_scale, grad_alpha * stbn_scale);
 #endif

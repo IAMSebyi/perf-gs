@@ -83,8 +83,11 @@ class Rasterizer(ComputePass):
         self._device = device
         self._masking_enabled = kernels.has_define("MASKING_ENABLED")
         self._tile_mask_buffer = None
+        # The dense path does not read tile_mask; bucket_count is a placeholder SRV binding.
         self._mask_args = (dict(tile_mask=raster.bucket_count.storage, mask_enabled=0,
                                 num_tiles_x=num_tiles_x) if self._masking_enabled else {})
+        self._emit_mask_args = ({"tile_mask": raster.bucket_count.storage, "mask_enabled": 0}
+                                if self._masking_enabled else {})
 
     @property
     def masking_enabled(self) -> bool:
@@ -127,6 +130,7 @@ class Rasterizer(ComputePass):
         self._mask_args = dict(
             tile_mask=tile_mask if tile_mask is not None else self.raster.bucket_count.storage,
             mask_enabled=int(tile_mask is not None), num_tiles_x=self.num_tiles_x)
+        self._emit_mask_args = {key: self._mask_args[key] for key in ("tile_mask", "mask_enabled")}
 
     def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
         self.upload_camera(camera)
@@ -230,7 +234,7 @@ class Rasterizer(ComputePass):
                 tile_keys=pairs.keys_lo.storage,
                 values=pairs.values.storage,
                 max_sort_pairs=pairs.capacity,
-                **mask_args)
+                **self._emit_mask_args)
 
         with self._marker_group("radix_sort"):
             # Pairs arrive front to back, so the stable sort only needs the tile index's bits.

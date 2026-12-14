@@ -265,12 +265,13 @@ def test_segmentation_gradient_has_its_own_scale(gpu_device, ssim_weight):
     recorder = CommandRecorder(GpuRuntime(gpu_device))
     loss = MaskedImageLoss(recorder, KernelLibrary(gpu_device, session), resources=resources,
                            width=width, height=height, targets=SimpleNamespace(mask_scale=4.0, segment_scale=2.0),
-                           config=LossConfig(ssim_weight=ssim_weight, mask_mode="segment_and_ignore"))
+                           config=LossConfig(ssim_weight=ssim_weight, alpha_weight=1.0, mask_mode="segment_and_ignore"))
     with recorder.recording("segment_loss"):
         loss.record(rendered=output, target=reference, stbn_kwargs=dict(stbn_table=table.storage, stbn_dims=spy.uint2(1, 1),
                                      stbn_slice=0, stbn_tile_pixels=64))
     gpu_device.wait_for_idle()
     gradient = resources.image_gradient.to_numpy()
+    np.testing.assert_array_equal(gradient[:, :4, 3], 0.0)
     np.testing.assert_array_equal(gradient[:, 4:12, :3], 0.0)
     np.testing.assert_array_equal(gradient[:, 4:12, 3], 2.0)
     np.testing.assert_array_equal(gradient[:, 12:], 0.0)

@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
+#include "../common/masking.slang"
+
 static const float ST_EPS = 1e-8;
 
 #ifndef MASKING_ENABLED
@@ -32,7 +34,7 @@ void blurH(
         float w = exp(-float(i * i) * inv2s2);
         float4 value = src[uint2(uint(x), p.y)];
 #if MASKING_ENABLED
-        float valid = mask_image[uint2(uint(x), p.y)].a >= 0.99 ? 1.0 : 0.0;
+        float valid = isValidMask(mask_image[uint2(uint(x), p.y)].a) ? 1.0 : 0.0;
         acc.rgb += w * valid * value.rgb;
         wsum += w * valid;
 #else
@@ -72,20 +74,17 @@ void blurV(
         int y = clamp(int(p.y) + i, 0, H - 1);   // mode="nearest"
         float w = exp(-float(i * i) * inv2s2);
         float4 value = src[uint2(p.x, uint(y))];
-        if (MASKING_ENABLED != 0)
-        {
-            acc.rgb += w * value.rgb;
-            wsum += w * value.a;
-        }
-        else
-        {
-            acc += w * value;
-            wsum += w;
-        }
+#if MASKING_ENABLED
+        acc.rgb += w * value.rgb;
+        wsum += w * value.a;
+#else
+        acc += w * value;
+        wsum += w;
+#endif
     }
 #if MASKING_ENABLED
     dst[p] = float4(acc.rgb / max(wsum, 1e-6),
-                    mask_image[p].a >= 0.99 ? 1.0 : 0.0);
+                    isValidMask(mask_image[p].a) ? 1.0 : 0.0);
 #else
     dst[p] = acc / wsum;
 #endif
@@ -103,11 +102,13 @@ void sobelTensor(
 {
     uint2 p = dtid.xy;
     if (p.x >= dim.x || p.y >= dim.y) return;
-    if (MASKING_ENABLED != 0 && smoothed[p].a < 0.99)
+#if MASKING_ENABLED
+    if (!isValidMask(smoothed[p].a))
     {
         tensorOut[p] = float4(0.0);
         return;
     }
+#endif
 
     int W = int(dim.x), H = int(dim.y);
     int xm = clamp(int(p.x) - 1, 0, W - 1);
@@ -184,11 +185,13 @@ void dogBand(
 {
     uint2 p = dtid.xy;
     if (p.x >= dim.x || p.y >= dim.y) return;
-    if (MASKING_ENABLED != 0 && cur[p].a < 0.99)
+#if MASKING_ENABLED
+    if (!isValidMask(cur[p].a))
     {
         bandOut[p] = float4(0.0);
         return;
     }
+#endif
     float3 d = cur[p].xyz - nxt[p].xyz;
     bandOut[p] = float4(sqrt(dot(d, d)), 0.0, 0.0, 0.0);
 }

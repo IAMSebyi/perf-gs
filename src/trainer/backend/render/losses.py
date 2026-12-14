@@ -14,6 +14,9 @@ from trainer.backend.render.targets import TargetImages
 from trainer.config.config import LossConfig
 
 
+_NO_MASK: dict = {}
+
+
 class ImageLoss(ComputePass):
     """SSIM + L1 (+ L2) when ``ssim_weight > 0``, otherwise L1 + L2.
 
@@ -39,8 +42,10 @@ class ImageLoss(ComputePass):
     def image_gradient(self) -> spy.Texture:
         return self._r.image_gradient
 
-    def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict) -> None:
+    def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict,
+               mask_kwargs: dict | None = None) -> None:
         config, r = self.config, self._r
+        mask_args = mask_kwargs if mask_kwargs is not None else _NO_MASK
         threads = [self._width, self._height, 1]
         dims = spy.uint2(self._width, self._height)
         if config.ssim_weight > 0:
@@ -66,7 +71,7 @@ class ImageLoss(ComputePass):
                     lambda_ssim=config.ssim_weight,
                     w_alpha=config.alpha_weight,
                     lambda_l2=config.l2_weight,
-                    **stbn_kwargs)
+                    **stbn_kwargs, **mask_args)
         else:
             with self._marker_group("l1_l2_loss"):
                 self._dispatch(self._k.loss, "loss",
@@ -77,7 +82,7 @@ class ImageLoss(ComputePass):
                     frame_dim=dims,
                     w_alpha=config.alpha_weight,
                     lambda_l2=config.l2_weight,
-                    **stbn_kwargs)
+                    **stbn_kwargs, **mask_args)
 
 
 class MaskedImageLoss(ImageLoss):
@@ -91,6 +96,7 @@ class MaskedImageLoss(ImageLoss):
         self._targets = targets
 
     def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict) -> None:
-        args = dict(stbn_kwargs, mask_segments=int(self.config.mask_segments),
-                    mask_scale=self._targets.mask_scale, segment_scale=self._targets.segment_scale)
-        super().record(rendered=rendered, target=target, stbn_kwargs=args)
+        mask_kwargs = dict(mask_segments=int(self.config.mask_segments),
+                           mask_scale=self._targets.mask_scale, segment_scale=self._targets.segment_scale)
+        super().record(rendered=rendered, target=target, stbn_kwargs=stbn_kwargs,
+                       mask_kwargs=mask_kwargs)
