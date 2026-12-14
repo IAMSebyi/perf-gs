@@ -182,6 +182,24 @@ def test_masked_loss_ignores_invalid_pixels(gpu_device, weight):
     np.testing.assert_array_equal(gradients[0][mask == 0], 0.)
 
 
+def test_masked_loss_uses_rgba8_validity_threshold(gpu_device):
+    pipeline = TestPipeline(device=gpu_device, width=24, height=24, max_splats=16,
+                            loss_config=LossConfig(ssim_weight=0.0))
+    pipeline.set_primitive_from_numpy(**_scene())
+    camera = simple_camera(width=24, height=24, eye=(0., 0., 0.),
+                           target=(0., 0., 1.), up=(0., 1., 0.), fovy_degrees=60.)
+    rgba = np.zeros((24, 24, 4), dtype=np.uint8)
+    rgba[..., :3] = 255
+    rgba[:, :12, 3] = 127
+    rgba[:, 12:, 3] = 128
+    pipeline.targets.select(pipeline.targets.create(rgba), masked=True)
+    pipeline.forward_and_loss(camera)
+    gpu_device.wait_for_idle()
+    gradient = pipeline.buffers.loss.image_gradient.to_numpy()[..., :3]
+    np.testing.assert_array_equal(gradient[:, :12], 0.0)
+    assert np.any(gradient[:, 12:] != 0.0)
+
+
 def _masked_ssim_components(x: np.ndarray, y: np.ndarray, mask: np.ndarray):
     weights = np.outer(_gauss_1d(), _gauss_1d())
     valid = mask[..., None].astype(np.float64)
