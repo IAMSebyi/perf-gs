@@ -104,3 +104,59 @@ def test_stereo_without_masking_does_not_load_masks(plane_scene, monkeypatch):
 
     monkeypatch.setattr(stereo, "load_training_mask", fail)
     assert seed_from_stereo(plane_scene, [0, 2, 3], limit=16, mask_mode="none") == 16
+
+
+def test_masked_stereo_decodes_each_image_once(plane_scene, monkeypatch):
+    from collections import Counter
+    from threading import Lock
+    from trainer.data import stereo
+
+    counts = Counter()
+    lock = Lock()
+    load = stereo.load_colmap_image
+    def counted(entry, *args, **kwargs):
+        with lock:
+            counts[entry.image_name] += 1
+        return load(entry, *args, **kwargs)
+    monkeypatch.setattr(stereo, "load_colmap_image", counted)
+    with pytest.warns(UserWarning, match="No mask found"):
+        assert seed_from_stereo(plane_scene, [0, 2, 3], limit=16, mask_mode="ignore") == 16
+    assert counts == {"train0.png": 1, "train1.png": 1, "train2.png": 1}
+
+
+@pytest.mark.parametrize("mask_mode", ["none", "ignore"])
+def test_stereo_releases_decoded_images(plane_scene, monkeypatch, mask_mode):
+    import warnings
+    import weakref
+    from trainer.data import stereo
+
+    decoded = []
+    load = stereo.load_colmap_image
+    match = stereo._matched_pixels
+
+    def track_image(*args, **kwargs):
+        target = load(*args, **kwargs)
+        decoded.append(weakref.ref(target))
+        return target
+
+    def check_released(*args, **kwargs):
+        assert decoded and all(ref() is None for ref in decoded)
+        return match(*args, **kwargs)
+
+    monkeypatch.setattr(stereo, "load_colmap_image", track_image)
+    monkeypatch.setattr(stereo, "_matched_pixels", check_released)
+    monkeypatch.setattr(stereo, "map_ordered", lambda func, items: map(func, items))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="No mask found")
+        assert seed_from_stereo(plane_scene, [0, 2, 3], limit=16, mask_mode=mask_mode) == 16
+    assert all(ref() is None for ref in decoded)
+
+
+def test_masked_stereo_uses_image_alpha(plane_scene):
+    for index in (0, 2, 3):
+        path = plane_scene.image_dir / plane_scene.images[index].image_name
+        rgb = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        rgba = cv2.cvtColor(rgb, cv2.COLOR_BGR2BGRA)
+        rgba[..., 3] = 0
+        assert cv2.imwrite(str(path), rgba)
+    assert seed_from_stereo(plane_scene, [0, 2, 3], limit=16, mask_mode="ignore") == 0

@@ -4,10 +4,13 @@
 
 from collections.abc import Sequence
 from functools import cache
+from threading import Lock
 
 import cv2
 import numpy as np
 
+from trainer.config.config_types import MaskMode
+from trainer.common.masking import is_valid_mask
 from trainer.data.colmap import ColmapDataset, _srgb_colors_to_sh0, load_colmap_image
 from trainer.data.parallel import map_ordered
 from trainer.data.targets import load_training_mask
@@ -36,15 +39,16 @@ def _matched_pixels(left, right, left_mask=None, right_mask=None):
     keep = (disparity > 3) & (abs(disparity - reverse[y, right_x]) < 1.2) & (gray[y, x] > 3)
     keep &= np.max(abs(left[y, x].astype(np.float32) - right[y, right_x]), axis=2) < 32
     if left_mask is not None:
-        keep &= left_mask[y, x] >= 0.99
+        keep &= is_valid_mask(left_mask[y, x])
     if right_mask is not None:
-        keep &= right_mask[y, right_x] >= 0.99
+        keep &= is_valid_mask(right_mask[y, right_x])
     return x[keep], y[keep], disparity[keep]
 
 
 def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit: int = DEFAULT_SEED_LIMIT,
-                     mask_mode: str = "none") -> int:
+                     mask_mode: MaskMode | str = MaskMode.NONE) -> int:
     """Append up to `limit` seeds supported by three training views. Return the number added."""
+    mask_mode = MaskMode(mask_mode)
     entries = [dataset.images[i] for i in train_indices]
     points = dataset.initial_points
     if len(entries) < 3 or not len(points["means"]) or limit <= 0:
@@ -56,14 +60,28 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
     intrinsics = [_intrinsics(entry.camera.proj_matrix, *size) for entry in entries]
     extent = max(dataset.scene_extent, 1e-6)
 
+    image_locks = [Lock() for _ in entries]
+
+    @cache
+    def load_view(index):
+        target = load_colmap_image(entries[index], dataset.image_dir, *size,
+                                   load_alpha=mask_mode != MaskMode.NONE)
+        rgb = np.rint(target[..., :3] * 255).astype(np.uint8)
+        mask = (load_training_mask(entries[index], dataset.image_dir, *size, mask_mode, target=target)
+                if mask_mode != MaskMode.NONE else None)
+        return rgb, mask
+
+    def view(index):
+        with image_locks[index]:
+            return load_view(index)
+
     @cache
     def image(index):
-        return np.rint(load_colmap_image(entries[index], dataset.image_dir, *size) * 255).astype(np.uint8)
+        return view(index)[0]
 
     @cache
     def mask(index):
-        return load_training_mask(entries[index], dataset.image_dir, size[0], size[1],
-                                  mask_mode)
+        return view(index)[1]
 
     def rectify(index, rotation, projection, axis, is_mask=False):
         maps = cv2.initUndistortRectifyMap(intrinsics[index], None, rotation, projection, size, cv2.CV_32FC1)
@@ -91,8 +109,8 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
             return None
         left = rectify(a, ra, pa, axis)
         right = rectify(b, rb, pb, axis)
-        left_mask = rectify(a, ra, pa, axis, is_mask=True) if mask_mode != "none" else None
-        right_mask = rectify(b, rb, pb, axis, is_mask=True) if mask_mode != "none" else None
+        left_mask = rectify(a, ra, pa, axis, is_mask=True) if mask_mode != MaskMode.NONE else None
+        right_mask = rectify(b, rb, pb, axis, is_mask=True) if mask_mode != MaskMode.NONE else None
         u, v, d = _matched_pixels(left, right, left_mask, right_mask)
         z = -pb[axis, 3] / d
         x, y = (u, v) if axis == 0 else (v, u)
@@ -106,8 +124,8 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
         tx, ty = uv[seen].astype(int).T
         rgb = left[v, u]
         consistent = np.mean(abs(image(check)[ty, tx].astype(np.float32) - rgb[seen]), axis=1) < 18
-        if mask_mode != "none":
-            consistent &= mask(check)[ty, tx] >= 0.99
+        if mask_mode != MaskMode.NONE:
+            consistent &= is_valid_mask(mask(check)[ty, tx])
         seen[seen] = consistent
         return world[seen], rgb[seen], z[seen] * 1.5 / pa[0, 0]
 

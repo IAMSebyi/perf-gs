@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from trainer.config.config_types import MaskMode
 from trainer.config.config import (
     AdamLRs,
     AppearanceConfig,
@@ -40,7 +41,7 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         hardness_is_one=float(args.extinction_hardness) <= 1.0,
         stbn_enabled=enabled,
         stbn_staged_fraction=(max(staged, fraction) if enabled and staged else 0.0),
-        masking_enabled=args.mask_mode != "none",
+        masking_enabled=MaskMode(args.mask_mode) != MaskMode.NONE,
         adam_bf16=args.adam_moments == "bf16",
         splat_kernel=SplatKernel(args.splat_kernel),
         splat_profile_power=float(args.splat_profile_power),

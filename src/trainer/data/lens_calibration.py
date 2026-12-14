@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from trainer.common.masking import is_valid_mask
 from trainer.data.colmap import _find_sparse_dir, _parse_cameras_bin, _parse_images_bin
 
 
@@ -37,7 +38,7 @@ def _sample_tracks(features, intrinsics, image, mask=None):
             rgb = cv2.remap(image, uv[:, :, 0], uv[:, :, 1], cv2.INTER_LINEAR)
             intensities.append(((rgb[..., :3] @ luma) @ kernel) / 16)
     else:
-        valid_mask = (mask >= 0.99).astype(np.float32)
+        valid_mask = is_valid_mask(mask).astype(np.float32)
         sampled_indices = []
         # OpenCV remap addresses fewer than 32767 output rows at a time.
         for indices in chunks:

@@ -11,6 +11,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from trainer.config.config_types import MaskMode
+from trainer.common.masking import (MASK_IGNORED, MASK_SEGMENTED, MASK_VALID,
+                                    SIDECAR_SEGMENT_MIN, SIDECAR_VALID_MIN,
+                                    is_segment_mask, is_valid_mask)
 from trainer.common.execution import TILE_HEIGHT, TILE_WIDTH
 from trainer.common.color import srgb_to_linear
 from trainer.data.colmap import ColmapDataset, load_colmap_image
@@ -23,26 +27,27 @@ class TargetDataset:
     """Owns target loading, lazy linear conversion, and ground-truth images."""
 
     def __init__(self, scene: ColmapDataset, width: int, height: int, use_alpha: bool,
-                 mask_mode: str = "none") -> None:
+                 mask_mode: MaskMode | str = MaskMode.NONE, preserve_alpha: bool = True) -> None:
         self._scene = scene
         self._width = width
         self._height = height
         self._use_alpha = use_alpha
-        self._mask_mode = mask_mode
+        self._mask_mode = MaskMode(mask_mode)
+        self._preserve_alpha = preserve_alpha
         self._mask_scales: list[float] = []
         self._mask_tiles: list[np.ndarray] = []
         # Decoding is startup's long pole and OpenCV releases the GIL, so decode on threads.
         started = time.time()
         workers = default_workers_numbers(len(scene.images))
-        self._srgb = list(map_ordered(
-            self._load_target, scene.images, workers=workers))
-        self._mask_scales = [self._mask_scale(image[..., 3] >= 0.99)
-                             if self._mask_mode != "none" else 1.0 for image in self._srgb]
-        self._segment_scales = [self._mask_scale((image[..., 3] >= 0.25) &
-                                                 (image[..., 3] < 0.99))
-                                if self._mask_mode in ("segment", "segment_and_ignore")
+        loaded = list(map_ordered(self._load_target, scene.images, workers=workers))
+        self._srgb = [image for image, _ in loaded]
+        self._original_alpha = [alpha for _, alpha in loaded]
+        self._mask_scales = [self._mask_scale(is_valid_mask(image[..., 3]))
+                             if self._mask_mode != MaskMode.NONE else 1.0 for image in self._srgb]
+        self._segment_scales = [self._mask_scale(is_segment_mask(image[..., 3]))
+                                if self._mask_mode in (MaskMode.SEGMENT, MaskMode.SEGMENT_AND_IGNORE)
                                 else 1.0 for image in self._srgb]
-        if self._mask_mode == "ignore":
+        if self._mask_mode == MaskMode.IGNORE:
             self._mask_tiles = [
                 _tile_mask(image[..., 3], width, height) for image in self._srgb]
         print(f"[data] loaded {len(self._srgb)} targets at {width}x{height} in "
@@ -65,20 +70,22 @@ class TargetDataset:
     def mask_tiles(self) -> list[np.ndarray]:
         return self._mask_tiles
 
-    def _load_target(self, entry) -> np.ndarray:
+    def _load_target(self, entry) -> tuple[np.ndarray, np.ndarray | None]:
         target = load_colmap_image(
             entry, self._scene.image_dir, self._width, self._height,
-            load_alpha=self._use_alpha or self._mask_mode != "none")
-        if self._mask_mode == "none":
-            return target
+            load_alpha=self._use_alpha or self._mask_mode != MaskMode.NONE)
+        if self._mask_mode == MaskMode.NONE:
+            return target, None
 
+        original_alpha = (target[..., 3].copy()
+                          if self._preserve_alpha and target.shape[-1] == 4 else None)
         keep = load_training_mask(
             entry, self._scene.image_dir, self._width, self._height, self._mask_mode,
             target=target)
         rgba = np.empty((self._height, self._width, 4), dtype=np.float32)
         rgba[..., :3] = target[..., :3]
         rgba[..., 3] = keep
-        return rgba
+        return rgba, original_alpha
 
     def _mask_scale(self, valid: np.ndarray) -> float:
         count = int(np.count_nonzero(valid))
@@ -91,7 +98,8 @@ class TargetDataset:
 
     def host_image_bytes(self) -> dict[str, int]:
         return {"decoded_images_bytes": sum(image.nbytes for image in self._srgb),
-                "linear_cache_bytes": sum(image.nbytes for image in self._linear_cache.values())}
+                "linear_cache_bytes": sum(image.nbytes for image in self._linear_cache.values()),
+                "original_alpha_bytes": sum(alpha.nbytes for alpha in self._original_alpha if alpha is not None)}
 
     def linear(self, camera_index: int) -> np.ndarray:
         target = self._linear_cache.get(camera_index)
@@ -117,24 +125,20 @@ class TargetDataset:
         path = camera_dir / "gt.png"
         if path.exists():
             return 0
-        if self._use_alpha and target.shape[-1] == 4:
-            image = target
-            if self._mask_mode != "none":
-                original = load_colmap_image(self._scene.images[camera_index], self._scene.image_dir,
-                                             self._width, self._height, load_alpha=True)
-                image = target.copy()
-                image[..., 3] = original[..., 3] if original.shape[-1] == 4 else 1.0
-            pixels = (image * 255 + 0.5).clip(0, 255).astype(np.uint8)
-            Image.fromarray(pixels, mode="RGBA").save(path)
+        alpha = self._original_alpha[camera_index]
+        if alpha is not None:
+            image = np.concatenate((target[..., :3], alpha[..., None]), axis=-1)
         else:
-            pixels = (target[..., :3] * 255 + 0.5).clip(0, 255).astype(np.uint8)
-            Image.fromarray(pixels, mode="RGB").save(path)
+            image = target if self._mask_mode == MaskMode.NONE and self._use_alpha else target[..., :3]
+        pixels = (image * 255 + 0.5).clip(0, 255).astype(np.uint8)
+        Image.fromarray(pixels, mode="RGBA" if image.shape[-1] == 4 else "RGB").save(path)
         return 1
 
 
 def load_training_mask(entry, image_dir: Path, width: int, height: int,
-                       mask_mode: str = "none", target: np.ndarray | None = None) -> np.ndarray:
-    if mask_mode == "none":
+                       mask_mode: MaskMode | str = MaskMode.NONE, target: np.ndarray | None = None) -> np.ndarray:
+    mask_mode = MaskMode(mask_mode)
+    if mask_mode == MaskMode.NONE:
         return np.ones((height, width), dtype=np.float32)
     if target is None:
         target = load_colmap_image(entry, image_dir, width, height, load_alpha=True)
@@ -143,15 +147,15 @@ def load_training_mask(entry, image_dir: Path, width: int, height: int,
     if sidecar is None and ((image_dir.parent / "masks").is_dir() or target.shape[-1] != 4):
         warnings.warn(f"No mask found for {entry.image_name!r}; using image alpha only",
                       stacklevel=2)
-    if mask_mode == "segment_and_ignore" and sidecar is not None:
-        sidecar_state = np.where(sidecar < 128.0 / 255.0, 0.0,
-                                 np.where(sidecar < 251.0 / 255.0, 0.5, 1.0))
-    elif mask_mode in ("segment", "segment_and_ignore"):
-        sidecar_state = np.where(sidecar >= 0.5, 1.0, 0.5) if sidecar is not None else 1.0
+    if mask_mode == MaskMode.SEGMENT_AND_IGNORE and sidecar is not None:
+        sidecar_state = np.where(sidecar < SIDECAR_SEGMENT_MIN, MASK_IGNORED,
+                                 np.where(sidecar < SIDECAR_VALID_MIN, MASK_SEGMENTED, MASK_VALID))
+    elif mask_mode in (MaskMode.SEGMENT, MaskMode.SEGMENT_AND_IGNORE):
+        sidecar_state = np.where(sidecar >= 0.5, MASK_VALID, MASK_SEGMENTED) if sidecar is not None else MASK_VALID
     else:
-        sidecar_state = np.where(sidecar >= 0.5, 1.0, 0.0) if sidecar is not None else 1.0
-    alpha_state = np.where(alpha >= 0.5, 1.0,
-                           0.5 if mask_mode in ("segment", "segment_and_ignore") else 0.0)
+        sidecar_state = np.where(sidecar >= 0.5, MASK_VALID, MASK_IGNORED) if sidecar is not None else MASK_VALID
+    alpha_state = np.where(alpha >= 0.5, MASK_VALID,
+                           MASK_SEGMENTED if mask_mode in (MaskMode.SEGMENT, MaskMode.SEGMENT_AND_IGNORE) else MASK_IGNORED)
     return np.minimum(alpha_state, sidecar_state).astype(np.float32)
 
 
@@ -180,7 +184,7 @@ def _load_sidecar_mask(mask_dir: Path, image_name: str, width: int,
 def _tile_mask(mask: np.ndarray, width: int, height: int) -> np.ndarray:
     if mask.shape != (height, width):
         raise ValueError(f"mask shape {mask.shape} != ({height}, {width})")
-    valid = np.pad(mask >= 0.5, ((0, -height % TILE_HEIGHT), (0, -width % TILE_WIDTH)))
+    valid = np.pad(is_valid_mask(mask), ((0, -height % TILE_HEIGHT), (0, -width % TILE_WIDTH)))
     tiles = valid.reshape(valid.shape[0] // TILE_HEIGHT, TILE_HEIGHT,
                           valid.shape[1] // TILE_WIDTH, TILE_WIDTH)
     return np.ascontiguousarray(tiles.any(axis=(1, 3)).reshape(-1), dtype=np.uint32)
