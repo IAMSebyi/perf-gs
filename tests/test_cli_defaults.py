@@ -34,7 +34,6 @@ EXPECTED_DEFAULTS = {
     "export_projected_views_only": False,
     "fisheye_layout": "single",
     "fisheye_auto_mask": True,
-    "fisheye_batch": "view",
     # 0 == follow --iters (app._resolve_position_lr_max_steps). It used to be a
     # hard 3000 that silently disagreed with any other --iters.
     "position_lr_max_steps": 0,

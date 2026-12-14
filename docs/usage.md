@@ -47,9 +47,7 @@ python -m trainer.frontend.app --scene /path/to/dataset --downsample 1 \
   --preset balanced --no-viewer --save-ply
 ```
 
-Add `--fisheye-batch source` to accumulate the faces of one source photo before one Adam update. The default `--fisheye-batch view` retains the normal one-view-per-step path. The source mode accumulates SH gradients in float32, allocates extra GPU buffers, reports their size at startup, and includes them in the VRAM budget; processing multiple faces per optimizer update can also make it slower. Compare quality at equal wall time, not just iterations.
-
-PPISP currently requires `--fisheye-batch view`.
+Each generated perspective view is sampled separately, with one optimizer update per view.
 
 Virtual-view maps and image reprojection are built on the CPU during loading; the resulting perspective images use the regular GPU trainer. Five-view projection extends the angular model beyond COLMAP's forward-facing projection; check the calibration and projected images near the periphery. Stereo initialization respects masks in all three views and excludes invalid 5×5 matching windows. PSNR and SSIM exclude invalid pixels; SSIM uses valid-window normalization. LPIPS is omitted for partially masked views. The holdout split keeps faces from a source image together and can infer synchronized fisheye captures from unambiguous filenames and consistent relative poses. Inference is not proof of synchronization: verify the log and the resulting split for each dataset. `--w-alpha` cannot be combined with these validity masks.
 

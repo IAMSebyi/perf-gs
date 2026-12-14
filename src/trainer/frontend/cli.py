@@ -71,7 +71,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force render height (overrides --downsample)")
     _shared(parser, "fisheye_layout")
     _shared(parser, "fisheye_auto_mask")
-    _shared(parser, "fisheye_batch")
     _shared(parser, "pano_layout")
     _shared(parser, "pano_fov")
     parser.add_argument("--preview-every", type=int, default=0,

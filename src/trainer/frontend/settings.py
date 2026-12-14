@@ -129,11 +129,6 @@ SETTINGS: tuple[Setting, ...] = (
             about="Detect a stable elliptical image boundary across source frames. "
                   "If detection is uncertain, use the projection mask alone.",
             help="detect and mask a stable elliptical fisheye boundary (default: enabled)"),
-    Setting("fisheye_batch", "fisheye update", "camera", str, default="view",
-            choices=("view", "source"),
-            about="Update after each view, or accumulate all views of a fisheye image. "
-                  "Source requires the five-view projection and uses more memory.",
-            help="train one view per step, or accumulate all faces of one fisheye source"),
     Setting("pano_layout", "panorama projection", "camera", str, default="cubemap",
             choices=("cubemap", "no_nadir", "horizon", "rings"),
             about="Perspective views for equirectangular COLMAP images.",

@@ -530,17 +530,15 @@ class _KeyEvent:
 
 
 def test_camera_settings_round_trip_between_cli_and_hub():
-    args = build_parser().parse_args(["--fisheye-layout", "five", "--fisheye-batch", "source",
+    args = build_parser().parse_args(["--fisheye-layout", "five",
                                       "--pano-layout", "horizon", "--pano-fov", "105"])
     setup = TrainingSetup.from_args(args)
     assert setup.get("fisheye_layout") == "five"
-    assert setup.get("fisheye_batch") == "source"
     assert setup.get("pano_layout") == "horizon"
     assert setup.get("pano_fov") == 105.0
     setup.set("fisheye_layout", "single")
-    setup.set("fisheye_batch", "view")
     setup.set("pano_layout", "rings")
     setup.set("pano_fov", 100.0)
     setup.apply_to(args)
-    assert (args.fisheye_layout, args.fisheye_batch, args.pano_layout, args.pano_fov) == (
-        "single", "view", "rings", 100.0)
+    assert (args.fisheye_layout, args.pano_layout, args.pano_fov) == (
+        "single", "rings", 100.0)

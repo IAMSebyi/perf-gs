@@ -336,10 +336,10 @@ class TrainingPipeline:
                          width=self.rasterizer.active_width,
                          height=self.rasterizer.active_height)
 
-    def record_backward(self, contextual: IterationContextualVariables, sh_gradient_float=None) -> None:
+    def record_backward(self, contextual: IterationContextualVariables) -> None:
         active_w = self.rasterizer.active_width
         active_h = self.rasterizer.active_height
-        self.backward.record(contextual, self._stbn_kwargs(contextual), sh_gradient_float=sh_gradient_float)
+        self.backward.record(contextual, self._stbn_kwargs(contextual))
         variables = contextual.densification_variables
         if variables is not None and variables.structure_tensor_texture is not None:
             structure = variables.structure_tensor_texture
@@ -387,43 +387,6 @@ class TrainingPipeline:
                 self.optimizer.record(lrs, contextual.sh_degree, pixels_per_step=pixels)
                 if slot is not None:
                     ppisp.record_step(slot, step, update=lrs.color != 0.0)
-
-    def train_fisheye_batch(self, batch, *, lrs: AdamLRs,
-                            removal_step: int | None = None, reset_removal: bool = False) -> None:
-        """Accumulate view gradients and run one regularization and Adam update."""
-        if self.ppisp is not None:
-            raise ValueError("PPISP is not supported with --fisheye-batch source")
-        if not batch:
-            raise ValueError("empty fisheye batch")
-        if not hasattr(self, "_fisheye_accumulator"):
-            from trainer.backend.render.fisheye_batch import FisheyeGradientAccumulator
-            self._fisheye_accumulator = FisheyeGradientAccumulator(self)
-        acc = self._fisheye_accumulator
-        self.set_extinction_hardness(batch[0][3].hardness_value)
-        self.set_active_sh_degree(batch[0][3].sh_degree)
-        pixels = sum(float(camera.image_size[0] * camera.image_size[1]) for camera, _, _, _ in batch)
-        old_adam, old_reg = self.optimizer._cluster_visible, self.regularizer._cluster_visible
-        try:
-            with self.commands.recording("fisheye_batch"):
-                for index, (camera, target, masked, contextual) in enumerate(batch):
-                    self.targets.select(target, masked=masked)
-                    if index == 0 and reset_removal:
-                        self.densify_stats.clear()
-                    self.record_forward(camera, contextual, recorded_camera=True)
-                    self.record_loss(contextual)
-                    self.record_backward(contextual, sh_gradient_float=acc.rest_face)
-                    if removal_step is not None:
-                        self.removal_pruner.record(removal_step, contextual.hardness_value,
-                                                   target=self.targets.active, masked=masked)
-                    acc.accumulate(first=index == 0)
-                self.optimizer._cluster_visible = self.regularizer._cluster_visible = acc.visible
-                acc.restore()
-                self.regularizer.record()
-                self.optimizer.record(lrs, batch[0][3].sh_degree, pixels_per_step=pixels,
-                                      rest_gradient_float=acc.rest)
-        finally:
-            self.optimizer._cluster_visible, self.regularizer._cluster_visible = old_adam, old_reg
-
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:
