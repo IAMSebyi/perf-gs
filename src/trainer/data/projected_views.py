@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from trainer.data.colmap import ColmapDataset, ColmapImageEntry
+from trainer.data.validity import VALIDITY_ALPHA_THRESHOLD
 from trainer.data.image_io import read_image_float32, resize_image_float32
 
 
@@ -79,8 +80,8 @@ def export_projected_views(scene: ColmapDataset, output_dir: Path, *,
                 geometric_float = resize_image_float32(geometric_float[..., None], width, height)
                 if geometric_float.ndim == 3:
                     geometric_float = geometric_float[..., 0]
-            geometric = geometric_float >= 0.5
-            training = image[..., 3] >= 0.5
+            geometric = geometric_float >= VALIDITY_ALPHA_THRESHOLD
+            training = image[..., 3] >= VALIDITY_ALPHA_THRESHOLD
         source = _relative_source(entry.disk_name)
         view_name = Path(entry.image_name).with_suffix('.png').name
         relative = source / view_name

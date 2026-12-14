@@ -10,6 +10,7 @@ import numpy as np
 
 from trainer.data.colmap import ColmapDataset, _srgb_colors_to_sh0, load_colmap_image
 from trainer.data.parallel import map_ordered
+from trainer.data.validity import FULL_ALPHA_SUPPORT_THRESHOLD
 
 DEFAULT_SEED_LIMIT = 256_000
 
@@ -69,7 +70,7 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
         rgb = np.rint(data[..., :3] * 255).astype(np.uint8)
         mask = None
         if entry.remap is not None and entry.remap.valid_mask is not None:
-            mask = data[..., 3] >= 0.999
+            mask = data[..., 3] >= FULL_ALPHA_SUPPORT_THRESHOLD
         return rgb, mask
 
     def rectify(index, rotation, projection, axis):
@@ -78,7 +79,7 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
         rgb = cv2.remap(rgb, *maps, cv2.INTER_LINEAR)
         if mask is not None:
             mask = cv2.remap(mask.astype(np.float32), *maps, cv2.INTER_LINEAR,
-                             borderMode=cv2.BORDER_CONSTANT, borderValue=0) >= 0.999
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=0) >= FULL_ALPHA_SUPPORT_THRESHOLD
             # Every pixel in SGBM's 5x5 matching window must be valid.
             mask = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8),
                              borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)

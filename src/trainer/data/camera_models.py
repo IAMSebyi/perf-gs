@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from trainer.data.image_io import resize_image_float32
+from trainer.data.validity import FULL_ALPHA_SUPPORT_THRESHOLD
 from trainer.data.panorama import (
     PanoramaConfig,
     build_equirectangular_remap_arrays,
@@ -112,7 +113,7 @@ class RemapTransform:
         if self.valid_mask is not None:
             valid = self.valid_mask.astype(np.float32)
             if remapped.shape[-1] == 4:
-                valid *= (remapped[..., 3] >= 0.999)
+                valid *= (remapped[..., 3] >= FULL_ALPHA_SUPPORT_THRESHOLD)
             remapped = np.concatenate((remapped[..., :3], valid[..., None]), axis=-1)
         return np.ascontiguousarray(remapped)
 
