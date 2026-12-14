@@ -5,23 +5,15 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from _pipeline_testkit import TestPipeline
 from trainer.config.config import AdamLRs, LossConfig
 from trainer.data.dataset import simple_camera
-from trainer.backend.compute.device import create_device
-
-BACKENDS = ["vulkan", "d3d12"]
 
 
-def _setup(backend: str) -> TestPipeline:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:  # backend unavailable on host
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def _setup(gpu_device) -> TestPipeline:
     p = TestPipeline(
-        device=device, width=16, height=16, max_splats=16,
+        device=gpu_device, width=16, height=16, max_splats=16,
         loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
     )
     means = np.array([[0.0, 0.0, 3.0], [0.2, 0.1, 2.5], [-0.15, -0.1, 2.0]],
@@ -39,9 +31,8 @@ def _setup(backend: str) -> TestPipeline:
     return p
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_train_step_records_one_batch_and_updates(backend: str) -> None:
-    p = _setup(backend)
+def test_train_step_records_one_batch_and_updates(gpu_device) -> None:
+    p = _setup(gpu_device)
     cam = simple_camera(width=16, height=16, eye=(0.0, 0.0, 0.0),
                         target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),
                         fovy_degrees=60.0)
@@ -64,16 +55,12 @@ def test_train_step_records_one_batch_and_updates(backend: str) -> None:
     assert not np.array_equal(before, after)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_construction_with_initial_state_primes_pipeline(backend: str) -> None:
+def test_construction_with_initial_state_primes_pipeline(gpu_device) -> None:
     """``Pipeline(initial_state=...)`` uploads the snapshot and zeros the derived
     state (Adam, grads, tracking) in ``__init__``, so the pipeline is born ready
     to render + train with no separate priming call. Production path used by
     create_pipeline."""
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
     state = dict(
         means=np.array([[0.0, 0.0, 3.0], [0.2, 0.1, 2.5], [-0.15, -0.1, 2.0]],
                        dtype=np.float32),
@@ -113,9 +100,8 @@ def test_construction_with_initial_state_primes_pipeline(backend: str) -> None:
     assert not np.array_equal(before, p.buffers.primitive.values.to_numpy())
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_two_train_steps_advance_submit(backend: str) -> None:
-    p = _setup(backend)
+def test_two_train_steps_advance_submit(gpu_device) -> None:
+    p = _setup(gpu_device)
     cam = simple_camera(width=16, height=16, eye=(0.0, 0.0, 0.0),
                         target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),
                         fovy_degrees=60.0)

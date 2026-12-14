@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from trainer.data.camera_models import CAMERA_MODELS_BY_NAME, DEFAULT_CAMERA_ADAPTERS, _extract_focal_pp, _perspective_dist_coeffs
 from trainer.data.colmap import _find_sparse_dir, _parse_cameras_bin, _parse_images_bin
 
 
@@ -72,14 +73,39 @@ def fit_lens_strength(scene_dir: Path, train_images: dict[str, int], targets) ->
     if len(cameras) != 1 or sensors != cameras.keys():
         return 0., 0
     cam = cameras[sensors.pop()]
-    if not cam.is_pinhole:
+    if CAMERA_MODELS_BY_NAME[cam.model_name].family not in ("pinhole", "perspective_distorted"):
         return 0., 0
+    if not cam.is_pinhole:
+        # Map raw COLMAP tracks into the rectified target coordinates used for training.
+        views = []
+        tracks = {r["name"]: r["tracks"] for r in records if "tracks" in r}
+        fx, fy, cx, cy = _extract_focal_pp(cam)
+        K = np.array([[fx, 0, cx - .5], [0, fy, cy - .5], [0, 0, 1]], dtype=np.float64)
+        dist = _perspective_dist_coeffs(cam)
+        for name in samples:
+            if name not in tracks:
+                continue
+            image = targets[train_images[name]]
+            height, width = image.shape[:2]
+            downsample = max(1, round(cam.width / width))
+            spec = DEFAULT_CAMERA_ADAPTERS.expand_camera(cam, downsample=downsample)[0]
+            xy = tracks[name]["xy"]
+            rays = cv2.undistortPoints((xy - .5).reshape(-1, 1, 2), K, dist).reshape(-1, 2)
+            sx, sy = width / spec.width, height / spec.height
+            rectified = np.column_stack(((rays[:, 0] * spec.fx + spec.cx) * sx,
+                                         (rays[:, 1] * spec.fy + spec.cy) * sy))
+            intrinsics = {"width": width, "height": height, "fx": spec.fx * sx,
+                          "fy": spec.fy * sy, "cx": spec.cx * sx, "cy": spec.cy * sy}
+            views.append(_sample_tracks({"xy": rectified, "id": tracks[name]["id"]}, intrinsics, image))
+    else:
+        views = None
     fx = cam.params[0]
     fy = cam.params[0] if cam.model_name == "SIMPLE_PINHOLE" else cam.params[1]
     cx, cy = (cam.params[1], cam.params[2]) if cam.model_name == "SIMPLE_PINHOLE" else (cam.params[2], cam.params[3])
     intrinsics = {"width": cam.width, "height": cam.height, "fx": fx, "fy": fy, "cx": cx, "cy": cy}
     tracks = {r["name"]: r["tracks"] for r in records if "tracks" in r}
-    views = [_sample_tracks(tracks[n], intrinsics, targets[train_images[n]]) for n in samples if n in tracks]
+    if views is None:
+        views = [_sample_tracks(tracks[n], intrinsics, targets[train_images[n]]) for n in samples if n in tracks]
     rng = np.random.default_rng(872)
     pairs = [pair for a, b in combinations(views, 2) if (pair := _contrasts(a, b, rng)) is not None]
     if not pairs:

@@ -19,12 +19,10 @@ matching it end-to-end is the decisive correctness check for Phase 1.
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from trainer.data.dataset import simple_camera
 from trainer.backend.compute.execution import (
     RASTER_BUCKET_SIZE, TILE_WIDTH, TILE_HEIGHT, TILE_AREA)
-from trainer.backend.compute.device import create_device
 from _pipeline_testkit import TestPipeline
 
 
@@ -62,12 +60,8 @@ def _sh_dc(sh0):
     return 0.5 + C0 * np.asarray(sh0, dtype=np.float64)
 
 
-@pytest.mark.parametrize("backend", ["vulkan", "d3d12"])
-def test_forward_checkpoints_reconstruct(backend: str) -> None:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def test_forward_checkpoints_reconstruct(gpu_device) -> None:
+    device = gpu_device
 
     W = H = 64
     n = 80  # > 2 buckets of overlap in the central tile
@@ -167,10 +161,8 @@ def test_forward_checkpoints_reconstruct(backend: str) -> None:
                     # This is exactly the state the transposed backward will
                     # read to reconstruct T_i / C_in_front, so matching it at
                     # every boundary is the decisive check.
-                    num_buckets = (length + BUCKET - 1) // BUCKET
                     T = 1.0
                     C = np.zeros(3, dtype=np.float64)
-                    broke = False
                     for k in range(length):
                         if (k % BUCKET) == 0:
                             kb = k // BUCKET
@@ -199,7 +191,6 @@ def test_forward_checkpoints_reconstruct(backend: str) -> None:
                         C += _sh_dc(sh0) * a * T
                         T *= (1.0 - a)
                         if T < T_EARLY_BREAK:
-                            broke = True
                             break
                     assert abs(T - out_T[gy, gx]) < 2e-2, \
                         f"pixel ({gx},{gy}) reconstructed T={T} vs out_T={out_T[gy,gx]}"

@@ -12,15 +12,11 @@ gradient path. GPU-backed: skip if no backend is available.
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from _pipeline_testkit import TestPipeline
 from trainer.config.config import AdamLRs, AppearanceConfig, LossConfig
 from trainer.data.dataset import simple_camera
-from trainer.backend.compute.device import create_device
 from trainer.common.sh import pack_features_rest, unpack_features_rest
-
-BACKENDS = ["vulkan", "d3d12"]
 
 
 def _read_features_rest(p: TestPipeline, n: int) -> np.ndarray:
@@ -64,14 +60,10 @@ def _read_adam_m(p: TestPipeline, n: int) -> np.ndarray:
     return out
 
 
-def _make_pipeline(backend: str, sh_degree: int, width: int = 48,
+def _make_pipeline(gpu_device, sh_degree: int, width: int = 48,
                    height: int = 48) -> TestPipeline:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:  # backend unavailable on host
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
     return TestPipeline(
-        device=device, width=width, height=height, max_splats=4,
+        device=gpu_device, width=width, height=height, max_splats=4,
         loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
         appearance_config=AppearanceConfig(sh_degree=sh_degree),
     )
@@ -94,11 +86,10 @@ def _center_rgb(p: TestPipeline, camera) -> np.ndarray:
     return img[h // 2, w // 2, :3].astype(np.float64)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_forward_is_view_dependent(backend: str) -> None:
+def test_sh_forward_is_view_dependent(gpu_device) -> None:
     """A non-zero band-1 coefficient makes the rendered color depend on the
     camera direction; two orbit views of the same gaussian must differ."""
-    p = _make_pipeline(backend, sh_degree=1)
+    p = _make_pipeline(gpu_device, sh_degree=1)
     _one_gaussian(p, np.zeros(3, np.float32))  # sh0 = 0 -> base color 0.5
 
     # Band-1 z-term on the R channel: rest coeff index 1, channel 0.
@@ -120,18 +111,17 @@ def test_sh_forward_is_view_dependent(backend: str) -> None:
     assert front[0] - side[0] > 0.3, f"expected view dependence, got {front} vs {side}"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_zero_rest_matches_sh0(backend: str) -> None:
+def test_sh_zero_rest_matches_sh0(gpu_device) -> None:
     """With all rest coefficients zero, the SH path reduces to shDC(sh0): the
     render must match the SH0 (view-independent) baseline for positive colors."""
     cam = simple_camera(48, 48, eye=(0.0, 0.0, -4.0), target=(0.0, 0.0, 0.0))
     sh0 = np.array([0.3, -0.2, 0.6], np.float32)
 
-    sh_off = _make_pipeline(backend, sh_degree=0)
+    sh_off = _make_pipeline(gpu_device, sh_degree=0)
     _one_gaussian(sh_off, sh0)
     base = _center_rgb(sh_off, cam)
 
-    sh_on = _make_pipeline(backend, sh_degree=3)
+    sh_on = _make_pipeline(gpu_device, sh_degree=3)
     _one_gaussian(sh_on, sh0)
     # features_rest is already zero (set_gaussians clears it).
     sh_on.set_active_sh_degree(3)
@@ -145,12 +135,11 @@ def _upload_rest(p: TestPipeline, gid0_rest: np.ndarray) -> None:
     p.primitives.write_features_rest(gid0_rest.reshape(1, -1))
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_rest_gradient_finite_difference(backend: str) -> None:
+def test_sh_rest_gradient_finite_difference(gpu_device) -> None:
     """Analytic features_rest gradient (autodiff sh_backward) matches a central
     finite difference of the summed L1 loss, across all three SH bands."""
     W = H = 24
-    p = _make_pipeline(backend, sh_degree=3, width=W, height=H)
+    p = _make_pipeline(gpu_device, sh_degree=3, width=W, height=H)
 
     # Off-axis view so every SH basis function is non-zero (dir has x,y,z != 0),
     # and a bright DC base + small coeffs keep every channel positive (no clamp
@@ -206,13 +195,12 @@ def test_sh_rest_gradient_finite_difference(backend: str) -> None:
             f"coeff {c}: analytic {a:.5f} vs numerical {numerical:.5f}")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_mean_gradient_includes_view_term(backend: str) -> None:
+def test_sh_mean_gradient_includes_view_term(gpu_device) -> None:
     """With SH on, the mean gradient is the geometry term (projection_backward)
     PLUS the view-direction term (sh_backward). A central finite difference of
     the loss w.r.t. the mean must match the combined analytic grad_mean."""
     W = H = 24
-    p = _make_pipeline(backend, sh_degree=3, width=W, height=H)
+    p = _make_pipeline(gpu_device, sh_degree=3, width=W, height=H)
     cam = simple_camera(W, H, eye=(-1.0, -1.0, 0.0), target=(0.0, 0.0, 3.0),
                         fovy_degrees=60.0)
     sh0 = np.full(3, 1.42, np.float32)          # bright DC so channels stay > 0
@@ -255,12 +243,11 @@ def test_sh_mean_gradient_includes_view_term(backend: str) -> None:
             f"numerical {numerical:.4f}")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_training_updates_rest_and_reduces_loss(backend: str) -> None:
+def test_sh_training_updates_rest_and_reduces_loss(gpu_device) -> None:
     """A short SH-on training run must drive the rest coefficients off zero (the
     rest-Adam is stepping) and reduce the loss toward a colored target."""
     W = H = 24
-    p = _make_pipeline(backend, sh_degree=3, width=W, height=H)
+    p = _make_pipeline(gpu_device, sh_degree=3, width=W, height=H)
     cam = simple_camera(W, H, eye=(-1.0, -1.0, 0.0), target=(0.0, 0.0, 3.0),
                         fovy_degrees=60.0)
 
@@ -277,7 +264,6 @@ def test_sh_training_updates_rest_and_reduces_loss(backend: str) -> None:
     target[..., 0] = 0.9; target[..., 1] = 0.1; target[..., 2] = 0.2
     p.targets.set_image(target)
 
-    rest_floats = p.buffers.sh.rest_floats
     # features_rest starts at zero (set_gaussians clears it).
     assert np.abs(_read_features_rest(p, 1)).max() == 0.0
 
@@ -296,8 +282,7 @@ def test_sh_training_updates_rest_and_reduces_loss(backend: str) -> None:
     assert loss1 < loss0, f"loss did not decrease: {loss0:.3f} -> {loss1:.3f}"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_active_band_adam_matches_full_width(backend: str) -> None:
+def test_sh_active_band_adam_matches_full_width(gpu_device) -> None:
     """The rest-Adam active-band optimization (iterate only the active SH
     coefficients) must be BIT-IDENTICAL to the full-width step.
 
@@ -329,7 +314,7 @@ def test_sh_active_band_adam_matches_full_width(backend: str) -> None:
         # The phases are driven separately (not via train_step) precisely because
         # production ties forward/backward/adam to a single sh_degree; the test
         # needs them decoupled to exercise the active-band cap in isolation.
-        p = _make_pipeline(backend, sh_degree=3, width=W, height=H)
+        p = _make_pipeline(gpu_device, sh_degree=3, width=W, height=H)
         p.set_primitive_from_numpy(
             means=means, log_scales=log_scales, rot_quats=rot, opacities=opac,
             color_logits=np.zeros((1, 3), np.float32))
@@ -355,17 +340,12 @@ def test_sh_active_band_adam_matches_full_width(backend: str) -> None:
     assert np.abs(capped[:n_active]).max() > 1e-4
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_features_rest_survives_morton_sort(backend: str) -> None:
+def test_sh_features_rest_survives_morton_sort(gpu_device) -> None:
     """features_rest + its Adam moments must be permuted in lockstep with the
     gaussians by a Morton re-sort, or the coefficients desync
     from their gaussians."""
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
     max_splats = 64
-    p = TestPipeline(device=device, width=32, height=32, max_splats=max_splats,
+    p = TestPipeline(device=gpu_device, width=32, height=32, max_splats=max_splats,
                      loss_config=LossConfig(ssim_weight=0.0),
                      appearance_config=AppearanceConfig(sh_degree=3))
 
@@ -431,17 +411,12 @@ def _force_clone_eta(p: TestPipeline, idx: int = 0) -> None:
     b.densification.grad_mean_2d_mag.copy_from_numpy(a)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_densify_clone_inherits_rest(backend: str) -> None:
+def test_sh_densify_clone_inherits_rest(gpu_device) -> None:
     """A structure-densify CLONE must duplicate the gaussian AND its
     features_rest coefficients, with the child getting fresh (zero) rest-Adam."""
     from trainer.config.config import StructureConfig
 
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-    p = TestPipeline(device=device, width=64, height=64, max_splats=64,
+    p = TestPipeline(device=gpu_device, width=64, height=64, max_splats=64,
                      loss_config=LossConfig(ssim_weight=0.0),
                      appearance_config=AppearanceConfig(sh_degree=3))
 
@@ -511,17 +486,13 @@ def test_sh_ply_roundtrip_features_rest(tmp_path) -> None:
     assert load_ply(path0)["features_rest"] is None
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_sh_viewer_mirrors_view_dependent_color(backend: str) -> None:
+def test_sh_viewer_mirrors_view_dependent_color(gpu_device) -> None:
     """The in-process viewer must allocate SH buffers, receive features_rest via
-    update_gaussians (GPU->GPU copy), and render view-dependent color \u2014 i.e. the
+    update_gaussians (GPU->GPU copy), and render view-dependent color — i.e. the
     same forward as the trainer, from the viewer's own pipeline."""
     from trainer.frontend.viewer.viewer import Viewer
 
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
 
     train = TestPipeline(device=device, width=48, height=48, max_splats=4,
                          loss_config=LossConfig(ssim_weight=0.0),

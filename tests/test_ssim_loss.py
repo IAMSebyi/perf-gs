@@ -20,10 +20,7 @@ import pytest
 from _pipeline_testkit import TestPipeline
 from trainer.config.config import LossConfig
 from trainer.data.dataset import simple_camera
-from trainer.backend.compute.device import create_device
 
-
-BACKENDS = ["vulkan", "d3d12"]
 
 WINDOW_RADIUS = 5
 SIGMA = 1.5
@@ -125,13 +122,9 @@ def _target(h: int, w: int) -> np.ndarray:
 
 
 @pytest.mark.parametrize("size", [(24, 24), (40, 23)], ids=["square", "partial_tiles"])
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_ssim_grad_matches_reference(backend: str, size: tuple[int, int]):
+def test_ssim_grad_matches_reference(gpu_device, size: tuple[int, int]):
     W, H = size
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
 
     pipeline = TestPipeline(
         device=device, width=W, height=H, max_splats=16,

@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _gpu_testkit import BACKENDS, get_gpu_device
 
-from trainer.backend.compute.device import create_device
 from trainer.config.config import DensifyConfig, StructureConfig
 from trainer.backend.memory import buffers
 from trainer.backend.densify.morton import MortonReorder
@@ -126,19 +126,14 @@ def test_plane_batches_commit_before_reusing_scratch() -> None:
                       for operation in ("scatter", "commit")]
 
 
-@pytest.fixture(params=[(backend, degree) for backend in ("vulkan", "d3d12")
+@pytest.fixture(params=[(backend, degree) for backend in BACKENDS
                         for degree in (1, 2, 3)], scope="module")
 def sh_pipeline(request):
     backend, degree = request.param
-    try:
-        device = create_device(backend=backend)
-    except Exception as error:
-        pytest.skip(f"backend unavailable: {error}")
-    pipeline = TrainingPipeline(densify_mode=DensificationMode.STRUCTURE_AWARE, device=device, width=16, height=16,
-                                max_splats=73, max_sort_pairs=1024,
-                                appearance_config=AppearanceConfig(sh_degree=degree))
-    yield pipeline
-    device.close()
+    device = get_gpu_device(backend)
+    return TrainingPipeline(densify_mode=DensificationMode.STRUCTURE_AWARE, device=device, width=16, height=16,
+                            max_splats=73, max_sort_pairs=1024,
+                            appearance_config=AppearanceConfig(sh_degree=degree))
 
 
 @pytest.mark.parametrize("kind", ["compaction", "morton"])

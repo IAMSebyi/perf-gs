@@ -14,7 +14,6 @@ and require every rolled camera to reproduce the same screen-space response.
 
 from __future__ import annotations
 
-import math
 import numpy as np
 import pytest
 

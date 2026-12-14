@@ -5,10 +5,8 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 from _pipeline_testkit import TestPipeline
 
-from trainer.backend.compute.device import create_device
 from trainer.data.dataset import simple_camera
 
 SIZE = 32
@@ -31,13 +29,8 @@ def _alpha(pipeline: TestPipeline, camera, splats: dict) -> np.ndarray:
     return pipeline.read_output_image()[..., 3].astype(np.float64)
 
 
-@pytest.mark.parametrize("backend", ["vulkan", "d3d12"])
-def test_red_sh_gradient_matches_visible_blend_weight(backend: str) -> None:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:  # pragma: no cover - backend availability
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-    pipeline = TestPipeline(device=device, width=SIZE, height=SIZE, max_splats=16)
+def test_red_sh_gradient_matches_visible_blend_weight(gpu_device) -> None:
+    pipeline = TestPipeline(device=gpu_device, width=SIZE, height=SIZE, max_splats=16)
     camera = simple_camera(width=SIZE, height=SIZE, eye=(0.0, 0.0, 0.0),
                            target=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0),
                            fovy_degrees=60.0)

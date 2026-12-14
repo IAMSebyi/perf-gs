@@ -45,7 +45,7 @@
         "softwareRequirements": "Python 3.10+, Vulkan or Direct3D 12 capable GPU",
         "programmingLanguage": ["Python", "Slang"],
         "keywords": "3DGS, 3D Gaussian Splatting, fastest 3DGS trainer, Slang, SlangPy, Vulkan, Direct3D 12, D3D12, cross-vendor GPU, Mip-NeRF 360, radiance fields, differentiable rendering",
-        "dateModified": "2026-11-29",
+        "dateModified": "2026-11-30",
         "author": {
           "@type": "Person",
           "name": "Stefano Scolari",
@@ -80,6 +80,14 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "Measured headless on the same RTX 4080 (16 GB) across all nine Mip-NeRF 360 scenes with Graphdeco RGB8 PSNR, PERF-GS Quality reaches 27.90 dB in 32.44 s versus LiteGS (27.58 dB in 59.27 s), SAD-GS (27.19 dB in 159.21 s), SkipGS on FastGS Standard (27.43 dB in 184.26 s), and FastGS-Big (27.83 dB in 325.86 s). PERF-GS Quality is 1.8x faster than LiteGS and 10.0x faster than FastGS-Big at higher 9-scene PSNR."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does PERF-GS compare to gsplat, Nerfstudio Splatfacto, 3DGS MCMC, and original Graphdeco 3DGS?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "gsplat, Nerfstudio Splatfacto (built on gsplat), 3DGS MCMC, and the original Graphdeco 3DGS implementation are PyTorch and CUDA pipelines targeting NVIDIA GPUs. PERF-GS is a standalone Python and Slang trainer running on Vulkan and Direct3D 12 with no CUDA or PyTorch requirement, supporting NVIDIA, AMD, and Apple Silicon GPUs with a built-in GUI hub (including optional COLMAP reconstruction) and standard 3DGS PLY export. On Mip-NeRF 360, original Graphdeco 3DGS reports 27.21 dB at 30,000 steps in 41 min 33 s (RTX A6000), whereas PERF-GS Quality reaches 27.90 dB on all 9 scenes (29.40 dB on the 7-scene subset used by gsplat and Splatfacto, excluding Flowers and Treehill) in 22.68 s on an RTX 4090, and Quality+ reaches 28.23 dB (29.84 dB on 7 scenes) in 122.66 s. gsplat, Splatfacto, and 3DGS MCMC were not run in our same-GPU RTX 4080 sweep, which directly benchmarks LiteGS, SAD-GS, SkipGS, and FastGS-Big."
             }
           },
           {
@@ -522,6 +530,10 @@ py -3.11 -m venv .venv
         <article class="faq-item">
           <h3>How fast is PERF-GS compared to LiteGS, SAD-GS, SkipGS, and FastGS?</h3>
           <p>Measured headless on the same RTX 4080 (16 GB) across all nine Mip-NeRF 360 scenes with Graphdeco RGB8 PSNR, PERF-GS Quality reaches <strong>27.90 dB in 32.44 s</strong> versus LiteGS (27.58 dB in 59.27 s), SAD-GS (27.19 dB in 159.21 s), SkipGS on FastGS Standard (27.43 dB in 184.26 s), and FastGS-Big (27.83 dB in 325.86 s). PERF-GS Quality is <strong>1.8× faster than LiteGS</strong> and <strong>10.0× faster than FastGS-Big</strong> at higher 9-scene PSNR.</p>
+        </article>
+        <article class="faq-item">
+          <h3>How does PERF-GS compare to gsplat, Nerfstudio Splatfacto, 3DGS MCMC, and original Graphdeco 3DGS?</h3>
+          <p>gsplat, Nerfstudio Splatfacto (built on gsplat), 3DGS MCMC, and the original Graphdeco 3DGS implementation are PyTorch and CUDA pipelines targeting NVIDIA GPUs. PERF-GS is a standalone Python and Slang trainer running on <strong>Vulkan and Direct3D 12</strong> with no CUDA or PyTorch requirement, supporting NVIDIA, AMD, and Apple Silicon GPUs with a built-in GUI hub (including optional COLMAP reconstruction) and standard 3DGS PLY export. On Mip-NeRF 360, original Graphdeco 3DGS reports 27.21 dB at 30,000 steps in 41 min 33 s (RTX A6000), whereas PERF-GS Quality reaches <strong>27.90 dB on all 9 scenes</strong> (<strong>29.40 dB</strong> on the 7-scene subset used by gsplat and Splatfacto, excluding Flowers and Treehill) in 22.68 s on an RTX 4090, and Quality+ reaches 28.23 dB (29.84 dB on 7 scenes) in 122.66 s. gsplat, Splatfacto, and 3DGS MCMC were not run in our same-GPU RTX 4080 sweep, which directly benchmarks LiteGS, SAD-GS, SkipGS, and FastGS-Big.</p>
         </article>
         <article class="faq-item">
           <h3>What is the difference between training-loop time and end-to-end time?</h3>

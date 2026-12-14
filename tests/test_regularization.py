@@ -16,14 +16,9 @@ silently regress.
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from _pipeline_testkit import TestPipeline
 from trainer.config.config import LossConfig, RegularizationConfig
-from trainer.backend.compute.device import create_device
-
-
-BACKENDS = ["vulkan", "d3d12"]
 
 
 def _scene():
@@ -39,12 +34,8 @@ def _scene():
                 opacities=opacities, color_logits=color_logits)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_opacity_reg_gradient(backend: str):
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def test_opacity_reg_gradient(gpu_device):
+    device = gpu_device
 
     W_OPACITY = 0.03
     p = TestPipeline(
@@ -76,13 +67,9 @@ def test_opacity_reg_gradient(backend: str):
     assert np.all(grad_opacity[:n] > 0.0), "opacity reg gradient must be positive"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_opacity_reg_off_is_zero(backend: str):
+def test_opacity_reg_off_is_zero(gpu_device):
     # With opacity_reg=0, _run_regularization early-outs -> no grad added.
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
     p = TestPipeline(
         device=device, width=16, height=16, max_splats=16,
         regularization_config=RegularizationConfig(),

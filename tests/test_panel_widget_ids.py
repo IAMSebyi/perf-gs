@@ -23,11 +23,8 @@ from __future__ import annotations
 
 import pytest
 
-from trainer.backend.compute.device import create_device
 from trainer.frontend.viewer.session import Session
 from trainer.frontend.viewer.ui.panel import Panel
-
-BACKENDS = ["vulkan", "d3d12"]
 
 # Widget kinds whose identity ImGui derives from the label. ``Text``/``Group``
 # are excluded: text is not interactive, and group titles are already distinct
@@ -70,12 +67,8 @@ def _interactive_labels(widget, found: list | None = None) -> list:
     return found
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_every_interactive_widget_has_a_unique_id(backend: str) -> None:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:                                   # noqa: BLE001
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+def test_every_interactive_widget_has_a_unique_id(gpu_device) -> None:
+    device = gpu_device
 
     try:
         panel = _build_real_panel(device)
@@ -99,15 +92,11 @@ def test_every_interactive_widget_has_a_unique_id(backend: str) -> None:
     assert not missing, f"widgets without a hidden id suffix: {missing[:5]}"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_ids_are_stable_across_frames(backend: str) -> None:
+def test_ids_are_stable_across_frames(gpu_device) -> None:
     """A ``label`` binding rewrites the label every frame. If it dropped the
     suffix the id would CHANGE mid-interaction, which is worse than a collision:
     ImGui would discard the edit in progress rather than merely misroute it."""
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:                                   # noqa: BLE001
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
+    device = gpu_device
 
     panel = Panel(device, title="Viewer", scale=1.0)
     panel.button(lambda: "Train", lambda: None)

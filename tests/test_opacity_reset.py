@@ -5,20 +5,12 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from _pipeline_testkit import TestPipeline
-from trainer.backend.compute.device import create_device
 
 
-@pytest.mark.parametrize("backend", ["vulkan", "d3d12"])
-def test_opacity_cap_clamps_only_values_above_cap(backend: str) -> None:
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
-
-    pipeline = TestPipeline(device=device, width=32, height=32, max_splats=32)
+def test_opacity_cap_clamps_only_values_above_cap(gpu_device) -> None:
+    pipeline = TestPipeline(device=gpu_device, width=32, height=32, max_splats=32)
     probabilities = np.array([0.9, 0.5, 0.01], dtype=np.float32)
     pipeline.set_primitive_from_numpy(
         means=np.zeros((3, 3), dtype=np.float32),

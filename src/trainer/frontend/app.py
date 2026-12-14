@@ -20,7 +20,7 @@ import slangpy as spy
 
 from trainer.backend.densify.structure_tensor import StructureTensor
 from trainer.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity
-from trainer.backend.platform.dxgi import query_video_memory
+from trainer.backend.platform import query_video_memory
 from trainer.backend.render.pipeline import (
     TrainingPipeline,
     _module_for_reflection,
@@ -424,6 +424,8 @@ class TrainingApplication:
 
     def _create_pipeline_for_scene(self, scene: SceneContext) -> None:
         """Build the training pipeline for a loaded scene (device must exist)."""
+        if self._config.ppisp and getattr(self.args, "fisheye_batch", "view") == "source":
+            raise ValueError("PPISP is not supported with --fisheye-batch source; use --fisheye-batch view")
         session = self.slang_session()
         self.pipeline = create_pipeline(
             device=self.device,
@@ -455,16 +457,19 @@ class TrainingApplication:
         )
         target_bytes = 0 if self._stream_targets else (
             train_pixels * (4 + (8 if structure else 0)))
+        ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
                      "height": scene.height, "sh_degree": args.sh_degree}
-            total = estimate_pipeline_bytes(module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs, **shape)
+            total = estimate_pipeline_bytes(module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
+                                            ppisp_view_count=ppisp_view_count, **shape)
             if getattr(args, "fisheye_batch", "view") == "source":
                 from trainer.backend.compute.fixed_point import fixed_point_format
                 from trainer.backend.render.fisheye_batch import estimate_fisheye_batch_bytes
                 total += estimate_fisheye_batch_bytes(capacity, args.sh_degree,
                                                       fixed_point_format(session).dtype().itemsize)
+
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + target_bytes
@@ -850,6 +855,7 @@ class TrainingLoop:
         self.runtime = runtime
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
+        self.ppisp_enabled = config.ppisp
         self.target_textures = target_textures
         self.structure_textures = structure_textures
         self.learning_rates = learning_rate_scheduler
@@ -1033,6 +1039,7 @@ class TrainingLoop:
                     track_screen_grad=self._tracks_screen_grad(self.training_step),
                 ),
                 contextual_stbn=self._stbn_variables(camera_index),
+                ppisp_view_index=camera_index if self.ppisp_enabled else None,
             ),
         )
 

@@ -15,22 +15,13 @@ from pathlib import Path
 import re
 
 import numpy as np
-import pytest
 import slangpy as spy
 
-from trainer.backend.compute.device import SHADERS_DIR, create_device
+from trainer.backend.compute.device import SHADERS_DIR
+from trainer.backend.compute.fixed_point import fixed_point_format
 
-BACKENDS = ["vulkan", "d3d12"]
 DISK_SHADER = SHADERS_DIR / "primitives" / "disk" / "vertical.slang"
 CHANNELS = 7
-FIXED_SCALE = 65536.0
-
-
-def _device(backend: str):
-    try:
-        return create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f"backend {backend!r} unavailable: {exc}")
 
 
 def _kernel(device, entry: str):
@@ -91,9 +82,8 @@ def test_disk_has_no_gaussian_dependency() -> None:
     assert "primitives/gaussian" not in code
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_disk_uses_shared_forward_blend(backend: str) -> None:
-    device = _device(backend)
+def test_disk_uses_shared_forward_blend(gpu_device) -> None:
+    device = gpu_device
     rows = np.array([
         [8.0, 8.0, np.log(8.0), 0.5, 0.8, 0.2, 0.1],
         [11.0, 8.0, np.log(6.0), -0.2, 0.1, 0.7, 0.3],
@@ -141,9 +131,8 @@ def test_disk_uses_shared_forward_blend(backend: str) -> None:
     np.testing.assert_allclose(got, np.asarray(expected), atol=2e-5, rtol=2e-5)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_disk_generic_backward_matches_finite_difference(backend: str) -> None:
-    device = _device(backend)
+def test_disk_generic_backward_matches_finite_difference(gpu_device) -> None:
+    device = gpu_device
     rows = np.array([
         [3.0, 4.0, np.log(5.0), 0.3, 0.2, 0.4, 0.6],
         [8.0, 2.0, np.log(4.0), -0.7, 0.7, 0.1, 0.3],
@@ -176,9 +165,8 @@ def test_disk_generic_backward_matches_finite_difference(backend: str) -> None:
     np.testing.assert_allclose(got, expected, atol=3e-3, rtol=3e-2)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_disk_generic_adam_matches_numpy(backend: str) -> None:
-    device = _device(backend)
+def test_disk_generic_adam_matches_numpy(gpu_device) -> None:
+    device = gpu_device
     rows = np.array([
         [3.0, 4.0, np.log(5.0), 0.3, 0.2, 0.4, 0.6],
         [8.0, 2.0, np.log(4.0), -0.7, 0.7, 0.1, 0.3],
@@ -188,11 +176,12 @@ def test_disk_generic_adam_matches_numpy(backend: str) -> None:
     primitive_buffer = _primitive_buffer(device, rows)
     count_buffer = _buffer(device, "uint", (1,), np.array([count], dtype=np.uint32))
 
-    raw_gradients = np.zeros((CHANNELS, stride), dtype=np.int64)
+    fmt = fixed_point_format(device)
+    raw_gradients = np.zeros((CHANNELS, stride), dtype=fmt.dtype)
     for channel in range(CHANNELS):
         raw_gradients[channel, :count] = np.round(
-            (0.2 + channel * 0.1 + np.arange(count) * 0.05) * FIXED_SCALE).astype(np.int64)
-    gradient_buffer = _buffer(device, "int64_t", (CHANNELS * stride,), raw_gradients.reshape(-1))
+            (0.2 + channel * 0.1 + np.arange(count) * 0.05) * fmt.scale).astype(fmt.dtype)
+    gradient_buffer = _buffer(device, fmt.buffer_dtype, (CHANNELS * stride,), raw_gradients.reshape(-1))
     moment1 = _buffer(device, "float", (CHANNELS * stride,), np.zeros(CHANNELS * stride, np.float32))
     moment2 = _buffer(device, "float", (CHANNELS * stride,), np.zeros(CHANNELS * stride, np.float32))
     rates = np.array([1e-3, 1e-3, 3e-3, 2e-2, 5e-3, 5e-3, 5e-3], dtype=np.float32)
@@ -212,12 +201,12 @@ def test_disk_generic_adam_matches_numpy(backend: str) -> None:
     device.wait_for_idle()
 
     got = np.frombuffer(primitive_buffer.to_numpy().tobytes(), dtype=np.float32).reshape(-1, CHANNELS)[:count]
-    gradients = raw_gradients[:, :count].T.astype(np.float64) / FIXED_SCALE
+    gradients = raw_gradients[:, :count].T.astype(np.float64) / fmt.scale
     expected = rows.astype(np.float64).copy()
     m = 0.1 * gradients
     v = 0.001 * gradients * gradients
     expected -= rates * (m / 0.1) / (np.sqrt(v / 0.001) + 1e-8)
     np.testing.assert_allclose(got, expected, atol=2e-5, rtol=2e-5)
 
-    cleared = np.frombuffer(gradient_buffer.to_numpy().tobytes(), dtype=np.int64).reshape(CHANNELS, stride)
+    cleared = np.frombuffer(gradient_buffer.to_numpy().tobytes(), dtype=fmt.dtype).reshape(CHANNELS, stride)
     assert np.all(cleared[:, :count] == 0)

@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=70.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -40,7 +40,8 @@ dependencies = [
 dev = [
     "pytest",
     "ruff",
-    "setuptools>=61",
+    # bdist_wheel moved into setuptools in 70.1 (needed by test_packaging.py).
+    "setuptools>=70.1",
 ]
 
 [project.urls]
@@ -52,5 +53,11 @@ Benchmarks = "https://github.com/electronicarts/perf-gs/blob/HEAD/docs/benchmark
 [tool.setuptools]
 license-files = ["LICENSE", "NOTICE.md"]
 
+[tool.ruff.lint]
+select = ["E9", "F"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "gpu: requires a Vulkan or D3D12 GPU adapter",
+]
