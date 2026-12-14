@@ -159,13 +159,9 @@ def test_ssim_grad_matches_reference(gpu_device, size: tuple[int, int]):
     np.testing.assert_allclose(dL_dC_gpu, dL_dC_ref, rtol=2e-3, atol=2e-4)
 
 
-@pytest.mark.parametrize('backend', BACKENDS)
 @pytest.mark.parametrize('weight', [0.0, 0.2])
-def test_masked_loss_ignores_invalid_pixels(backend, weight):
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f'backend {backend!r} unavailable: {exc}')
+def test_masked_loss_ignores_invalid_pixels(gpu_device, weight):
+    device = gpu_device
     width, height = 24, 24
     pipeline = TestPipeline(device=device, width=width, height=height, max_splats=16,
                             loss_config=LossConfig(ssim_weight=weight))
@@ -236,13 +232,9 @@ def test_masked_ssim_reference_gradient_matches_finite_differences():
     np.testing.assert_array_equal(grad[~mask], 0.)
 
 
-@pytest.mark.parametrize('backend', BACKENDS)
 @pytest.mark.parametrize('mask_kind', ['boundary', 'single', 'empty', 'all'])
-def test_masked_ssim_gradient_matches_valid_window_reference(backend, mask_kind):
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f'backend unavailable: {exc}')
+def test_masked_ssim_gradient_matches_valid_window_reference(gpu_device, mask_kind):
+    device = gpu_device
     width, height = 24, 21
     pipeline = TestPipeline(device=device, width=width, height=height, max_splats=16,
                             loss_config=LossConfig(ssim_weight=1.0))

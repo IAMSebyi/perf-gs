@@ -4,19 +4,14 @@ import numpy as np
 import pytest
 from _pipeline_testkit import TestPipeline
 from test_gradients import _scene
-from trainer.backend.compute.device import create_device
 from trainer.backend.compute.fixed_point import fixed_point_format
 from trainer.config.config import AdamLRs, AppearanceConfig, IterationContextualVariables, LossConfig
 from trainer.data.dataset import simple_camera
 
 
-@pytest.mark.parametrize('backend', ['vulkan', 'd3d12'])
 @pytest.mark.parametrize('streamed', [False, True])
-def test_grouped_gradients_match_individual_views(backend, streamed):
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f'backend unavailable: {exc}')
+def test_grouped_gradients_match_individual_views(gpu_device, streamed):
+    device = gpu_device
     def setup():
         p = TestPipeline(device=device, width=24, height=24, max_splats=16,
                          appearance_config=AppearanceConfig(sh_degree=1),
@@ -65,12 +60,8 @@ def test_grouped_gradients_match_individual_views(backend, streamed):
         np.testing.assert_array_equal(got, sums[name], err_msg=name)
 
 
-@pytest.mark.parametrize('backend', ['vulkan', 'd3d12'])
-def test_single_view_group_matches_existing_step(backend):
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f'backend unavailable: {exc}')
+def test_single_view_group_matches_existing_step(gpu_device):
+    device = gpu_device
     def setup():
         p = TestPipeline(device=device, width=24, height=24, max_splats=16,
                          appearance_config=AppearanceConfig(sh_degree=1),
@@ -95,12 +86,8 @@ def test_single_view_group_matches_existing_step(backend):
                                grouped.primitives.read_features_rest(3), rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.parametrize('backend', ['vulkan', 'd3d12'])
-def test_grouped_pruning_scores_all_faces_and_masks(backend):
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f'backend unavailable: {exc}')
+def test_grouped_pruning_scores_all_faces_and_masks(gpu_device):
+    device = gpu_device
     def setup():
         p = TestPipeline(device=device, width=24, height=24, max_splats=16,
                          appearance_config=AppearanceConfig(sh_degree=1),
@@ -129,13 +116,9 @@ def test_grouped_pruning_scores_all_faces_and_masks(backend):
     assert np.any(actual != 0)
 
 
-@pytest.mark.parametrize('backend', ['vulkan', 'd3d12'])
-def test_sh_batch_preserves_gradients_beyond_fp16_range(backend):
+def test_sh_batch_preserves_gradients_beyond_fp16_range(gpu_device):
     from trainer.backend.render.fisheye_batch import FisheyeGradientAccumulator
-    try:
-        device = create_device(backend=backend)
-    except Exception as exc:
-        pytest.skip(f'backend unavailable: {exc}')
+    device = gpu_device
     pipeline = TestPipeline(device=device, width=24, height=24, max_splats=16,
                             appearance_config=AppearanceConfig(sh_degree=1))
     pipeline.set_primitive_from_numpy(**_scene())
