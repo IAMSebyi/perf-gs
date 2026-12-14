@@ -522,3 +522,62 @@ def test_final_metrics_exclude_empty_masks(tmp_path, monkeypatch):
     assert summary["psnr_srgb"] == pytest.approx(-10 * np.log10(0.25 ** 2))
     assert summary["per_cam"][0]["psnr_srgb"] is None
     assert summary["per_cam"][0]["mse_srgb"] is None
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_eval_log_formats_metrics_and_empty_masks(tmp_path, capsys, empty):
+    targets = [np.full((16, 16, 4), 0.5, dtype=np.float32) for _ in range(3)]
+    for target in targets:
+        target[..., 3] = 0.0 if empty else 1.0
+    stream = io.StringIO()
+    evaluation.run_eval_sweep(
+        pipeline=_Pipeline(), scene=_scene(), it=3, test_indices=[0, 1, 2],
+        targets_srgb=targets, targets_linear=lambda i: targets[i][..., :3],
+        cams_dir=tmp_path, eval_curve_json=stream, t_start=time.time(),
+        eval_time_total=0.0, eval_holdout=True, mask_enabled=True)
+    logged = capsys.readouterr().out
+    metrics = json.loads(stream.getvalue())
+    if empty:
+        assert "psnr_srgb=n/a  ssim=n/a" in logged
+    else:
+        assert f"psnr_srgb={metrics['psnr_srgb']:5.2f}" in logged
+        assert f"ssim={metrics['ssim_srgb']:.4f}" in logged
+
+
+@pytest.mark.parametrize("holdout", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_final_summary_preserves_format_with_missing_metrics(tmp_path, monkeypatch, capsys,
+                                                              holdout, empty):
+    monkeypatch.setattr(post_training, "save_ply", lambda *_args: None)
+    targets = [np.full((16, 16, 4), 0.5, dtype=np.float32) for _ in range(3)]
+    for target in targets:
+        target[..., 3] = 0.0 if empty else 1.0
+    indices = [0, 1] if holdout else [0, 1, 2]
+    post_training.run_post_training(
+        pipeline=_Pipeline(), scene=_scene(),
+        args=SimpleNamespace(profile_run=False, compute_final_metrics=True,
+                             evaluation=True, psnr_curve=False, mip_splatting=False,
+                             eval_holdout=holdout),
+        run_dir=tmp_path, cams_dir=tmp_path / "cams", targets_srgb=targets,
+        targets_linear=lambda i: targets[i][..., :3], test_indices=indices,
+        stride=2, n_cams=3, train_wall_s=1.0, completed_iters=3,
+        t_start=time.time(), mask_enabled=True)
+    output = capsys.readouterr().out
+    summary = json.loads((tmp_path / "final_psnr.json").read_text())
+    assert "PSNR sRGB masked:" in output
+    assert "PSNR linear:" in output
+    assert "legacy dB-of-mean-MSE" in output
+    if holdout:
+        assert "TEST PSNR sRGB (paper):" in output
+        assert "train PSNR/SSIM sRGB:" in output
+        assert "held-out views" in output
+    else:
+        assert "PSNR sRGB (paper):" in output
+        assert "no holdout" in output
+        assert "test split" not in output
+    if empty:
+        assert "n/a" in output
+        assert summary['psnr_srgb'] is None
+    else:
+        assert f"{summary['psnr_srgb']:6.2f}" in output
+        assert f"{summary['ssim_srgb']:6.4f}" in output

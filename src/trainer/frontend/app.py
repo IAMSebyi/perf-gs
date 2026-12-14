@@ -18,6 +18,8 @@ from typing import Any
 import numpy as np
 import slangpy as spy
 
+from trainer.config.config_types import MaskMode
+from trainer.common.masking import is_valid_mask
 from trainer.backend.densify.structure_tensor import StructureTensor
 from trainer.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity
 from trainer.backend.platform import query_video_memory
@@ -393,8 +395,9 @@ class TrainingApplication:
             scene=scene.colmapScene,
             width=scene.width,
             height=scene.height,
-            use_alpha=self.args.w_alpha > 0 or self.args.mask_mode != "none",
+            use_alpha=self.args.w_alpha > 0,
             mask_mode=self.args.mask_mode,
+            preserve_alpha=self.args.write_ground_truths,
         )
         if self.args.write_ground_truths:
             self.targets.write_ground_truths(self.paths.cameras)
@@ -441,7 +444,7 @@ class TrainingApplication:
             * (4 + (8 if structure else 0)))
         mask_bytes = (sum(self._targets.mask_tiles[i].nbytes for i in scene.train_indices
                           if not self._targets.mask_tiles[i].all())
-                      if args.mask_mode == "ignore" else 0)
+                      if args.mask_mode == MaskMode.IGNORE else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
 
         def cost(capacity: int) -> int:
@@ -557,7 +560,8 @@ class TrainingApplication:
         artifacts = RunArtifacts.create(self.paths.root, self.args)
         # The reporter also publishes to the viewer state, so the panel shows the logged numbers.
         reporter = TrainingReporter(artifacts, self.args, scene,
-                                    state=self._viewer.state)
+                                    state=self._viewer.state,
+                                    mask_enabled=self._config.loss.mask_enabled)
         reporter.write_header()
 
         config = self._config
@@ -720,7 +724,7 @@ class TrainingApplication:
                 "n_test_cams": len(sceneContext.test_indices),
                 "n_metric_cams": sum(
                     not self._config.loss.mask_enabled or
-                    bool((self._targets.srgb[i][..., 3] >= 0.99).any())
+                    bool(is_valid_mask(self._targets.srgb[i][..., 3]).any())
                     for i in sceneContext.test_indices),
                 "train_wall_s": result.wall_time_seconds,
                 # These separate the loop's own cost from the cost of observing it.
@@ -1038,13 +1042,13 @@ class TrainingLoop:
     def _prepare_iteration(self, context: IterationContext) -> None:
         pipeline = self.runtime.pipeline
         camera_index = context.camera_index
-        if self.mask_mode == "none":
-            pipeline.targets.select_unmasked(self.target_textures[camera_index])
+        if self.mask_mode == MaskMode.NONE:
+            pipeline.targets.select(self.target_textures[camera_index])
         else:
             pipeline.targets.select(self.target_textures[camera_index],
                                     mask_scale=self.targets.mask_scales[camera_index],
                                     segment_scale=self.targets.segment_scales[camera_index])
-            if self.mask_mode == "ignore":
+            if self.mask_mode == MaskMode.IGNORE:
                 pipeline.rasterizer.set_tile_mask(self.target_mask_tiles[camera_index])
 
         if context.step_number == 1:

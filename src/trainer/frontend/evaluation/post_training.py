@@ -17,7 +17,8 @@ from trainer.backend.export import save_ply
 from trainer.common.metrics import masked_psnr as _masked_psnr
 from trainer.common.metrics import masked_ssim as _masked_ssim
 from trainer.common.metrics import psnr as _psnr_image, ssim as _ssim_image
-from trainer.frontend.evaluation.evaluation import _metric_mask, render_all_cameras
+from trainer.common.masking import metric_mask
+from trainer.frontend.evaluation.evaluation import render_all_cameras
 from trainer.frontend.evaluation.psnr_plot import write_psnr_curve
 from trainer.frontend.run_control import Checkpoint, uninterrupted
 
@@ -87,13 +88,9 @@ def run_post_training(
             # The render is sRGB (INRIA/gsplat/SADGS convention); sRGB PSNR is the paper metric.
             r_srgb = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
             t_srgb = targets_srgb[cam_i][..., :3]
-            valid_mask = _metric_mask(targets_srgb[cam_i], mask_enabled)
-            if valid_mask is None:
-                r_srgb_metric, t_srgb_metric = r_srgb, t_srgb
-            elif valid_mask.any():
-                r_srgb_metric, t_srgb_metric = r_srgb[valid_mask], t_srgb[valid_mask]
-            else:
-                r_srgb_metric, t_srgb_metric = r_srgb[:0], t_srgb[:0]
+            valid_mask = metric_mask(targets_srgb[cam_i], mask_enabled)
+            r_srgb_metric = r_srgb if valid_mask is None else r_srgb[valid_mask]
+            t_srgb_metric = t_srgb if valid_mask is None else t_srgb[valid_mask]
             mse_srgb = (float(np.mean((r_srgb_metric - t_srgb_metric) ** 2))
                         if r_srgb_metric.size else None)
 
@@ -176,13 +173,30 @@ def run_post_training(
         }
         (run_dir / "final_psnr.json").write_text(json.dumps(summary, indent=2))
 
-        def display(key, precision=2):
+        def display(key, spec):
             value = summary[key]
-            return f"{value:.{precision}f}" if value is not None else "n/a"
+            return format(value, spec) if value is not None else "n/a"
 
-        print(f"PSNR sRGB: {display('psnr_srgb')} dB, SSIM: {display('ssim_srgb', 4)} "
-              f"({len(valid_test)}/{len(test_cams)} test views with valid pixels)")
-        print(f"PSNR linear: {display('psnr_linear')} dB")
+        if args.eval_holdout:
+            print(f"TEST PSNR sRGB (paper):  {display('psnr_srgb', '6.2f')} dB  "
+                  f"<- mean of per-image dB over {summary['n_test_cams']} held-out views "
+                  f"(compare to SAD-GS/3DGS table)")
+            print(f"TEST SSIM sRGB (paper):  {display('ssim_srgb', '6.4f')}     "
+                  f"<- mean of per-image SSIM, {summary['n_test_cams']} held-out views")
+            print(f"train PSNR/SSIM sRGB:    {display('train_psnr_srgb', '6.2f')} dB / "
+                  f"{display('train_ssim_srgb', '.4f')}  (mean per-image, {summary['n_train_cams']} train views)")
+        else:
+            print(f"PSNR sRGB (paper):       {display('psnr_srgb', '6.2f')} dB  "
+                  f"<- mean of per-image dB over all {n_cams} views (no holdout)")
+            print(f"SSIM sRGB (paper):       {display('ssim_srgb', '6.4f')}     "
+                  f"<- mean of per-image SSIM over all {n_cams} views")
+        split = "test split" if args.eval_holdout else "all views"
+        print(f"PSNR sRGB masked:        {display('psnr_srgb_masked', '6.2f')} dB  <- honest silhouette ({split})")
+        print(f"PSNR linear:             {display('psnr_linear', '6.2f')} dB  ({split}, mean per-image)")
+        print(f"  [legacy dB-of-mean-MSE, all cams: {display('all_psnr_srgb_db_of_mean_mse', '.2f')} dB - NOT the paper metric]")
+        if mask_enabled:
+            view_label = "held-out views" if args.eval_holdout else "views"
+            print(f"[metrics] {len(valid_test)}/{len(test_cams)} {view_label} have valid pixels")
         print(f"final gaussian count:    {summary['final_n_gaussians']}")
         print(f"run dir: {run_dir}")
 

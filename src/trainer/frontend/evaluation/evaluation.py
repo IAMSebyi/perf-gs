@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Callable, Sequence
 import numpy as np
 from PIL import Image
 
+from trainer.common.masking import metric_mask
 from trainer.common.color import srgb_to_linear
 from trainer.common.metrics import masked_psnr, masked_ssim, psnr as psnr_image, ssim as ssim_image
 from trainer.frontend.run_control import Checkpoint, uninterrupted
@@ -49,7 +50,7 @@ def eval_test_psnr_srgb(pipeline: "TrainingPipeline", scene,
         pipeline.render(scene.images[cam_i].camera)
         r = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
         target = targets_srgb[cam_i]
-        mask = _metric_mask(target, mask_enabled)
+        mask = metric_mask(target, mask_enabled)
         score = (masked_psnr(r, target[..., :3], mask) if mask is not None
                  else psnr_image(r, target[..., :3]))
         if score is not None:
@@ -102,7 +103,7 @@ def run_eval_sweep(
 
         r_srgb = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
         t_srgb = targets_srgb[cam_i][..., :3]
-        mask = _metric_mask(targets_srgb[cam_i], mask_enabled)
+        mask = metric_mask(targets_srgb[cam_i], mask_enabled)
         if mask is not None and not mask.any():
             continue
         if mask is None:
@@ -156,18 +157,12 @@ def run_eval_sweep(
     }) + "\n")
     lpips_text = (f"  lpips={float(np.mean(lpips_frames)):.4f}"
                   if lpips_frames else "")
+    psnr_text = f"{psnr_srgb:5.2f}" if psnr_srgb is not None else "n/a"
+    ssim_text = f"{ssim_srgb:.4f}" if ssim_srgb is not None else "n/a"
     print(f"[eval] iter {it:6d}  "
-          f"psnr_srgb={psnr_srgb if psnr_srgb is not None else 'n/a'}  "
-          f"ssim={ssim_srgb if ssim_srgb is not None else 'n/a'} (test, mean-of-frames)"
+          f"psnr_srgb={psnr_text}  "
+          f"ssim={ssim_text} (test, mean-of-frames)"
           f"{lpips_text}  "
           f"n_g={eval_n_g:>7d}  train_elapsed={elapsed_train:.1f}s  "
           f"(eval took {eval_dt:.1f}s)")
     return eval_time_total
-
-
-def _metric_mask(target: np.ndarray, enabled: bool) -> np.ndarray | None:
-    if not enabled:
-        return None
-    if target.ndim != 3 or target.shape[-1] < 4:
-        raise ValueError("mask-enabled evaluation requires RGBA targets")
-    return target[..., 3] >= 0.99

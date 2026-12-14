@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from trainer.common.masking import is_valid_mask
 from trainer.common.metrics import psnr
 from trainer.frontend.reporting.outputs import RunArtifacts
 from trainer.frontend.viewer.session import ERROR, Session
@@ -26,10 +27,12 @@ class TrainingReporter:
     """Owns training log formatting, artifact schemas, and the live UI numbers."""
 
     def __init__(self, artifacts: RunArtifacts, args: argparse.Namespace,
-                 scene: SceneContext, state: Session | None = None) -> None:
+                 scene: SceneContext, state: Session | None = None, *,
+                 mask_enabled: bool = False) -> None:
         self._artifacts = artifacts
         self._args = args
         self._scene = scene
+        self._mask_enabled = mask_enabled
         # The viewer's progress source; ViewerSession owns one even under --no-viewer.
         self._state = state if state is not None else Session()
         self._started_at = 0.0
@@ -95,8 +98,8 @@ class TrainingReporter:
 
         clipped = np.clip(rendered, 0.0, 1.0)
         reference = target[..., :3]
-        if getattr(self._args, "mask_mode", "none") != "none":
-            valid = target[..., 3] >= 0.99
+        if self._mask_enabled:
+            valid = is_valid_mask(target[..., 3])
             clipped, reference = clipped[valid], reference[valid]
         if clipped.size:
             mse = float(np.mean((clipped - reference) ** 2))

@@ -116,7 +116,9 @@ def test_ambiguous_sidecars_are_rejected(tmp_path: Path) -> None:
         _load_sidecar_mask(tmp_path, "view.jpg", 4, 2)
 
 
-def test_ground_truth_retains_original_alpha(tmp_path: Path) -> None:
+def test_ground_truth_retains_original_alpha(tmp_path: Path, monkeypatch) -> None:
+    from trainer.data import targets as target_module
+
     image_dir, mask_dir = tmp_path / "images", tmp_path / "masks"
     image_dir.mkdir()
     mask_dir.mkdir()
@@ -125,8 +127,13 @@ def test_ground_truth_retains_original_alpha(tmp_path: Path) -> None:
     Image.fromarray(image).save(image_dir / "view.png")
     Image.fromarray(np.zeros((2, 4), dtype=np.uint8)).save(mask_dir / "view.png")
     targets = TargetDataset(_scene(tmp_path), 4, 2, use_alpha=True, mask_mode="ignore")
+    def fail(*_args, **_kwargs):
+        raise AssertionError("ground-truth export redecoded the image")
+    monkeypatch.setattr(target_module, "load_colmap_image", fail)
     targets.write_ground_truths(tmp_path / "cams")
-    np.testing.assert_array_equal(np.asarray(Image.open(tmp_path / "cams/cam_00/gt.png")), image)
+    result = Image.open(tmp_path / "cams/cam_00/gt.png")
+    assert result.mode == "RGBA"
+    np.testing.assert_array_equal(np.asarray(result), image)
 
 
 def test_segment_scale_is_independent_of_valid_region(tmp_path: Path) -> None:
@@ -227,9 +234,6 @@ def test_iteration_prepares_all_mask_modes() -> None:
         def select(self, texture, **kwargs):
             self.calls.append((texture, kwargs))
 
-        def select_unmasked(self, texture):
-            self.calls.append((texture, {}))
-
     for mode in ("none", "ignore", "segment", "segment_and_ignore"):
         selected = []
         target = Target()
@@ -281,7 +285,8 @@ def test_training_report_excludes_masked_pixels() -> None:
 
     outputs = SimpleNamespace(log_txt=io.StringIO(), log_json=io.StringIO())
     state = SimpleNamespace(log=lambda *_: None, publish_training=lambda **_: None)
-    reporter = TrainingReporter(outputs, SimpleNamespace(mask_mode="ignore"), None, state=state)
+    reporter = TrainingReporter(outputs, SimpleNamespace(mask_mode="ignore"), None,
+                                state=state, mask_enabled=True)
     reporter._started_at = time.time()
     rendered = np.zeros((2, 4, 4), dtype=np.float32)
     target = np.zeros((2, 4, 4), dtype=np.float32)
@@ -307,3 +312,42 @@ def test_pipeline_rejects_mismatched_mask_specialization(gpu_device) -> None:
     with pytest.raises(ValueError, match="shader specialization disagree"):
         TrainingPipeline(device=gpu_device, width=8, height=8, max_splats=1,
                          loss_config=LossConfig(mask_mode="ignore"))
+
+
+def test_tile_mask_excludes_segmented_pixels() -> None:
+    mask = np.full((8, 16), 0.5, dtype=np.float32)
+    mask[0, 0] = 1.0
+    np.testing.assert_array_equal(_tile_mask(mask, 16, 8), [1, 0])
+
+
+def test_rgb_ground_truth_with_mask_is_not_redecoded(tmp_path, monkeypatch):
+    from trainer.data import targets as target_module
+
+    image_dir, mask_dir = tmp_path / "images", tmp_path / "masks"
+    image_dir.mkdir()
+    mask_dir.mkdir()
+    image = np.full((2, 4, 3), 127, dtype=np.uint8)
+    Image.fromarray(image).save(image_dir / "view.png")
+    Image.fromarray(np.full((2, 4), 255, dtype=np.uint8)).save(mask_dir / "view.png")
+    dataset = TargetDataset(_scene(tmp_path), 4, 2, use_alpha=False, mask_mode="ignore")
+    def fail(*_args, **_kwargs):
+        raise AssertionError("ground-truth export redecoded the image")
+    monkeypatch.setattr(target_module, "load_colmap_image", fail)
+    dataset.write_ground_truths(tmp_path / "cams")
+    result = Image.open(tmp_path / "cams/cam_00/gt.png")
+    assert result.mode == "RGB"
+    np.testing.assert_array_equal(np.asarray(result), image)
+
+
+def test_target_selection_resets_mask_scales():
+    from trainer.backend.render.targets import TargetImages
+
+    images = object.__new__(TargetImages)
+    images._owned = object()
+    images._pending = None
+    target = np.zeros((2, 2, 4), dtype=np.uint8)
+    images.select(target, mask_scale=3.0, segment_scale=4.0)
+    images.select(target)
+    assert images.mask_scale == 1.0
+    assert images.segment_scale == 1.0
+    assert images._pending is target

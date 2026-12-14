@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 import numpy as np
 from PIL import Image
 
+from trainer.common.masking import metric_mask
 from trainer.backend.memory.budget import allocated_bytes
 from trainer.common.metrics import masked_psnr, masked_ssim, psnr as psnr_image, ssim as ssim_image
 from trainer.frontend.run_control import Checkpoint, uninterrupted
@@ -192,8 +193,7 @@ def evaluate_test_views(
         image = pipeline.read_output_image()
         rendered = np.clip(image[..., :3], 0.0, 1.0)
         target = targets_srgb[cam_i][..., :3]
-        valid = (targets_srgb[cam_i][..., 3] >= 0.99
-                 if mask_enabled and targets_srgb[cam_i].shape[-1] >= 4 else None)
+        valid = metric_mask(targets_srgb[cam_i], mask_enabled)
 
         record = {
             "cam_idx": int(cam_i),
