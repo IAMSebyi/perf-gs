@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from trainer.common.metrics import masked_psnr, masked_ssim
@@ -39,6 +40,25 @@ def test_mask_combines_alpha_and_sidecar(tmp_path: Path) -> None:
         [[1.0, 1.0, 0.0, 0.0], [1.0, 0.0, 1.0, 1.0]],
     )
     assert targets.mask_scales == [8.0 / 5.0]
+
+
+@pytest.mark.parametrize("size", [(8, 4), (4, 2), (16, 8)])
+def test_sidecar_mask_follows_image_undistortion(tmp_path: Path, size) -> None:
+    image_dir, mask_dir = tmp_path / "images", tmp_path / "masks"
+    image_dir.mkdir()
+    mask_dir.mkdir()
+    Image.fromarray(np.full((4, 8, 3), 127, dtype=np.uint8)).save(image_dir / "view.png")
+    mask = np.tile(np.array([0, 0, 128, 128, 255, 255, 0, 0], dtype=np.uint8), (4, 1))
+    Image.fromarray(mask).save(mask_dir / "view.png")
+    x, y = np.meshgrid(np.arange(8, dtype=np.float32), np.arange(4, dtype=np.float32))
+    entry = ColmapImageEntry(1, "view.png", simple_camera(8, 4, (0.0, 0.0, 2.0)),
+                             undistort_maps=(x + 2, y))
+    scene = ColmapDataset(images=[entry], image_dir=image_dir, initial_points={})
+
+    target = TargetDataset(scene, *size, use_alpha=False, mask_mode="segment_and_ignore").srgb[0]
+    shifted = np.concatenate((mask[:, 2:], mask[:, -1:].repeat(2, axis=1)), axis=1)
+    expected = np.asarray(Image.fromarray(shifted).resize(size, Image.Resampling.NEAREST))
+    np.testing.assert_array_equal(target[..., 3], np.where(expected == 255, 1.0, expected / 256.0))
 
 
 def test_missing_sidecar_keeps_opaque_image(tmp_path: Path) -> None:

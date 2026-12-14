@@ -143,7 +143,8 @@ def load_training_mask(entry, image_dir: Path, width: int, height: int,
     if target is None:
         target = load_colmap_image(entry, image_dir, width, height, load_alpha=True)
     alpha = target[..., 3] if target.shape[-1] == 4 else np.ones((height, width), np.float32)
-    sidecar = _load_sidecar_mask(image_dir.parent / "masks", entry.image_name, width, height)
+    sidecar = _load_sidecar_mask(image_dir.parent / "masks", entry.image_name, width, height,
+                                 getattr(entry, "undistort_maps", None))
     if sidecar is None and ((image_dir.parent / "masks").is_dir() or target.shape[-1] != 4):
         warnings.warn(f"No mask found for {entry.image_name!r}; using image alpha only",
                       stacklevel=2)
@@ -160,7 +161,7 @@ def load_training_mask(entry, image_dir: Path, width: int, height: int,
 
 
 def _load_sidecar_mask(mask_dir: Path, image_name: str, width: int,
-                       height: int) -> np.ndarray | None:
+                       height: int, undistort_maps: tuple[np.ndarray, np.ndarray] | None = None) -> np.ndarray | None:
     relative = Path(image_name)
     candidates = (
         mask_dir / relative,
@@ -176,8 +177,19 @@ def _load_sidecar_mask(mask_dir: Path, image_name: str, width: int,
     path = matches[0]
     with Image.open(path) as image:
         image = image.convert("L")
-        if image.size != (width, height):
-            image = image.resize((width, height), Image.Resampling.NEAREST)
+        size = (width, height)
+        if undistort_maps is not None:
+            map_height, map_width = undistort_maps[0].shape
+            size = (map_width, map_height)
+        if image.size != size:
+            image = image.resize(size, Image.Resampling.NEAREST)
+        if undistort_maps is not None:
+            import cv2
+            pixels = cv2.remap(np.asarray(image), *undistort_maps, cv2.INTER_NEAREST,
+                               borderMode=cv2.BORDER_REPLICATE)
+            image = Image.fromarray(pixels)
+            if image.size != (width, height):
+                image = image.resize((width, height), Image.Resampling.NEAREST)
         return np.asarray(image, dtype=np.float32) / 255.0
 
 
