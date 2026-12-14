@@ -64,6 +64,8 @@ class TargetImages:
         packed = srgb01_to_u8(self._with_alpha(rgb))
         self._owned.copy_from_numpy(self._stage_to_canvas(packed))
         self.active = self._owned
+        self.masked = False
+        self._pending = None
 
     def pack(self, image: np.ndarray) -> np.ndarray:
         """CPU half of :meth:`create` (pure numpy, so it can run on a thread pool)."""

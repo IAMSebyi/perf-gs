@@ -1,4 +1,3 @@
-static const uint use_mask = 1u;
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 #include "../common/types.slang"
@@ -74,7 +73,7 @@ void ssimComputeMaps(
         if (insideFrame(q, frame_dim))
         {
             float4 target = target_image[uint2(q)];
-            if (use_mask == 0 || target.a >= 0.5)
+            if (target.a >= 0.5)
             {
                 x = output_image[uint2(q)].rgb;
                 y = target.rgb;
@@ -151,7 +150,7 @@ void ssimComputeMaps(
     uint2 p = gid.xy * TILE + gtid.xy;
     if (p.x >= frame_dim.x || p.y >= frame_dim.y) return;
 
-    if (use_mask != 0 && target_image[p].a < 0.5)
+    if (target_image[p].a < 0.5)
     {
         ssim_m1[p] = float4(0.0);
         ssim_m2[p] = float4(0.0);
@@ -271,7 +270,7 @@ void ssimGradient(
     uint2 p = gid.xy * TILE + gtid.xy;
     if (p.x >= frame_dim.x || p.y >= frame_dim.y) return;
 
-    if ((use_mask != 0 && target_image[p].a < 0.5) ||
+    if ((target_image[p].a < 0.5) ||
         !stbnSelected(stbn_table, p, stbn_dims, stbn_slice, stbn_tile_pixels))
     {
         dL_dC[p] = float4(0.0);

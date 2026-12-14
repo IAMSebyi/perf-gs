@@ -1,4 +1,3 @@
-static const uint use_mask = 1u;
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 // L1 (+ optional L2) photometric loss gradient with optional alpha supervision, in sRGB as in 3DGS.
@@ -36,7 +35,7 @@ void computeLossGrad(
 
     float4 rendered = output_image[p];
     float4 target = target_image[p];
-    if (use_mask != 0 && target.a < 0.5)
+    if (target.a < 0.5)
     {
         dL_dC[p] = float4(0.0);
         return;

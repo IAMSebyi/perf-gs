@@ -1,4 +1,3 @@
-static const uint use_mask = 1u;
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 #include "primitives/gaussian/blend.slang"
@@ -48,7 +47,7 @@ void accumulateRemovalCost(uint3 tid : SV_DispatchThreadID,
     uint2 pixel = tid.xy * 4u + uint2(phase & 3u, phase >> 2u);
     uint2 dims = uint2(camera[0].image_size);
     if (any(pixel >= dims)) return;
-    if (use_mask != 0u && target[pixel].a < 0.5) return;
+    if (target[pixel].a < 0.5) return;
     uint tile = pixel.x / TILE_WIDTH + (pixel.y / TILE_HEIGHT) * ((dims.x + TILE_WIDTH - 1u) / TILE_WIDTH);
     uint offset = tile_start[tile], stop = processed[pixel];
     Compositor comp;
