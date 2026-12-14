@@ -852,6 +852,7 @@ class TrainingLoop:
         self.target_textures = target_textures
         self.target_mask_tiles = target_mask_tiles or {}
         self.mask_mode = config.loss.mask_mode
+        self.mask_enabled = config.loss.mask_enabled
         self.structure_textures = structure_textures
         self.learning_rates = learning_rate_scheduler
         self.extinction_hardness_schedule: ExtinctionHardnessSchedule | None = extinction_hardness_scheduler
@@ -987,7 +988,7 @@ class TrainingLoop:
         if not monitor.due(step):
             return False
         score, _ = eval_test_psnr_srgb(self.runtime.pipeline, self.scene.colmapScene, monitor.cameras,
-                                       self.targets.srgb, mask_enabled=self._config.loss.mask_enabled,
+                                       self.targets.srgb, mask_enabled=self.mask_enabled,
                                        checkpoint=self.runtime.viewer.checkpoint)
         if score is None:
             raise ValueError("Convergence cannot be measured: all probe masks are empty.")
@@ -1178,7 +1179,7 @@ class TrainingLoop:
             self.scene.colmapScene,
             self.scene.test_indices,
             self.targets.srgb,
-            mask_enabled=self._config.loss.mask_enabled,
+            mask_enabled=self.mask_enabled,
             checkpoint=self.runtime.viewer.checkpoint,
         )
         if psnr is None:
@@ -1219,7 +1220,7 @@ class TrainingLoop:
                     eval_time_total=self.eval_time_total,
                     eval_holdout=bool(self.args.eval_holdout),
                     with_lpips=bool(getattr(self.args, "eval_lpips", False)),
-                    mask_enabled=self._config.loss.mask_enabled,
+                    mask_enabled=self.mask_enabled,
                     progress=lambda done, total: state.set_progress(
                         "Evaluating every camera",
                         (done / total) if total else None,
