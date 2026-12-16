@@ -1,0 +1,22 @@
+tests/test_sfm_mapper.py
+  s_c0c4aa1eb7ffd0::t_588803188c7746 711,722
+  s_c0c4aa1eb7ffd0::t_e2d4a2cdbc994d 761-784
+src/trainer/backend/sfm/view_graph.py
+  s_c0c4aa1eb7ffd0::t_588803188c7746 902,909,912
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5fee6de2681ec1645a55b1002374841ef0c4deb9",
+  "prompts": {},
+  "sessions": {
+    "s_c0c4aa1eb7ffd0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27e31-11c7-7a22-816c-f02a0bc3a731",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
