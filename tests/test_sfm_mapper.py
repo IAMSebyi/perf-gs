@@ -708,7 +708,7 @@ def test_relative_pose_recovers_other_edges_after_solvepoly_failure(monkeypatch,
     def fail_on_degenerate_pair(a, b, k, *, method, **kwargs):
         if np.array_equal(a, b):
             retry_methods.append(method)
-            if method == cv2.RANSAC or retry_also_fails:
+            if method == cv2.USAC_DEFAULT or retry_also_fails:
                 err = cv2.error("degenerate polynomial")
                 err.code = cv2.Error.StsAssert
                 err.func = "solvePoly"
@@ -719,7 +719,7 @@ def test_relative_pose_recovers_other_edges_after_solvepoly_failure(monkeypatch,
     logs = []
     estimate_relative_poses([camera], images, [p1, p1.copy(), p3], pairs, progress=logs.append)
 
-    assert retry_methods == [cv2.RANSAC, cv2.USAC_DEFAULT]
+    assert retry_methods == [cv2.USAC_DEFAULT, cv2.RANSAC]
     assert pairs[0].valid and pairs[0].is_pure_rotation
     assert pairs[0].rel_translation is None
     assert pairs[1].valid and pairs[1].rel_translation is not None
@@ -756,6 +756,30 @@ def test_relative_pose_validates_stored_essential_before_reuse(monkeypatch) -> N
     for pair, direction in zip(pairs, ([1, 0, 0], [0, 1, 0]), strict=True):
         assert pair.valid and len(pair.inliers) == len(matches)
         np.testing.assert_allclose(pair.rel_translation, direction, atol=1e-6)
+
+
+def test_relative_pose_estimation_with_outliers() -> None:
+    rng = np.random.default_rng(108)
+    xyz = np.column_stack((rng.uniform(-1, 1, (160, 2)), rng.uniform(3, 7, 160)))
+    camera = SfMCamera(0, 1, CameraModelId.SIMPLE_PINHOLE, 800, 600,
+                       np.array([700.0, 400.0, 300.0]), True)
+    rotation, _ = cv2.Rodrigues(np.array([0.03, -0.07, 0.02]))
+    translation = np.array([0.6, 0.03, 0.06])
+    p1 = colmap_project_points(xyz, camera.model_id, camera.params)
+    p2 = colmap_project_points(xyz @ rotation.T + translation, camera.model_id, camera.params)
+    p1 += rng.normal(0, 0.25, p1.shape)
+    p2 += rng.normal(0, 0.25, p2.shape)
+    p2[:40] = rng.uniform([0, 0], [800, 600], (40, 2))
+    indices = np.arange(len(xyz), dtype=np.int32)
+    matches = np.column_stack((indices, indices))
+    pair = SfMPair(0, 1, matches, matches)
+    images = [SfMImage(i, i + 1, f"frame{i}.png", 0) for i in range(2)]
+
+    estimate_relative_poses([camera], images, [p1, p2], [pair], max_workers=1)
+
+    assert pair.valid and len(pair.inliers) >= 100
+    np.testing.assert_allclose(pair.rel_rotation, rotation, atol=0.02)
+    assert np.dot(pair.rel_translation, translation / np.linalg.norm(translation)) > 0.98
 
 
 def test_track_establishment_deduplication_inconsistency_and_filters() -> None:

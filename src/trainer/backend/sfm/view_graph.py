@@ -899,17 +899,17 @@ def _estimate_essential(
 ) -> tuple[np.ndarray | None, np.ndarray | None, bool]:
     try:
         essential, mask = cv2.findEssentialMat(
-            pts1, pts2, intrinsics, method=cv2.RANSAC, prob=0.999, threshold=threshold,
+            pts1, pts2, intrinsics, method=cv2.USAC_DEFAULT, prob=0.999, threshold=threshold,
         )
         return essential, mask, False
     except cv2.error as exc:
         if exc.code != cv2.Error.StsAssert or exc.func != "solvePoly":
             raise
 
-    # A degenerate minimal sample can abort the legacy five-point estimator.
+    # A degenerate minimal sample can abort an OpenCV five-point estimator.
     try:
         essential, mask = cv2.findEssentialMat(
-            pts1, pts2, intrinsics, method=cv2.USAC_DEFAULT, prob=0.999, threshold=threshold,
+            pts1, pts2, intrinsics, method=cv2.RANSAC, prob=0.999, threshold=threshold,
         )
     except cv2.error as exc:
         if exc.code != cv2.Error.StsAssert or exc.func != "solvePoly":
