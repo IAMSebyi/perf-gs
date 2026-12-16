@@ -639,9 +639,8 @@ def undistort_sparse_model(
 ) -> Path:
     """Undistort a COLMAP sparse model (models 0..4) and its images into PINHOLE format.
 
-    Groups images by canonical camera geometry so at most one ``(map_x, map_y)`` remap pair
-    resides in host RAM at a time, validates exact source raster dimensions against camera
-    metadata, and prunes out-of-bounds or non-invertible 2D-3D observation links.
+    Groups images by canonical camera geometry, bounds concurrently materialized remap
+    grids by the worker count, validates raster dimensions, and prunes invalid 2D-3D links.
     """
     check_cancelled(cancel_event)
     if not np.isfinite(alpha) or not (0.0 <= float(alpha) <= 1.0):
@@ -685,8 +684,10 @@ def undistort_sparse_model(
     )
 
     pool_workers = num_workers if num_workers is not None else min(8, os.cpu_count() or 4)
+    parallel_singletons = sum(len(grp) == 1 for _, grp in groups.values()) > 1
     has_gpu_work = any(
         (not spec.is_identity) and (device is not None or (backend is not None and len(grp) >= 4))
+        and (len(grp) > 1 or not parallel_singletons)
         for spec, grp in groups.values()
     )
     owned_device = False
@@ -700,9 +701,87 @@ def undistort_sparse_model(
         rt = GpuRuntime(gpu_device, gpu_lock=gpu_lock)
         gpu_undistorter = GpuImageUndistorter(CommandRecorder(rt), KernelLibrary(gpu_device))
 
+    def process_cpu_image(
+        item: tuple[int, SparseImageRecord],
+        spec: _CameraUndistortSpec,
+        maps: tuple[np.ndarray, np.ndarray] | None,
+    ) -> None:
+        im_pos, im = item
+        check_cancelled(cancel_event)
+        src_path = _safe_rel_image_path(img_root, im.name)
+        dst_path = _safe_rel_image_path(out_images, im.name)
+        expected = (spec.new_camera.width, spec.new_camera.height)
+        if spec.is_identity:
+            if sampled_rgb is not None and np.any(im.point3d_ids >= 0):
+                raw = _read_image_any_path(src_path)
+                actual = (int(raw.shape[1]), int(raw.shape[0]))
+                sampled_rgb[im_pos] = _sample_rgb_from_raw(raw, im.points2d_xy, im.point3d_ids)
+            else:
+                actual = _probe_image_dimensions(src_path)
+            if actual != expected:
+                raise ValueError(
+                    f"image {im.name!r} dimensions ({actual[0]}x{actual[1]}) do not match "
+                    f"camera {im.camera_id} metadata ({expected[0]}x{expected[1]})"
+                )
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            if src_path.resolve() != dst_path.resolve():
+                shutil.copy2(src_path, dst_path)
+            return
+
+        raw = _read_image_any_path(src_path)
+        actual = (int(raw.shape[1]), int(raw.shape[0]))
+        if actual != expected:
+            raise ValueError(
+                f"image {im.name!r} dimensions ({actual[0]}x{actual[1]}) do not match "
+                f"camera {im.camera_id} metadata ({expected[0]}x{expected[1]})"
+            )
+        if sampled_rgb is not None:
+            sampled_rgb[im_pos] = _sample_rgb_from_raw(raw, im.points2d_xy, im.point3d_ids)
+        assert maps is not None
+        remapped = cv2.remap(raw, maps[0], maps[1], interpolation=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_CONSTANT)
+        _write_image_any_path(dst_path, remapped)
+
     try:
+        # A scene with per-image intrinsics commonly has hundreds of one-image groups.
+        # Each group used to create its own pool and decode/remap/encode serially.
+        # Run those groups together, retaining at most one map per active worker.
+        singleton_groups = (
+            [(spec, items[0]) for spec, items in groups.values() if len(items) == 1]
+            if parallel_singletons else []
+        )
+        if len(singleton_groups) > 1:
+            def process_singleton(group: tuple[_CameraUndistortSpec, tuple[int, SparseImageRecord]]) -> None:
+                spec, item = group
+                check_cancelled(cancel_event)
+                maps = None if spec.is_identity else _materialize_remap_pair(spec)
+                process_cpu_image(item, spec, maps)
+
+            largest_map_bytes = max(
+                (int(spec.new_camera.width) * int(spec.new_camera.height) * 8
+                 for spec, _ in singleton_groups if not spec.is_identity),
+                default=1,
+            )
+            # Two float32 maps per image. Keep the aggregate maps bounded even
+            # for very large images; one image may itself exceed this budget.
+            singleton_workers = min(pool_workers, max(1, (256 * 1024 * 1024) // largest_map_bytes))
+            prev_cv_threads = cv2.getNumThreads()
+            cv2.setNumThreads(1)
+            try:
+                with ThreadPoolExecutor(max_workers=singleton_workers) as pool:
+                    futures = [pool.submit(process_singleton, group) for group in singleton_groups]
+                    for fut in as_completed(futures):
+                        fut.result()
+                        check_cancelled(cancel_event)
+                        done_imgs += 1
+                        log(f"[undistort] processed image [{done_imgs}/{total_units}]")
+            finally:
+                cv2.setNumThreads(prev_cv_threads)
+
         for spec, group_imgs in groups.values():
             check_cancelled(cancel_event)
+            if len(singleton_groups) > 1 and len(group_imgs) == 1:
+                continue
             expected_w, expected_h = spec.new_camera.width, spec.new_camera.height
 
             if gpu_undistorter is not None and not spec.is_identity:
@@ -821,65 +900,11 @@ def undistort_sparse_model(
                 None if spec.is_identity else _materialize_remap_pair(spec)
             )
 
-            def process_one_image(
-                item: tuple[int, SparseImageRecord],
-                _spec: _CameraUndistortSpec = spec,
-                _maps: tuple[np.ndarray, np.ndarray] | None = map_pair,
-                _ew: int = expected_w,
-                _eh: int = expected_h,
-            ) -> None:
-                im_pos, im = item
-                check_cancelled(cancel_event)
-                src_path = _safe_rel_image_path(img_root, im.name)
-                dst_path = _safe_rel_image_path(out_images, im.name)
-                if _spec.is_identity:
-                    if sampled_rgb is not None and np.any(im.point3d_ids >= 0):
-                        raw_id = _read_image_any_path(src_path)
-                        actual_w, actual_h = int(raw_id.shape[1]), int(raw_id.shape[0])
-                        if (actual_w, actual_h) != (_ew, _eh):
-                            raise ValueError(
-                                f"image {im.name!r} dimensions ({actual_w}x{actual_h}) do not match "
-                                f"camera {im.camera_id} metadata ({_ew}x{_eh})"
-                            )
-                        sampled_rgb[im_pos] = _sample_rgb_from_raw(
-                            raw_id, im.points2d_xy, im.point3d_ids
-                        )
-                    else:
-                        actual_w, actual_h = _probe_image_dimensions(src_path)
-                        if (actual_w, actual_h) != (_ew, _eh):
-                            raise ValueError(
-                                f"image {im.name!r} dimensions ({actual_w}x{actual_h}) do not match "
-                                f"camera {im.camera_id} metadata ({_ew}x{_eh})"
-                            )
-                    dst_path.parent.mkdir(parents=True, exist_ok=True)
-                    if src_path.resolve() != dst_path.resolve():
-                        shutil.copy2(src_path, dst_path)
-                    return
-
-                raw = _read_image_any_path(src_path)
-                actual_w, actual_h = int(raw.shape[1]), int(raw.shape[0])
-                if (actual_w, actual_h) != (_ew, _eh):
-                    raise ValueError(
-                        f"image {im.name!r} dimensions ({actual_w}x{actual_h}) do not match "
-                        f"camera {im.camera_id} metadata ({_ew}x{_eh})"
-                    )
-                if sampled_rgb is not None:
-                    sampled_rgb[im_pos] = _sample_rgb_from_raw(raw, im.points2d_xy, im.point3d_ids)
-                assert _maps is not None
-                remapped = cv2.remap(
-                    raw,
-                    _maps[0],
-                    _maps[1],
-                    interpolation=cv2.INTER_LINEAR,
-                    borderMode=cv2.BORDER_CONSTANT,
-                )
-                _write_image_any_path(dst_path, remapped)
-
             prev_cv_threads = cv2.getNumThreads()
             cv2.setNumThreads(1)
             try:
                 with ThreadPoolExecutor(max_workers=pool_workers) as pool:
-                    futures = [pool.submit(process_one_image, im) for im in group_imgs]
+                    futures = [pool.submit(process_cpu_image, im, spec, map_pair) for im in group_imgs]
                     for fut in as_completed(futures):
                         fut.result()
                         check_cancelled(cancel_event)

@@ -22,6 +22,7 @@ from trainer.backend.sfm import (
     undistort_sparse_model,
     write_colmap_sparse,
 )
+from trainer.backend.sfm.colmap_io import ColmapSparseModel, SparseCameraRecord, SparseImageRecord
 from trainer.data.colmap import load_colmap
 from trainer.frontend.cli import build_parser
 from trainer.frontend.reconstruction import pipeline as pl
@@ -77,6 +78,49 @@ def _render_synthetic_distorted_image(
 # ---------------------------------------------------------------------------
 # CPU Unit Tests
 # ---------------------------------------------------------------------------
+
+
+def test_undistort_multiple_camera_groups_matches_single_worker(tmp_path: Path) -> None:
+    rng = np.random.default_rng(42)
+    images_dir = tmp_path / "input"
+    images_dir.mkdir()
+    cameras = {
+        i: SparseCameraRecord(i, CameraModelId.SIMPLE_RADIAL, 64, 48,
+                              np.array([50.0 + i, 32.0, 24.0, distortion]))
+        for i, distortion in ((1, -0.1), (2, 0.05), (3, 0.0), (4, -0.04))
+    }
+    images = []
+    for i, camera_id in enumerate((1, 1, 2, 3, 4), 1):
+        name = f"image_{i}.png"
+        assert cv2.imwrite(str(images_dir / name), rng.integers(0, 256, (48, 64, 3), dtype=np.uint8))
+        images.append(SparseImageRecord(
+            i, np.array([1., 0., 0., 0.]), np.zeros(3), camera_id, name,
+            np.zeros((0, 2)), np.zeros(0, dtype=np.int64),
+        ))
+    model = ColmapSparseModel(cameras, images, [])
+    for workers in (1, 4):
+        undistort_sparse_model(tmp_path / "unused", images_dir, tmp_path / f"out_{workers}",
+                               src_model=model, num_workers=workers)
+
+    for im in images:
+        single = cv2.imread(str(tmp_path / "out_1" / "images" / im.name))
+        parallel = cv2.imread(str(tmp_path / "out_4" / "images" / im.name))
+        np.testing.assert_array_equal(single, parallel)
+    assert (tmp_path / "out_4" / "images" / "image_4.png").read_bytes() == (
+        images_dir / "image_4.png"
+    ).read_bytes()
+    for workers in (1, 4):
+        assert len(read_colmap_sparse(tmp_path / f"out_{workers}" / "sparse" / "0").images) == 5
+
+    # Singleton groups should also use the bounded CPU pool when an existing GPU
+    # device is supplied. No device methods are needed for these groups.
+    singleton_model = ColmapSparseModel(cameras, images[2:], [])
+    undistort_sparse_model(tmp_path / "unused", images_dir, tmp_path / "with_device",
+                           src_model=singleton_model, num_workers=4, device=object())
+    for im in singleton_model.images:
+        expected = cv2.imread(str(tmp_path / "out_4" / "images" / im.name))
+        actual = cv2.imread(str(tmp_path / "with_device" / "images" / im.name))
+        np.testing.assert_array_equal(actual, expected)
 
 
 def test_m4_strict_ascii_and_cli_hub_mapper_wiring(tmp_path: Path, monkeypatch) -> None:
