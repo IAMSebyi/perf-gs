@@ -1,0 +1,21 @@
+tests/test_reconstruction_slang.py
+  s_c0c4aa1eb7ffd0::t_446e9a035f4fac 25,83-125
+src/trainer/backend/sfm/undistort.py
+  s_c0c4aa1eb7ffd0::t_245bfb66c6710f 642-643,687,690,704-744,746-780,783-784,907
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "429c06c6e91cf9674dc17d533fb26b18f0b513ac",
+  "prompts": {},
+  "sessions": {
+    "s_c0c4aa1eb7ffd0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27e31-11c7-7a22-816c-f02a0bc3a731",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
