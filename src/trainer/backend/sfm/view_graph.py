@@ -399,6 +399,13 @@ def _estimate_centered_fundamental(
     return f_mat.astype(np.float64)
 
 
+def _component_identifiable_dense(block: csc_matrix) -> np.ndarray:
+    eigvals, modes = np.linalg.eigh(block.toarray())
+    cutoff = max(float(eigvals[-1]) * 1e-10, _OBS_JAC_FLOOR)
+    null_modes = modes[:, eigvals <= cutoff]
+    return np.linalg.norm(null_modes, axis=1) < 1e-4
+
+
 def _identifiable_focals(
     jac: csc_matrix | np.ndarray,
     focals: np.ndarray,
@@ -417,29 +424,46 @@ def _identifiable_focals(
         check_cancelled(cancel_event)
         block = normal[indices, :][:, indices]
         if indices.size <= 256:
-            eigvals, modes = np.linalg.eigh(block.toarray())
-            cutoff = max(eigvals[-1] * 1e-10, _OBS_JAC_FLOOR)
-            null_modes = modes[:, eigvals <= cutoff]
-            identifiable[indices] = np.linalg.norm(null_modes, axis=1) < 1e-4
-        else:
-            # A symmetric, unpivoted elimination of H - cutoff * I with
-            # positive pivots certifies every eigenvalue of H is above cutoff.
-            scale = float(np.max(np.asarray(abs(block).sum(axis=1))))
-            cutoff = max(scale * 1e-10, _OBS_JAC_FLOOR)
-            shifted = block.tocsc()
-            shifted.setdiag(shifted.diagonal() - cutoff)
-            try:
-                factor = splu(
-                    shifted, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
-                    options={"Equil": False, "SymmetricMode": True},
-                )
-            except RuntimeError:
-                continue
-            pivots = factor.U.diagonal()
-            identifiable[indices] = (
-                np.array_equal(factor.perm_r, factor.perm_c)
-                and np.all(np.isfinite(pivots) & (pivots > 0.0))
+            identifiable[indices] = _component_identifiable_dense(block)
+            continue
+
+        # Fast-path SPD certificate for well-constrained large components:
+        # symmetric unpivoted elimination of H - cutoff * I with positive pivots
+        # proves every eigenvalue of H exceeds cutoff.
+        scale = float(np.max(np.asarray(abs(block).sum(axis=1))))
+        cutoff = max(scale * 1e-10, _OBS_JAC_FLOOR)
+        shifted = block.tocsc()
+        shifted.setdiag(shifted.diagonal() - cutoff)
+        all_identifiable = False
+        try:
+            factor = splu(
+                shifted, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
+                options={"Equil": False, "SymmetricMode": True},
             )
+            pivots = factor.U.diagonal()
+            all_identifiable = (
+                np.array_equal(factor.perm_r, factor.perm_c)
+                and bool(np.all(np.isfinite(pivots) & (pivots > 0.0)))
+            )
+        except RuntimeError:
+            all_identifiable = False
+
+        if all_identifiable:
+            identifiable[indices] = True
+        elif indices.size <= 1024:
+            identifiable[indices] = _component_identifiable_dense(block)
+        else:
+            # Sparse per-camera nullspace support estimate for huge rank-deficient components:
+            # (cutoff * (H + cutoff * I)^-1)^3 suppresses identifiable eigenmodes while preserving ker(H).
+            reg = block.tocsc()
+            reg.setdiag(reg.diagonal() + cutoff)
+            reg_factor = splu(reg)
+            probes = np.random.default_rng(0).standard_normal((indices.size, 64))
+            y = probes
+            for _ in range(3):
+                y = cutoff * reg_factor.solve(y)
+            null_norm = np.sqrt(np.mean(y * y, axis=1))
+            identifiable[indices] = null_norm < 1e-4
 
     return identifiable
 
@@ -1027,16 +1051,18 @@ def _recover_single_pair_pose(
                     e_cnt = len(e_best_inl)
 
     source = "retry" if used_retry else "estimated"
-    # Check homography when translation is weak, suspect, or a planar model was reported.
-    if used_retry or is_planar_cfg or e_cnt < max(8, min_inlier_num):
+    is_uncalibrated = pair.config == int(TwoViewConfig.UNCALIBRATED)
+    # Check homography when translation is weak, uncalibrated, or a planar model was reported.
+    if used_retry or is_planar_cfg or is_uncalibrated or e_cnt < max(8, min_inlier_num):
         h_r, h_t, h_inl, h_pure_rot, h_mat = _recover_homography_pose(
             pts1, pts2, matches, thresh_norm
         )
         h_cnt = 0 if h_inl is None else int(h_inl.shape[0])
         if h_r is not None and h_inl is not None:
             if h_pure_rot and (
-                pair.config == int(TwoViewConfig.PANORAMIC) or h_cnt > e_cnt
-                or (used_retry and h_cnt >= e_cnt)
+                pair.config == int(TwoViewConfig.PANORAMIC)
+                or h_cnt > e_cnt
+                or ((used_retry or is_uncalibrated or is_planar_cfg) and h_cnt >= int(0.95 * e_cnt))
             ):
                 return h_r, None, h_inl, True, None, h_mat, source
             if not h_pure_rot and h_t is not None and (
