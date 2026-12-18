@@ -1,0 +1,20 @@
+shaders/sfm/bundle_adjustment.slang
+  h_af746f1f05a814 750,799
+shaders/sfm/bundle_adjustment_types.slang
+  h_af746f1f05a814 23,903
+src/trainer/backend/sfm/bundle_adjustment.py
+  h_af746f1f05a814 91,116-117,1101,1298,1394,1402-1407,1412
+tests/test_bundle_adjustment.py
+  h_af746f1f05a814 228,234-236,473-474,711,729,734,746,751,766,771,1122-1277
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0fc6fc2ebe15247502e17f25c5a71e27afb8249d",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
