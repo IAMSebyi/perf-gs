@@ -433,6 +433,8 @@ def test_input_validation_errors() -> None:
         GlobalPositioningConfig(min_scale=10.0, max_scale=1.0)
     with pytest.raises(ValueError, match="pcg_check_interval"):
         GlobalPositioningConfig(pcg_check_interval=0)
+    with pytest.raises(ValueError, match="step_tolerance"):
+        GlobalPositioningConfig(step_tolerance=-1e-4)
 
     # CSR bounds and dtypes
     with pytest.raises(ValueError, match="num_cameras"):
@@ -946,3 +948,50 @@ def test_gpu_zero_reduced_camera_gradient_still_updates_points(gpu_device):
     assert result.accepted_steps > 0
     assert result.final_cost < result.initial_cost * 1e-4
     np.testing.assert_allclose(result.pt_positions, [[0, 0, 4], [0, 0, 4]], atol=2e-3)
+
+
+def test_gpu_tiny_nonzero_reduced_camera_gradient_updates_points_without_breakdown(gpu_device):
+    """Regression for P0.1: 0 < rz0 <= 1e-30 must not trip curvature breakdown during fused first_batch."""
+    positioner = GlobalPositioner.create(gpu_device)
+    result = positioner.solve(
+        cam_rotations=np.eye(3)[None],
+        cam_indices=np.zeros(3, dtype=np.int32),
+        pt_indices=np.arange(3, dtype=np.int32),
+        world_rays=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]),
+        init_cam_centers=np.zeros((1, 3)),
+        init_pt_positions=np.array([[-1.0, 0.0, 4.0], [1.0, 0.0, 4.0], [0.0, 4e-12, 4.0]]),
+        init_obs_scales=np.full(3, 0.25),
+        scale_fixed=np.ones(3, dtype=bool),
+    )
+
+    assert not result.had_pcg_breakdown
+    assert result.termination_reason != "pcg_breakdown"
+    assert result.accepted_steps > 0
+    assert result.final_cost < result.initial_cost * 1e-4
+    np.testing.assert_allclose(result.pt_positions, [[0, 0, 4], [0, 0, 4], [0, 0, 4]], atol=2e-3)
+
+
+def test_gpu_high_initial_damping_relaxes_instead_of_premature_convergence(gpu_device) -> None:
+    """Regression for P1.4: heavily damped tiny accepted steps must not exit early at step 1."""
+    scene = _make_synthetic_rig_scene(num_cameras=10, num_points=60, seed=91)
+    rng = np.random.default_rng(92)
+    init_c = scene["cam_centers"] + rng.normal(scale=0.4, size=scene["cam_centers"].shape)
+    init_p = scene["pt_positions"] + rng.normal(scale=0.4, size=scene["pt_positions"].shape)
+
+    positioner = GlobalPositioner.create(
+        gpu_device,
+        config=GlobalPositioningConfig(initial_lambda=1e5, function_tolerance=5e-4, max_iterations=80),
+    )
+    res = positioner.solve(
+        cam_rotations=scene["cam_rotations"],
+        cam_indices=scene["cam_indices"],
+        pt_indices=scene["pt_indices"],
+        world_rays=scene["world_rays"],
+        init_cam_centers=init_c,
+        init_pt_positions=init_p,
+    )
+
+    assert res.accepted_steps > 5
+    assert res.final_cost < res.initial_cost * 1e-3
+    s, rot, t = _umeyama_align(res.cam_centers, scene["cam_centers"])
+    assert _rmse(_apply_transform(res.cam_centers, s, rot, t), scene["cam_centers"]) < 1e-3

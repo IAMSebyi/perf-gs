@@ -11,11 +11,110 @@ static const uint GP_MAX_REDUCE_BLOCKS = 256u;
 static const float GP_RESIDUAL_EPS = 1e-12f;
 static const float GP_LDL_PIVOT_REL_FLOOR = 1e-6f;
 static const float GP_SCALE_FLOOR = 1e-30f;
+static const float GP_PCG_NOISE_RZ_FLOOR = 1e-24f;
 
 // Negative tolerance is used by standalone matvecs and the initial dot product.
 bool pcgWorkActive(StructuredBuffer<float> scalars, float tol_sq)
 {
-    return tol_sq < 0.0f || (scalars[5] == 0.0f && scalars[0] > tol_sq * scalars[1]);
+    return tol_sq < 0.0f
+        || (scalars[5] == 0.0f && scalars[0] > tol_sq * scalars[1] && scalars[0] > GP_SCALE_FLOOR);
+}
+
+// Single-workgroup scalar PCG state transition shared across GP, BA, and RA.
+// pcg_scalars layout: [0]=rz, [1]=rz0, [2]=pq, [3]=alpha, [4]=beta,
+//                     [5]=status (0=ok, 1=curvature_breakdown, 2=nonfinite), [6]=steps run.
+// mode: 0 = initialize rz and rz0; 1 = compute alpha from pq; 2 = compute beta from new rz.
+void updatePcgScalarState(
+    RWStructuredBuffer<float> pcg_scalars,
+    float total,
+    uint mode,
+    float tol_sq)
+{
+    bool finite_total = !isnan(total) && !isinf(total);
+    if (mode == 0u)
+    {
+        pcg_scalars[0] = total;
+        pcg_scalars[1] = total;
+        pcg_scalars[2] = 0.0f;
+        pcg_scalars[3] = 0.0f;
+        pcg_scalars[4] = 0.0f;
+        pcg_scalars[5] = (!finite_total) ? 2.0f : ((total < 0.0f) ? 1.0f : 0.0f);
+        pcg_scalars[6] = 0.0f;
+    }
+    else if (mode == 1u)
+    {
+        float rz = pcg_scalars[0];
+        float rz0 = pcg_scalars[1];
+        float status = pcg_scalars[5];
+        pcg_scalars[2] = total;
+        if (status != 0.0f)
+        {
+            pcg_scalars[3] = 0.0f;
+        }
+        else if (!finite_total || isnan(rz) || isinf(rz))
+        {
+            pcg_scalars[3] = 0.0f;
+            pcg_scalars[5] = 2.0f;
+        }
+        else if (rz > tol_sq * rz0 && rz > GP_SCALE_FLOOR)
+        {
+            if (total > GP_SCALE_FLOOR)
+            {
+                pcg_scalars[3] = rz / total;
+                pcg_scalars[6] += 1.0f;
+            }
+            else if (total >= 0.0f && rz <= GP_PCG_NOISE_RZ_FLOOR)
+            {
+                // Noise-floor gradient with underflowed non-negative curvature: exit PCG
+                // cleanly instead of raising a false breakdown during fused batches.
+                pcg_scalars[0] = 0.0f;
+                pcg_scalars[3] = 0.0f;
+            }
+            else
+            {
+                pcg_scalars[3] = 0.0f;
+                pcg_scalars[5] = 1.0f;
+            }
+        }
+        else
+        {
+            pcg_scalars[3] = 0.0f;
+        }
+    }
+    else
+    {
+        float rz_old = pcg_scalars[0];
+        float rz0 = pcg_scalars[1];
+        float status = pcg_scalars[5];
+        if (status != 0.0f)
+        {
+            pcg_scalars[4] = 0.0f;
+        }
+        else if (!finite_total)
+        {
+            pcg_scalars[4] = 0.0f;
+            pcg_scalars[5] = 2.0f;
+        }
+        else if (rz_old > tol_sq * rz0 && rz_old > GP_SCALE_FLOOR)
+        {
+            if (total < 0.0f)
+            {
+                pcg_scalars[0] = 0.0f;
+                pcg_scalars[4] = 0.0f;
+                pcg_scalars[5] = 1.0f;
+            }
+            else
+            {
+                pcg_scalars[0] = total;
+                bool active = (total > tol_sq * rz0) && (total > GP_SCALE_FLOOR);
+                pcg_scalars[4] = active ? (total / rz_old) : 0.0f;
+            }
+        }
+        else
+        {
+            pcg_scalars[4] = 0.0f;
+        }
+    }
 }
 
 // Symmetric 3x3 matrix packed into two 16-byte float4 vectors (32 bytes total):

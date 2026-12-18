@@ -72,6 +72,7 @@ class GlobalPositioningConfig:
     diag_floor: float = 1e-6
     min_scale: float = 1e-4
     max_scale: float = 1e4
+    step_tolerance: float = 1e-4
 
     def __post_init__(self) -> None:
         if self.huber_delta <= 0.0 or not np.isfinite(self.huber_delta):
@@ -96,6 +97,8 @@ class GlobalPositioningConfig:
             raise ValueError("require 0 < min_scale <= max_scale")
         if not (np.isfinite(self.min_scale) and np.isfinite(self.max_scale)):
             raise ValueError("min_scale and max_scale must be finite")
+        if self.step_tolerance < 0.0 or not np.isfinite(self.step_tolerance):
+            raise ValueError("step_tolerance must be finite and >= 0")
 
 
 @dataclass(frozen=True)
@@ -476,6 +479,7 @@ class GlobalPositioner(ComputePass):
         "pcg_gather_sp": ("sfm/global_positioning.slang", "pcgGatherCameraSp"),
         "pcg_dot_blocks": ("sfm/global_positioning.slang", "pcgDotBlocks"),
         "pcg_reduce_scalar": ("sfm/global_positioning.slang", "pcgReduceScalar"),
+        "pcg_dot_reduce_single": ("sfm/global_positioning.slang", "pcgDotAndReduceSingle"),
         "pcg_update_dc_rz": ("sfm/global_positioning.slang", "pcgUpdateDcRZ"),
         "pcg_update_p": ("sfm/global_positioning.slang", "pcgUpdateP"),
         "apply_camera_step": ("sfm/global_positioning.slang", "applyCameraStep"),
@@ -600,27 +604,43 @@ class GlobalPositioner(ComputePass):
             pcg_p=buffers.pcg_p.storage,
             params=params,
         )
+        self._record_pcg_dot_and_scalar(
+            buffers, buffers.pcg_r, buffers.pcg_z, cam_dot_blocks, tol_sq, mode=0,
+        )
+
+    def _record_pcg_dot_and_scalar(
+        self, buffers: GlobalPositioningBuffers, vec_a: spy.NDBuffer, vec_b: spy.NDBuffer,
+        cam_dot_blocks: int, tol_sq: float, *, mode: int,
+    ) -> None:
+        dot_marker, reduce_marker = (
+            ("gp_pcg_init_rz_blocks", "gp_pcg_init_rz_reduce"),
+            ("gp_pcg_pq_blocks", "gp_pcg_alpha"),
+            ("gp_pcg_rz_blocks", "gp_pcg_beta"),
+        )[mode]
+        if cam_dot_blocks == 1:
+            self._dispatch(
+                self._k.pcg_dot_reduce_single,
+                f"{reduce_marker}_single",
+                thread_count=[256, 1, 1],
+                vec_a=vec_a.storage, vec_b=vec_b.storage,
+                dot_partials=buffers.dot_partials.storage, pcg_scalars=buffers.pcg_scalars.storage,
+                tol_sq=(-1.0 if mode == 0 else tol_sq), num_cameras=buffers.num_cameras,
+                mode=mode,
+            )
+            return
         self._dispatch(
-            self._k.pcg_dot_blocks,
-            "gp_pcg_init_rz_blocks",
+            self._k.pcg_dot_blocks, dot_marker,
             thread_count=[cam_dot_blocks * 256, 1, 1],
-            vec_a=buffers.pcg_r.storage,
-            vec_b=buffers.pcg_z.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            tol_sq=-1.0,
-            dot_partials=buffers.dot_partials.storage,
-            num_cameras=buffers.num_cameras,
+            vec_a=vec_a.storage, vec_b=vec_b.storage,
+            pcg_scalars=buffers.pcg_scalars.storage, tol_sq=(-1.0 if mode == 0 else tol_sq),
+            dot_partials=buffers.dot_partials.storage, num_cameras=buffers.num_cameras,
             num_blocks=cam_dot_blocks,
         )
         self._dispatch(
-            self._k.pcg_reduce_scalar,
-            "gp_pcg_init_rz_reduce",
-            thread_count=[256, 1, 1],
-            dot_partials=buffers.dot_partials.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            num_blocks=cam_dot_blocks,
-            mode=0,
-            tol_sq=tol_sq,
+            self._k.pcg_reduce_scalar, reduce_marker,
+            thread_count=[256, 1, 1], dot_partials=buffers.dot_partials.storage,
+            pcg_scalars=buffers.pcg_scalars.storage, num_blocks=cam_dot_blocks,
+            mode=mode, tol_sq=tol_sq,
         )
 
     def record_apply_schur_operator(
@@ -667,27 +687,8 @@ class GlobalPositioner(ComputePass):
         """Record one matrix-free Block-Jacobi PCG iteration."""
         cam_threads = linear_thread_count_256(buffers.num_cameras)
         self.record_apply_schur_operator(buffers, tol_sq=tol_sq)
-        self._dispatch(
-            self._k.pcg_dot_blocks,
-            "gp_pcg_pq_blocks",
-            thread_count=[cam_dot_blocks * 256, 1, 1],
-            vec_a=buffers.pcg_p.storage,
-            vec_b=buffers.pcg_q.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            tol_sq=tol_sq,
-            dot_partials=buffers.dot_partials.storage,
-            num_cameras=buffers.num_cameras,
-            num_blocks=cam_dot_blocks,
-        )
-        self._dispatch(
-            self._k.pcg_reduce_scalar,
-            "gp_pcg_alpha",
-            thread_count=[256, 1, 1],
-            dot_partials=buffers.dot_partials.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            num_blocks=cam_dot_blocks,
-            mode=1,
-            tol_sq=tol_sq,
+        self._record_pcg_dot_and_scalar(
+            buffers, buffers.pcg_p, buffers.pcg_q, cam_dot_blocks, tol_sq, mode=1,
         )
         self._dispatch(
             self._k.pcg_update_dc_rz,
@@ -702,27 +703,8 @@ class GlobalPositioner(ComputePass):
             pcg_z=buffers.pcg_z.storage,
             num_cameras=buffers.num_cameras,
         )
-        self._dispatch(
-            self._k.pcg_dot_blocks,
-            "gp_pcg_rz_blocks",
-            thread_count=[cam_dot_blocks * 256, 1, 1],
-            vec_a=buffers.pcg_r.storage,
-            vec_b=buffers.pcg_z.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            tol_sq=tol_sq,
-            dot_partials=buffers.dot_partials.storage,
-            num_cameras=buffers.num_cameras,
-            num_blocks=cam_dot_blocks,
-        )
-        self._dispatch(
-            self._k.pcg_reduce_scalar,
-            "gp_pcg_beta",
-            thread_count=[256, 1, 1],
-            dot_partials=buffers.dot_partials.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            num_blocks=cam_dot_blocks,
-            mode=2,
-            tol_sq=tol_sq,
+        self._record_pcg_dot_and_scalar(
+            buffers, buffers.pcg_r, buffers.pcg_z, cam_dot_blocks, tol_sq, mode=2,
         )
         self._dispatch(
             self._k.pcg_update_p,
@@ -852,7 +834,7 @@ class GlobalPositioner(ComputePass):
             rz, rz0, status, steps = self._read_pcg_state(buffers)
             if not np.isfinite(rz):
                 return steps, done, 2
-            if status != 0 or rz <= tol_sq * rz0:
+            if status != 0 or rz <= 1e-30 or rz <= tol_sq * rz0:
                 break
         return steps, done, status
 
@@ -1031,7 +1013,7 @@ class GlobalPositioner(ComputePass):
             iterations += 1
             params["lambda_val"] = float(lam)
             if cfg.pcg_inexact_lm:
-                rel_tol = max(cfg.pcg_tolerance, min(0.05, 0.25 / (1.0 + accepted_steps * accepted_steps)))
+                rel_tol = max(cfg.pcg_tolerance, min(0.1, 0.25 / (1.0 + accepted_steps * accepted_steps)))
                 iter_tol_sq = float(rel_tol * rel_tol)
             else:
                 iter_tol_sq = tol_sq
@@ -1097,6 +1079,7 @@ class GlobalPositioner(ComputePass):
                     # Non-positive predicted reduction (e.g. active scale bound clamping
                     # or PCG breakdown): accept decrease but do not shrink damping.
                     factor = 1.0 if pcg_status == 0 else 2.0
+                lam_step = lam
                 lam = float(np.clip(lam * factor, _LAMBDA_MIN, _LAMBDA_MAX))
                 nu = 2.0
 
@@ -1104,12 +1087,17 @@ class GlobalPositioner(ComputePass):
                     converged = True
                     termination_reason = "converged"
                     break
-                if pcg_status == 0 and actual_reduction <= cfg.function_tolerance * max(prev_cost, 1e-12):
+                high_damping = lam_step > 1.0
+                if (
+                    pcg_status == 0
+                    and actual_reduction <= cfg.function_tolerance * max(prev_cost, 1e-12)
+                    and (not high_damping or factor >= 1.0)
+                ):
                     consecutive_small += 1
                     with self._commands.runtime.gpu_lock:
                         dc_step = unpack_float4_vec3(buffers.pcg_dc, num_cameras)
                     max_dc = float(np.max(np.linalg.norm(dc_step, axis=1)))
-                    if consecutive_small >= 2 or max_dc <= max(1e-4, cfg.function_tolerance):
+                    if consecutive_small >= 2 or (not high_damping and max_dc <= cfg.step_tolerance):
                         converged = True
                         termination_reason = "converged"
                         break
