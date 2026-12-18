@@ -1,0 +1,18 @@
+src/trainer/backend/sfm/mapper.py
+  h_af746f1f05a814 80,545,551-556,563-566,622-625,638,684,697-699,822-823,826,830-833
+src/trainer/backend/sfm/tracks.py
+  h_af746f1f05a814 27,32-33,518-540,552-555,557,559-562,579-598,600-601,1014-1017,1022-1026,1036-1037,1064-1065,1067,1070,1080-1118,1126
+tests/test_sfm_mapper.py
+  h_af746f1f05a814 692-722,816-854,1150-1297
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "767dabb6f5051e727e7620f574f9a11b08982919",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
