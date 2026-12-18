@@ -574,7 +574,7 @@ def test_ba_input_validation_errors() -> None:
 
 
 def test_fov_radial_distortion_injectivity_adapts_to_camera_corners() -> None:
-    """Verify P2.3d: radial distortion injectivity adapts to wide-angle and telephoto corner FOV."""
+    """Radial distortion injectivity adapts to wide-angle and telephoto corner FOV."""
     # Telephoto lens (corner r_d ~ 0.156): k1=-1.2 fails hardcoded r=0.85 yet stays injective on FOV.
     tele_params = np.array([3200.0, 400.0, 300.0, -1.2], dtype=np.float64)
     assert not check_radial_distortion_injective(
@@ -846,7 +846,7 @@ def test_gpu_jacobians_and_schur_operator_match_float64_finite_differences(gpu_d
         b_cam_ref[cs] -= w_ji3.T @ r0
         b_pt_ref[p_i] -= w_jx.T @ r0
 
-    # Anchor prior via central finite differences to cross-check evaluateAnchorPosePrior Jacobian!
+    # Check anchor prior via central finite differences against evaluateAnchorPosePrior.
     r_anc = _anchor_residual_np(q32[av], t32[av], anchor_q0, anchor_t0)
     j_anc_fd = np.zeros((6, 6), dtype=np.float64)
     for d in range(6):
@@ -1080,7 +1080,7 @@ def test_gpu_ba_depth_constraints_recover_metric_scale_and_guard_behind_camera(g
     rng = np.random.default_rng(611)
     n_o = scene["depths"].shape[0]
 
-    # Initialize scene at wrong global scale (0.35x of true metric scale!) + pose/point noise,
+    # Initialize at a wrong global scale (0.35x) with pose/point noise to test scale recovery.
     # and place 1 outlier 3D point behind a camera initially to test behind-camera safety.
     wrong_scale = 0.35
     scaled_centers = wrong_scale * scene["cam_centers"]
@@ -1120,11 +1120,11 @@ def test_gpu_ba_depth_constraints_recover_metric_scale_and_guard_behind_camera(g
     assert np.all(np.isfinite(res.cam_centers))
     assert np.all(np.isfinite(res.pt_positions))
 
-    # Fitted Sim(3) scale must be ~1.0 (metric scale recovered from depth constraints!).
+    # Fitted Sim(3) scale must match 1.0 once depth constraints resolve metric scale.
     sim_scale, _, _ = _umeyama_sim3(res.cam_centers, scene["cam_centers"], with_scale=True)
     assert abs(sim_scale - 1.0) < 3e-3
 
-    # Pure rigid SE(3) alignment WITHOUT rescaling (with_scale=False) must match ground truth!
+    # Rigid SE(3) alignment without rescaling must also match ground truth.
     _, r_se3, t_se3 = _umeyama_sim3(res.cam_centers, scene["cam_centers"], with_scale=False)
     aligned_cams = (res.cam_centers @ r_se3.T) + t_se3
     aligned_pts = (res.pt_positions @ r_se3.T) + t_se3
@@ -1173,7 +1173,7 @@ def test_gpu_ba_behind_camera_initial_point_produces_no_nans(gpu_device) -> None
 
 
 def test_gpu_ba_tiny_reduced_camera_gradient_updates_points_without_breakdown(gpu_device) -> None:
-    """Regression for P0.1: symmetric camera gradient with tiny residual noise updates points cleanly."""
+    """Symmetric camera gradient with tiny residual noise updates points without PCG breakdown."""
     ba = BundleAdjuster.create(
         gpu_device,
         config=BundleAdjustmentConfig(huber_delta=100.0, max_iterations=50),
@@ -1200,7 +1200,7 @@ def test_gpu_ba_tiny_reduced_camera_gradient_updates_points_without_breakdown(gp
 
 
 def test_gpu_behind_camera_jacobian_and_cost_barrier(gpu_device) -> None:
-    """Regression for P0.3: behind-camera barrier must exceed large front errors and match FD Jacobians."""
+    """Behind-camera barrier must exceed large front errors and match finite-difference Jacobians."""
     cfg = BundleAdjustmentConfig(huber_delta=1.0, optimize_intrinsics=False)
     ba = BundleAdjuster.create(gpu_device, config=cfg)
 
@@ -1251,7 +1251,7 @@ def test_gpu_behind_camera_jacobian_and_cost_barrier(gpu_device) -> None:
         obs32 = np.frombuffer(buffers.obs_2d_depth.to_numpy().tobytes(), dtype=np.float32).reshape(1, 4).astype(np.float64)
         return cost, got_rw[0], got_jp[0], got_jx[0], (q32[0], t32[0], x32[0], intr32[0], obs32[0], sp)
 
-    # 1. Compare cost of a severe 500 px front error vs behind-camera (no cost cliff!).
+    # Compare a large front error against a behind-camera point.
     cost_front_500px, *_ = eval_single_obs_cost(np.array([0.0, 0.0, 1.0]), np.array([1000.0, 500.0]))
     cost_behind, rw_b, jp_b, jx_b, ref_b = eval_single_obs_cost(np.array([0.0, 0.0, -0.25]), np.array([500.0, 500.0]))
     assert cost_behind > 5.0 * cost_front_500px
@@ -1299,7 +1299,7 @@ def test_gpu_behind_camera_jacobian_and_cost_barrier(gpu_device) -> None:
 
 
 def test_gpu_ba_high_initial_damping_relaxes_instead_of_premature_convergence(gpu_device) -> None:
-    """Regression for P1.4: BA under high damping unwinds lambda cleanly before converging."""
+    """BA under high initial damping unwinds lambda cleanly before converging."""
     sc = _make_synthetic_ba_scene(
         num_views=8, num_points=45, camera_models=[CameraModelId.SIMPLE_PINHOLE], seed=191,
     )
@@ -1329,7 +1329,7 @@ def test_gpu_ba_high_initial_damping_relaxes_instead_of_premature_convergence(gp
 
 
 def test_gpu_ba_decoupled_huber_resists_severe_depth_outliers(gpu_device) -> None:
-    """Verify P2.1: depth outliers do not downweight 2D reprojection IRLS weights."""
+    """Depth outliers must not downweight 2D reprojection IRLS weights."""
     true_scale = 12.0
     sc = _make_synthetic_ba_scene(
         num_views=12,
@@ -1387,7 +1387,7 @@ def test_gpu_ba_decoupled_huber_resists_severe_depth_outliers(gpu_device) -> Non
         ),
     )
     got_rw = np.frombuffer(buffers.obs_res_weight.to_numpy().tobytes(), dtype=np.float32).reshape(n_o, 4)
-    # Outlier depth rows must have huge |rz| >> huber_delta_norm yet w_2d ~ 1.0!
+    # Outlier depth rows must have |rz| >> huber_delta_norm while keeping w_2d near 1.0.
     assert np.all(np.abs(got_rw[outlier_mask[csr.perm], 2]) > 5.0 * sp["huber_delta_norm"])
     assert np.all(got_rw[:, 3] > 0.999)
 
@@ -1453,7 +1453,7 @@ def test_gpu_ba_decoupled_huber_resists_severe_depth_outliers(gpu_device) -> Non
 
 
 def test_gpu_ba_wide_fov_and_telephoto_injectivity_guard(gpu_device) -> None:
-    """Verify P2.3d: BA optimizes strong telephoto distortion and prevents wide-angle FOV folds."""
+    """BA optimizes strong telephoto distortion while preventing wide-angle FOV folds."""
     # 1. Telephoto camera where true k1=-1.1 fails hardcoded max_radius_norm=0.85 yet is injective over FOV.
     rng = np.random.default_rng(915)
     gt_tele = np.array([2600.0, 400.0, 300.0, -1.1], dtype=np.float64)
@@ -1492,7 +1492,7 @@ def test_gpu_ba_wide_fov_and_telephoto_injectivity_guard(gpu_device) -> None:
         CameraModelId.SIMPLE_RADIAL, est_tele, image_size=(800.0, 600.0),
     )
 
-    # 2. Wide-angle camera: outward pixel corruption must not push k1 into folding the wide corner!
+    # Wide-angle camera: corner contraction must not push k1 into a corner fold.
     gt_wide = np.array([420.0, 640.0, 480.0, -0.02], dtype=np.float64)
     pts_wide = rng.uniform(-1.6, 1.6, size=(80, 3))
     pts_wide[:, 2] *= 0.4

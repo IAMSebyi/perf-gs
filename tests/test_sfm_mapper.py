@@ -420,7 +420,7 @@ def test_colmap_database_io_and_sparse_binary_round_trip(tmp_path: Path) -> None
             "INSERT INTO matches VALUES (?, ?, ?, ?)",
             (encode_pair_id(23, 105), len(raw), 2, raw.tobytes()),
         )
-        # Pair (7, 105): WATERMARK (7) invalid config -> must be skipped!
+        # Pair (7, 105): WATERMARK (7) invalid config must be skipped.
         con.execute(
             "INSERT INTO two_view_geometries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -693,7 +693,7 @@ def test_rectified_focal_calibration_respects_scale_observability(
 def test_identifiable_focals_keeps_observable_cameras_in_large_rank_deficient_component(
     num_cameras: int,
 ) -> None:
-    """Verify P2.3b: >256 camera components identify observable cameras even beside unobservable peers."""
+    """Large (>256 camera) components identify observable cameras beside unobservable peers."""
     from scipy.sparse import lil_matrix
 
     from trainer.backend.sfm.view_graph import _identifiable_focals
@@ -814,7 +814,7 @@ def test_relative_pose_estimation_with_outliers() -> None:
 
 
 def test_relative_pose_detects_uncalibrated_pure_rotation() -> None:
-    """Verify P2.3a: UNCALIBRATED pairs with zero baseline are flagged panoramic instead of fake translation."""
+    """Uncalibrated pairs with zero baseline are classified as panoramic."""
     rng = np.random.default_rng(203)
     xyz = np.column_stack((rng.uniform(-0.8, 0.8, (120, 2)), rng.uniform(3.0, 6.0, 120)))
     camera = SfMCamera(
@@ -855,7 +855,7 @@ def test_relative_pose_detects_uncalibrated_pure_rotation() -> None:
 def test_track_establishment_deduplication_inconsistency_and_filters() -> None:
     # 4 views with 3 keypoints each:
     # - Track A: (0,0)-(1,0)-(2,0)-(2,1) where kp[2][0] and kp[2][1] are 2 px apart (consistent -> deduplicate)
-    # - Track B: (0,1)-(1,1)-(3,0)-(3,1) where kp[3][0] and kp[3][1] are 25 px apart (inconsistent -> drop view 3 -> length 2 < 3 -> dropped!)
+    # Track B: (0,1)-(1,1)-(3,0)-(3,1) with 25 px offset in view 3 drops view 3 (< 3 views -> dropped).
     # - Track C: (0,2)-(1,2)-(2,2)-(3,2) clean 4-view track.
     kp0 = np.array([[100.0, 100.0], [200.0, 200.0], [300.0, 300.0]], dtype=np.float64)
     kp1 = np.array([[102.0, 100.0], [202.0, 200.0], [302.0, 300.0]], dtype=np.float64)
@@ -872,7 +872,7 @@ def test_track_establishment_deduplication_inconsistency_and_filters() -> None:
         mk_pair(1, 2, [(0, 0), (2, 2)]),
         mk_pair(0, 2, [(0, 1), (2, 2)]),  # merges (2, 0) and (2, 1) within 2 px
         mk_pair(1, 3, [(1, 0), (2, 2)]),
-        mk_pair(0, 3, [(1, 1), (2, 2)]),  # merges (3, 0) and (3, 1) 30 px apart -> rejected!
+        mk_pair(0, 3, [(1, 1), (2, 2)]),  # (3, 0)-(3, 1) are 30 px apart -> rejected.
     ]
     reg = np.ones(4, dtype=bool)
     tracks = establish_tracks(
@@ -882,7 +882,7 @@ def test_track_establishment_deduplication_inconsistency_and_filters() -> None:
         thres_inconsistency_px=10.0,
         min_num_view_per_track=3,
     )
-    # Only Track A (3 unique views: 0, 1, 2) and Track C (4 unique views: 0, 1, 2, 3) survive!
+    # Only Track A (views 0, 1, 2) and Track C (views 0, 1, 2, 3) survive.
     assert tracks.num_tracks == 2
     lengths = sorted(np.diff(tracks.offsets).tolist())
     assert lengths == [3, 4]
@@ -1045,7 +1045,7 @@ def test_establish_tracks_keeps_most_tracks_under_wrong_correspondences() -> Non
 
 
 def test_establish_tracks_preserves_multiview_tracks_on_bridge_conflict_and_blocks_drift() -> None:
-    """Regression for P1.2: bridge conflicts between 2+ view tracks and transitive pixel drift."""
+    """Bridge conflicts between multi-view tracks stay separated and transitive drift is blocked."""
     # Component A (0,0)-(1,0)-(2,0) (3 views, no triangle) and Component B (1,1)-(3,0) (2 views)
     # have a single chimeric bridge edge (0,0)-(3,0) with weaker support than their own edges,
     # conflicting in image 1 where kp[1][0] and kp[1][1] are 100 px apart.
@@ -1099,7 +1099,7 @@ def test_establish_tracks_preserves_multiview_tracks_on_bridge_conflict_and_bloc
         edge_u, edge_v, tri, sup, 4, node_img, node_x, node_y, node_deg,
         max_sq=100.0, min_num_view_per_track=2,
     )
-    # node 3 (x=113) must conflict against node 1 (x=100) span (13 > 10) and stay separate from group of node 0!
+    # Node 3 (x=113) conflicts with node 1 (x=100, span 13 > 10) and stays outside group 0.
     g_map = dict(zip(mem.tolist(), grp.tolist()))
     assert g_map[0] == g_map[2]
     assert g_map.get(3) != g_map[0]
@@ -1148,7 +1148,7 @@ def test_complete_tracks_recovers_rejected_observations_and_removed_tracks() -> 
 
 
 def test_reprojection_filter_and_completion_use_distorted_pixels_and_anisotropic_focals() -> None:
-    """Verify P2.3c: reprojection filtering and track completion measure exact distorted pixels with fx != fy."""
+    """Reprojection filtering and track completion measure distorted pixels with anisotropic focals."""
     # Part 1: Anisotropic PINHOLE camera (fx=1200, fy=600)
     cam_pin = SfMCamera(
         0, 1, CameraModelId.PINHOLE, 1600, 1200,
@@ -1213,7 +1213,7 @@ def test_reprojection_filter_and_completion_use_distorted_pixels_and_anisotropic
 
     norm_r_in, valid_r_in = _normalize_observations([cam_rad], images_rad, t_rad.image_indices, px_r_in)
     assert np.all(valid_r_in)
-    # Confirm old normalized metric falsely exceeds 2.0 px while distorted pixel metric keeps it!
+    # Confirm the normalized-plane metric falsely rejects at 2.0 px while distorted pixel error keeps it.
     _, _, rej_norm_wrong = filter_tracks_by_reprojection_normalized(
         t_rad, rots, trans, pt_corner, dummy_norm,
         max_reprojection_error=2.0, min_num_view_per_track=3,
@@ -1234,7 +1234,7 @@ def test_reprojection_filter_and_completion_use_distorted_pixels_and_anisotropic
     assert rej_px_in == 0 and kept_in.num_observations == 4
     assert rej_px_out == 1
 
-    # Complete_tracks also recovers the 1.6 px distorted corner observation (and excludes valid_mask=False!).
+    # complete_tracks also recovers the distorted corner observation and excludes invalid pixels.
     empty_survivors = TrackSet(
         offsets=np.array([0], dtype=np.int64),
         image_indices=np.zeros(0, dtype=np.int32),
@@ -1251,7 +1251,7 @@ def test_reprojection_filter_and_completion_use_distorted_pixels_and_anisotropic
 
 
 def test_normalize_observations_propagates_valid_mask_to_complete_tracks() -> None:
-    """Verify P2.3c: _normalize_observations surfaces undistortion failure instead of finite garbage."""
+    """Invalid undistorted observations are excluded rather than treated as finite."""
     from trainer.backend.sfm.mapper import _normalize_observations
 
     cam = SfMCamera(
@@ -1296,7 +1296,7 @@ def test_normalize_observations_propagates_valid_mask_to_complete_tracks() -> No
 
 
 def test_rescue_tracks_after_global_positioning_rejects_outlier_corruption() -> None:
-    """Regression for P1.1: rescue must not corrupt Huber GP points using an outlier ray."""
+    """Post-GP rescue must not overwrite well-initialized Huber GP points using an outlier ray."""
     from trainer.backend.sfm.tracks import rescue_tracks_after_global_positioning
 
     centers = np.array(
@@ -1468,7 +1468,7 @@ def test_gpu_rotation_averager_recovers_rotations_with_gross_outliers(gpu_device
 
 
 def test_gpu_rotation_averager_single_admm_step_nonzero_and_clamped_irls(gpu_device) -> None:
-    """Regression for P1.3: single ADMM inner step must run non-zero PCG and large IRLS steps clamp safely."""
+    """Single ADMM inner step runs non-zero PCG and large IRLS steps clamp safely."""
     gt_rots = np.stack([
         np.eye(3, dtype=np.float64),
         _so3_exp(np.array([0.0, 0.25, 0.0])),
@@ -1615,7 +1615,7 @@ def test_gpu_mapper_keeps_reconstructible_island_beside_larger_panorama(gpu_devi
 
 
 def test_gpu_mapper_allow_two_view_tracks_survives_final_refit(gpu_device, tmp_path: Path) -> None:
-    """Regression for P0.2: recovered 2-view tracks must survive post-refit filtering and pruning."""
+    """Recovered two-view tracks survive final refit filtering and pruning when allow_two_view_tracks=True."""
     db_path = tmp_path / "two_view_refit.db"
     gt = _build_synthetic_sfm_database(
         db_path,

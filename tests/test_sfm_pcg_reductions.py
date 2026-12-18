@@ -83,7 +83,7 @@ def test_single_workgroup_pcg_reduction_matches_two_pass(gpu_device) -> None:
 
 
 def test_pcg_scalar_noise_floor_avoids_false_breakdown_and_keeps_real_breakdown(gpu_device) -> None:
-    """Verify P0.1: tiny rz0/rz noise floors do not flag breakdown while true breakdowns do."""
+    """Tiny rz0/rz noise floors do not flag breakdown while true breakdowns do."""
     gp = GlobalPositioner.create(gpu_device)
     ba = BundleAdjuster.create(gpu_device)
     ra = RotationAverager.create(gpu_device)

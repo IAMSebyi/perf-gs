@@ -954,7 +954,7 @@ def test_gpu_zero_reduced_camera_gradient_still_updates_points(gpu_device):
 
 
 def test_gpu_tiny_nonzero_reduced_camera_gradient_updates_points_without_breakdown(gpu_device):
-    """Regression for P0.1: 0 < rz0 <= 1e-30 must not trip curvature breakdown during fused first_batch."""
+    """Tiny positive residuals (0 < rz0 <= 1e-30) must not trigger PCG breakdown in fused mode."""
     positioner = GlobalPositioner.create(gpu_device)
     result = positioner.solve(
         cam_rotations=np.eye(3)[None],
@@ -975,7 +975,7 @@ def test_gpu_tiny_nonzero_reduced_camera_gradient_updates_points_without_breakdo
 
 
 def test_gpu_high_initial_damping_relaxes_instead_of_premature_convergence(gpu_device) -> None:
-    """Regression for P1.4: heavily damped tiny accepted steps must not exit early at step 1."""
+    """Heavily damped tiny accepted LM steps must not terminate early at iteration 1."""
     scene = _make_synthetic_rig_scene(num_cameras=10, num_points=60, seed=91)
     rng = np.random.default_rng(92)
     init_c = scene["cam_centers"] + rng.normal(scale=0.4, size=scene["cam_centers"].shape)
@@ -1001,62 +1001,12 @@ def test_gpu_high_initial_damping_relaxes_instead_of_premature_convergence(gpu_d
 
 
 def test_gpu_active_scale_box_constraints_respected_in_schur_elimination(gpu_device) -> None:
-    """Verify P2.2: active min_scale/max_scale bounds skip Schur elimination while releasing interior bounds."""
+    """Active min_scale/max_scale bounds skip Schur elimination while interior-pointing bounds release."""
     n_c, n_p, n_o = 2, 4, 8
     rng = np.random.default_rng(2022)
     cam_indices = np.array([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int32)
     pt_indices = np.array([0, 1, 2, 3, 0, 1, 2, 3], dtype=np.int32)
     cams = np.array([[0.0, 0.0, 0.0], [2.0, 0.3, -0.2]], dtype=np.float64)
-    pts = np.array(
-        [[0.2, 0.1, 3.0], [1.5, -0.2, 3.5], [-0.4, 0.8, 2.8], [1.0, 0.9, 4.0]],
-        dtype=np.float64,
-    )
-
-    cfg = GlobalPositioningConfig(
-        min_scale=0.1, max_scale=2.0, huber_delta=1.0, anchor_weight=1.0, diag_floor=1e-6
-    )
-    lam = 0.05
-
-    csr = build_observation_csr(n_c, n_p, cam_indices, pt_indices)
-    world_rays = np.zeros((n_o, 3), dtype=np.float64)
-    scales = np.empty(n_o, dtype=np.float64)
-    expected_eliminated = np.empty(n_o, dtype=bool)
-    # Build 4 regimes in sorted CSR order, then map back to unsorted arrays.
-    for k in range(n_o):
-        v_k = pts[csr.pt_indices[k]] - cams[csr.cam_indices[k]]
-        d_dir = v_k / np.linalg.norm(v_k)
-        world_rays[csr.perm[k]] = d_dir
-        regime = k % 4
-        v_dot_d = float(np.dot(v_k, d_dir))
-        if regime == 0:
-            # Active lower bound: s == min_scale and dot(v, d - s*v) < 0 (make ||v|| large relative to d)
-            scales[csr.perm[k]] = cfg.min_scale
-            # Point ray opposite or scale too big? Easy way: reverse ray partially or set v large:
-            # actually make d_k = -v_k / ||v_k|| so dot(v_k, d_k - s*v_k) = -||v_k|| - s||v_k||^2 < 0!
-            world_rays[csr.perm[k]] = -d_dir
-            expected_eliminated[k] = False
-        elif regime == 1:
-            # Inactive lower bound: s == min_scale and dot(v, d - s*v) > 0 -> must eliminate!
-            scales[csr.perm[k]] = cfg.min_scale
-            assert v_dot_d - cfg.min_scale * np.dot(v_k, v_k) > 0.0
-            expected_eliminated[k] = True
-        elif regime == 2:
-            # Active upper bound: s == max_scale and dot(v, d - s*v) > 0 (shrink v so s*v < d)
-            # Modify world_rays? Instead adjust cams/pts? Easier: keep pts fixed and set s via check:
-            # If world_rays is unit length, dot(v_k, d_k - s*v_k) = ||v_k|| - s*||v_k||^2.
-            # With ||v_k|| = 3.0 and s = 2.0, ||v|| - 2||v||^2 < 0! Wait: max_scale=0.1 -> s*||v||^2 small!
-            # Use max_scale = 0.2 instead, or check below!
-            scales[csr.perm[k]] = cfg.max_scale
-            expected_eliminated[k] = False
-        else:
-            # Inactive upper bound: s == max_scale and dot(v, d - s*v) < 0 -> must eliminate!
-            scales[csr.perm[k]] = cfg.max_scale
-            expected_eliminated[k] = True
-
-    # Adjust ray 2 mod 4 & cam/pt geometry cleanly: use min_scale=0.05, max_scale=0.2 so ||v|| ~ 3 gives ||v|| - s||v||^2 < 0?
-    #Wait: let's simply put pt[2] close to both cams so ||v|| = 0.25, making ||v|| - 0.5*||v||^2 > 0 for max_scale=0.5!
-    pts[2] = cams[0] + np.array([0.2, 0.0, 0.0])  # Wait: shared pt[2] across cam 0 & cam 1!
-    # Cleanest: make all k=0..n_o-1 use unit rays and pick scales explicitly from (min_scale, max_scale) = (0.05, 0.20):
     cfg = GlobalPositioningConfig(
         min_scale=0.05, max_scale=0.20, huber_delta=1.0, anchor_weight=1.0, diag_floor=1e-6
     )
@@ -1064,31 +1014,37 @@ def test_gpu_active_scale_box_constraints_respected_in_schur_elimination(gpu_dev
         [[0.2, 0.1, 3.0], [1.5, -0.2, 3.5], [2.05, 0.3, -0.15], [1.0, 0.9, 4.0]],
         dtype=np.float64,
     )
-    # Wait: compute actual dot(v, d - s*v) for each sorted obs from exact geometry + assign active vs inactive cleanly:
+    lam = 0.05
+
+    csr = build_observation_csr(n_c, n_p, cam_indices, pt_indices)
+    world_rays = np.zeros((n_o, 3), dtype=np.float64)
+    scales = np.empty(n_o, dtype=np.float64)
+    expected_eliminated = np.empty(n_o, dtype=bool)
+    # Assign the four bound-activity regimes in CSR order using ray sign to fix g_s = d.v - s*||v||^2.
     for k in range(n_o):
         v_k = pts[csr.pt_indices[k]] - cams[csr.cam_indices[k]]
         d_dir = v_k / np.linalg.norm(v_k)
         regime = k % 4
         if regime == 0:
+            # Active lower bound (s == min_scale, g_s < 0).
             world_rays[csr.perm[k]] = -d_dir
             scales[csr.perm[k]] = cfg.min_scale
             assert np.dot(v_k, -d_dir - cfg.min_scale * v_k) < 0.0
             expected_eliminated[k] = False
         elif regime == 1:
+            # Inactive lower bound (s == min_scale, g_s > 0): step moves into interior.
             world_rays[csr.perm[k]] = d_dir
             scales[csr.perm[k]] = cfg.min_scale
             assert np.dot(v_k, d_dir - cfg.min_scale * v_k) > 0.0
             expected_eliminated[k] = True
         elif regime == 2:
-            # Make v short enough or use scale where d.v > s*||v||^2 -> since d is unit, ||v|| - max_scale*||v||^2 > 0 iff ||v|| < 1/max_scale = 5.0!
-            # Since ||v_k|| in [0.1, 4.6] < 5.0, ANY +d_dir with s = 0.20 has g_s > 0!
-            # Wait: then for regime 3 (inactive upper bound) make d orthogonal/negative or make max_scale apply where g_s < 0:
+            # Active upper bound (s == max_scale, g_s > 0, since ||v_k|| < 1 / max_scale).
             world_rays[csr.perm[k]] = d_dir
             scales[csr.perm[k]] = cfg.max_scale
             assert np.dot(v_k, d_dir - cfg.max_scale * v_k) > 0.0
             expected_eliminated[k] = False
         else:
-            # At upper bound with negative g_s < 0 (wants to step down into interior) -> ray pointed opposite
+            # Inactive upper bound (s == max_scale, g_s < 0): step moves into interior.
             world_rays[csr.perm[k]] = -d_dir
             scales[csr.perm[k]] = cfg.max_scale
             assert np.dot(v_k, -d_dir - cfg.max_scale * v_k) < 0.0
@@ -1186,7 +1142,7 @@ def test_gpu_active_scale_box_constraints_respected_in_schur_elimination(gpu_dev
 
 
 def test_gpu_saturated_scale_bounds_converge_without_stalling(gpu_device) -> None:
-    """Verify P2.2: solves hitting tight [min_scale, max_scale] bounds remain well-conditioned."""
+    """Solves hitting tight [min_scale, max_scale] bounds remain well-conditioned."""
     scene = _make_synthetic_rig_scene(num_cameras=10, num_points=60, seed=412)
     rng = np.random.default_rng(413)
     n_o = scene["true_scales"].shape[0]
