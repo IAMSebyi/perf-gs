@@ -1,0 +1,22 @@
+shaders/sfm/bundle_adjustment.slang
+  h_af746f1f05a814 133,135,137-140,313-315,318-319,397-399,407,409,411-412,417-418,420,592-595,601,651-654,658-659,661,896-899,905,950,952,954-957,960-962,968-970
+shaders/sfm/bundle_adjustment_types.slang
+  h_af746f1f05a814 136-144,564,566-572,574-575,579-584,595,603-607,929-933,1011-1012
+src/trainer/backend/sfm/__init__.py
+  h_af746f1f05a814 21,153
+src/trainer/backend/sfm/bundle_adjustment.py
+  h_af746f1f05a814 319-346,351-352,355-360,374-382,409-411,413-414,1160,1236-1253,1417,1432-1439
+tests/test_bundle_adjustment.py
+  h_af746f1f05a814 22,562-605,758-760,764,822,826,832-839,841-843,845-847,1329-1530
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dc5d50be481ddd01ea5a4c44bcaa02b5dab46917",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
