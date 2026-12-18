@@ -20,7 +20,7 @@ static const float BA_MIN_NORM_FOCAL = 1e-3f;
 static const float BA_MAX_NORM_FOCAL = 1e3f;
 static const float BA_MAX_RADIAL_DISTORTION = 5.0f;
 static const float BA_MAX_TANGENTIAL_DISTORTION = 1.0f;
-static const float BA_BEHIND_CAM_BASE_FACTOR = 4.0f;
+static const float BA_BEHIND_CAM_BASE_FACTOR = 10.0f;
 static const float BA_BEHIND_CAM_SLOPE_FACTOR = 4.0f;
 
 uint activeDofForCameraModel(uint model_id)
@@ -900,7 +900,7 @@ CameraIntrinsics applyIntrinsicsStep(CameraIntrinsics intr, uint model_id, Vec6 
 
 float behindCamScale(BundleAdjustParams params)
 {
-    return max(params.huber_delta_norm, 1e-3f);
+    return max(4.0f * params.huber_delta_norm, 1.0f);
 }
 
 // Unified forward projection and huber_delta_norm-scaled differentiable behind-camera barrier.

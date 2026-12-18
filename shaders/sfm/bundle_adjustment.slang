@@ -733,8 +733,6 @@ void baPcgDotBlocks(
 }
 
 // Single-workgroup final dot reduction and GPU-resident PCG scalar step update.
-// pcg_scalars layout: [0]=rz, [1]=rz0, [2]=pq, [3]=alpha, [4]=beta,
-//                     [5]=status (0=ok, 1=curvature_breakdown, 2=nonfinite), [6]=steps run.
 [shader("compute")]
 [numthreads(GP_GROUP_SIZE, 1, 1)]
 void baPcgReduceScalar(
@@ -749,86 +747,7 @@ void baPcgReduceScalar(
     float total = baWorkgroupReduceVec3(lid, float3(val, 0.0f, 0.0f)).x;
 
     if (lid == 0u)
-    {
-        bool finite_total = !isnan(total) && !isinf(total);
-        if (mode == 0u)
-        {
-            pcg_scalars[0] = total;
-            pcg_scalars[1] = total;
-            pcg_scalars[2] = 0.0f;
-            pcg_scalars[3] = 0.0f;
-            pcg_scalars[4] = 0.0f;
-            pcg_scalars[5] = (!finite_total) ? 2.0f : ((total < 0.0f) ? 1.0f : 0.0f);
-            pcg_scalars[6] = 0.0f;
-        }
-        else if (mode == 1u)
-        {
-            float rz = pcg_scalars[0];
-            float rz0 = pcg_scalars[1];
-            float status = pcg_scalars[5];
-            pcg_scalars[2] = total;
-            if (status != 0.0f)
-            {
-                pcg_scalars[3] = 0.0f;
-            }
-            else if (!finite_total || isnan(rz) || isinf(rz))
-            {
-                pcg_scalars[3] = 0.0f;
-                pcg_scalars[5] = 2.0f;
-            }
-            else if (rz > tol_sq * rz0)
-            {
-                if (total > GP_SCALE_FLOOR)
-                {
-                    pcg_scalars[3] = rz / total;
-                    pcg_scalars[6] += 1.0f;
-                }
-                else
-                {
-                    pcg_scalars[3] = 0.0f;
-                    pcg_scalars[5] = 1.0f;
-                }
-            }
-            else
-            {
-                pcg_scalars[3] = 0.0f;
-            }
-        }
-        else
-        {
-            float rz_old = pcg_scalars[0];
-            float rz0 = pcg_scalars[1];
-            float status = pcg_scalars[5];
-            if (status != 0.0f)
-            {
-                pcg_scalars[4] = 0.0f;
-            }
-            else if (!finite_total)
-            {
-                pcg_scalars[4] = 0.0f;
-                pcg_scalars[5] = 2.0f;
-            }
-            else if (rz_old > tol_sq * rz0)
-            {
-                if (total < 0.0f)
-                {
-                    pcg_scalars[0] = 0.0f;
-                    pcg_scalars[4] = 0.0f;
-                    pcg_scalars[5] = 1.0f;
-                }
-                else
-                {
-                    pcg_scalars[0] = total;
-                    bool active = (total > tol_sq * rz0) && (rz_old > GP_SCALE_FLOOR);
-                    pcg_scalars[4] = active ? (total / rz_old) : 0.0f;
-                }
-            }
-            else
-            {
-                pcg_scalars[4] = 0.0f;
-            }
-        }
-    }
+        updatePcgScalarState(pcg_scalars, total, mode, tol_sq);
 }
 
 [shader("compute")]
@@ -877,7 +796,7 @@ void baPcgUpdateP(
 
     float rz = pcg_scalars[0];
     float rz0 = pcg_scalars[1];
-    if (pcg_scalars[5] != 0.0f || rz <= tol_sq * rz0)
+    if (pcg_scalars[5] != 0.0f || rz <= tol_sq * rz0 || rz <= GP_SCALE_FLOOR)
         return;
 
     float beta = pcg_scalars[4];

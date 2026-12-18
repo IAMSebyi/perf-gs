@@ -88,6 +88,7 @@ class BundleAdjustmentConfig:
     use_depths: bool = False
     depth_weight: float = 1.0
     min_depth: float = 1e-4
+    step_tolerance: float = 1e-4
 
     def __post_init__(self) -> None:
         if self.huber_delta <= 0.0 or not np.isfinite(self.huber_delta):
@@ -112,6 +113,8 @@ class BundleAdjustmentConfig:
             raise ValueError("depth_weight must be finite and > 0")
         if self.min_depth <= 0.0 or not np.isfinite(self.min_depth):
             raise ValueError("min_depth must be finite and > 0")
+        if self.step_tolerance < 0.0 or not np.isfinite(self.step_tolerance):
+            raise ValueError("step_tolerance must be finite and >= 0")
 
 
 @dataclass(frozen=True)
@@ -1095,7 +1098,7 @@ class BundleAdjuster(ComputePass):
             rz, rz0, status, steps = self._read_pcg_state(buffers)
             if not np.isfinite(rz):
                 return steps, done, 2
-            if status != 0 or rz <= tol_sq * rz0:
+            if status != 0 or rz <= 1e-30 or rz <= tol_sq * rz0:
                 break
         return steps, done, status
 
@@ -1292,7 +1295,7 @@ class BundleAdjuster(ComputePass):
             iterations += 1
             params["lambda_val"] = float(lam)
             if cfg.pcg_inexact_lm:
-                rel_tol = max(cfg.pcg_tolerance, min(0.05, 0.25 / (1.0 + accepted_steps * accepted_steps)))
+                rel_tol = max(cfg.pcg_tolerance, min(0.1, 0.25 / (1.0 + accepted_steps * accepted_steps)))
                 iter_tol_sq = float(rel_tol * rel_tol)
             else:
                 iter_tol_sq = tol_sq
@@ -1388,6 +1391,7 @@ class BundleAdjuster(ComputePass):
                     factor = max(1.0 / 3.0, 1.0 - (2.0 * rho - 1.0) ** 3)
                 else:
                     factor = 1.0 if pcg_status == 0 else 2.0
+                lam_step = lam
                 lam = float(np.clip(lam * factor, _LAMBDA_MIN, _LAMBDA_MAX))
                 nu = 2.0
 
@@ -1395,12 +1399,17 @@ class BundleAdjuster(ComputePass):
                     converged = True
                     termination_reason = "converged"
                     break
-                if pcg_status == 0 and actual_reduction <= cfg.function_tolerance * max(prev_cost, 1e-12):
+                high_damping = lam_step > 1.0
+                if (
+                    pcg_status == 0
+                    and actual_reduction <= cfg.function_tolerance * max(prev_cost, 1e-12)
+                    and (not high_damping or factor >= 1.0)
+                ):
                     consecutive_small += 1
                     with self._commands.runtime.gpu_lock:
                         dx_step = unpack_vec6(buffers.pcg_dx, buffers.num_cam_blocks)
                     max_dx = float(np.max(np.linalg.norm(dx_step, axis=1)))
-                    if consecutive_small >= 2 or max_dx <= max(1e-4, cfg.function_tolerance):
+                    if consecutive_small >= 2 or (not high_damping and max_dx <= cfg.step_tolerance):
                         converged = True
                         termination_reason = "converged"
                         break

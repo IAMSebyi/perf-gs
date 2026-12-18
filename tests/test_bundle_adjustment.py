@@ -225,12 +225,15 @@ def _eval_norm_residual_np(
     use_depths: bool,
     depth_weight_norm: float,
     min_depth_norm: float,
+    huber_delta_norm: float = 0.0,
 ) -> np.ndarray:
     """Exact float64 normalized 3D observation residual matching Slang evaluateObservationResidual."""
     rot_i = quat_wxyz_to_rotmat(quat_i[None, :])[0]
     p_cam = rot_i @ pt_p + trans_i
     if p_cam[2] <= min_depth_norm:
-        return np.array([10.0 + 10.0 * (min_depth_norm - p_cam[2]), 0.0, 0.0], dtype=np.float64)
+        pen_s = max(4.0 * huber_delta_norm, 1.0)
+        pen = pen_s * (10.0 + 4.0 * (min_depth_norm - p_cam[2]))
+        return np.array([pen, 0.0, 0.0], dtype=np.float64)
 
     inv_z = 1.0 / p_cam[2]
     u = p_cam[0] * inv_z
@@ -467,6 +470,8 @@ def test_ba_input_validation_errors() -> None:
         BundleAdjustmentConfig(depth_weight=0.0)
     with pytest.raises(ValueError, match="min_depth"):
         BundleAdjustmentConfig(min_depth=0.0)
+    with pytest.raises(ValueError, match="step_tolerance"):
+        BundleAdjustmentConfig(step_tolerance=-1e-4)
 
     fake_lib = SimpleNamespace(
         device=None,
@@ -703,6 +708,7 @@ def test_gpu_jacobians_and_schur_operator_match_float64_finite_differences(gpu_d
         r0 = _eval_norm_residual_np(
             q32[v_i], t32[v_i], x32[p_i], intr32[c_i], mid, obs32[k],
             use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
+            huber_delta_norm=h_delta,
         )
         r_norm = float(np.linalg.norm(r0))
         w_k = min(1.0, h_delta / max(r_norm, 1e-12))
@@ -720,10 +726,12 @@ def test_gpu_jacobians_and_schur_operator_match_float64_finite_differences(gpu_d
                 rp = _eval_norm_residual_np(
                     qp, tp, x32[p_i], intr32[c_i], mid, obs32[k],
                     use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
+                    huber_delta_norm=h_delta,
                 )
                 rm = _eval_norm_residual_np(
                     qm, tm, x32[p_i], intr32[c_i], mid, obs32[k],
                     use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
+                    huber_delta_norm=h_delta,
                 )
                 fd_jp[:, d] = (rp - rm) / (2.0 * eps)
             np.testing.assert_allclose(got_jp[k], fd_jp, rtol=2e-4, atol=2e-5)
@@ -735,10 +743,12 @@ def test_gpu_jacobians_and_schur_operator_match_float64_finite_differences(gpu_d
                 rp = _eval_norm_residual_np(
                     q32[v_i], t32[v_i], x32[p_i] + step, intr32[c_i], mid, obs32[k],
                     use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
+                    huber_delta_norm=h_delta,
                 )
                 rm = _eval_norm_residual_np(
                     q32[v_i], t32[v_i], x32[p_i] - step, intr32[c_i], mid, obs32[k],
                     use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
+                    huber_delta_norm=h_delta,
                 )
                 fd_jx[:, d] = (rp - rm) / (2.0 * eps)
             np.testing.assert_allclose(got_jx[k], fd_jx, rtol=2e-4, atol=2e-5)
@@ -753,10 +763,12 @@ def test_gpu_jacobians_and_schur_operator_match_float64_finite_differences(gpu_d
                 rp = _eval_norm_residual_np(
                     q32[v_i], t32[v_i], x32[p_i], ip, mid, obs32[k],
                     use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
+                    huber_delta_norm=h_delta,
                 )
                 rm = _eval_norm_residual_np(
                     q32[v_i], t32[v_i], x32[p_i], im, mid, obs32[k],
                     use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
+                    huber_delta_norm=h_delta,
                 )
                 fd_ji[:, d] = (rp[:2] - rm[:2]) / (2.0 * eps)
             np.testing.assert_allclose(got_ji[k], fd_ji, rtol=2e-4, atol=2e-5)
@@ -1107,3 +1119,159 @@ def test_gpu_ba_behind_camera_initial_point_produces_no_nans(gpu_device) -> None
     assert np.all(np.isfinite(res.pt_positions))
     assert np.isfinite(res.initial_cost) and np.isfinite(res.final_cost)
     assert res.final_cost < res.initial_cost
+
+
+def test_gpu_ba_tiny_reduced_camera_gradient_updates_points_without_breakdown(gpu_device) -> None:
+    """Regression for P0.1: symmetric camera gradient with tiny residual noise updates points cleanly."""
+    ba = BundleAdjuster.create(
+        gpu_device,
+        config=BundleAdjustmentConfig(huber_delta=100.0, max_iterations=50),
+    )
+    pts = np.array([[0.0, 0.0, 4.0], [0.0, 0.0, 4.0], [0.0, 4e-12, 4.0]], dtype=np.float64)
+    p2d = np.array([[350.0, 300.0], [450.0, 300.0], [400.0, 300.0]], dtype=np.float64)
+
+    res = ba.solve(
+        view_indices=np.zeros(3, dtype=np.int32),
+        pt_indices=np.arange(3, dtype=np.int32),
+        points_2d=p2d,
+        init_cam_rotations=np.eye(3)[None],
+        init_cam_translations=np.zeros((1, 3), dtype=np.float64),
+        init_pt_positions=pts,
+        camera_models=CameraModelId.SIMPLE_PINHOLE,
+        camera_params=np.array([[600.0, 400.0, 300.0]], dtype=np.float64),
+    )
+
+    assert not res.had_pcg_breakdown
+    assert res.termination_reason != "pcg_breakdown"
+    assert res.accepted_steps > 0
+    assert res.final_cost < 1e-6
+    assert np.all(np.isfinite(res.pt_positions))
+
+
+def test_gpu_behind_camera_jacobian_and_cost_barrier(gpu_device) -> None:
+    """Regression for P0.3: behind-camera barrier must exceed large front errors and match FD Jacobians."""
+    cfg = BundleAdjustmentConfig(huber_delta=1.0, optimize_intrinsics=False)
+    ba = BundleAdjuster.create(gpu_device, config=cfg)
+
+    rots = np.repeat(np.eye(3, dtype=np.float64)[None], 2, axis=0)
+    trans = np.array([[0.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float64)
+    quats = rotmat_to_quat_wxyz(rots)
+    models = np.array([int(CameraModelId.SIMPLE_PINHOLE)], dtype=np.uint32)
+    params_list = [np.array([1000.0, 500.0, 500.0], dtype=np.float64)]
+    view_intr = np.zeros(2, dtype=np.uint32)
+
+    def eval_single_obs_cost(pt_pos: np.ndarray, p2d_px: np.ndarray):
+        pts = np.asarray([pt_pos], dtype=np.float64)
+        p2d = np.asarray([p2d_px], dtype=np.float64)
+        csr = build_observation_csr(2, 1, np.array([0], dtype=np.int32), np.array([0], dtype=np.int32))
+        norm_t, norm_pts, norm_p2d, norm_inv_d, norm = normalize_ba_problem(
+            rots, trans, pts, models, params_list, p2d
+        )
+        # Keep scene normalization fixed by evaluating against unit scene scale on raw camera 0:
+        sp = make_ba_shader_params(
+            num_views=2, num_intrinsics=1, num_points=1, num_observations=1,
+            anchor_view=0, anchor_q=quats[0], anchor_t=norm_t[0],
+            config=cfg, norm=norm, lambda_val=1e-3,
+        )
+        buffers = allocate_bundle_adjustment_buffers(gpu_device, 2, 1, 1, 1, optimize_intrinsics=False)
+        _upload_ba_buffers(
+            buffers, csr=csr, view_intr_indices=view_intr, model_ids=models,
+            param_list=params_list, focal_scale=norm.focal_scale,
+            quats=quats, norm_trans=norm_t, norm_pts=norm_pts,
+            norm_p2d=norm_p2d, norm_inv_depths=norm_inv_d,
+            valid_depth_mask=np.zeros(1, dtype=bool),
+        )
+        ba._submit_and_wait(
+            "test_behind_cost_and_jac",
+            lambda: (
+                ba.record_evaluate_cost(buffers, sp, 1),
+                ba.record_linearize_and_assemble(buffers, sp, 1, 1e-10, linearize=True),
+            ),
+        )
+        cost, _ = ba._read_cost_pair(buffers)
+        got_rw = np.frombuffer(buffers.obs_res_weight.to_numpy().tobytes(), dtype=np.float32).reshape(1, 4).astype(np.float64)
+        got_jp = unpack_mat3x6(buffers.obs_j_pose, 1)
+        got_jx = unpack_mat3x3(buffers.obs_j_pt, 1)
+        # Evaluate reference FD in normalized coords.
+        q32 = np.frombuffer(buffers.pose_q.to_numpy().tobytes(), dtype=np.float32).reshape(2, 4).astype(np.float64)
+        t32 = unpack_float4_vec3(buffers.pose_t, 2)
+        x32 = unpack_float4_vec3(buffers.pt_positions, 1)
+        intr32 = np.frombuffer(buffers.cam_intrinsics.to_numpy().tobytes(), dtype=np.float32).reshape(1, 8).astype(np.float64)
+        obs32 = np.frombuffer(buffers.obs_2d_depth.to_numpy().tobytes(), dtype=np.float32).reshape(1, 4).astype(np.float64)
+        return cost, got_rw[0], got_jp[0], got_jx[0], (q32[0], t32[0], x32[0], intr32[0], obs32[0], sp)
+
+    # 1. Compare cost of a severe 500 px front error vs behind-camera (no cost cliff!).
+    cost_front_500px, *_ = eval_single_obs_cost(np.array([0.0, 0.0, 1.0]), np.array([1000.0, 500.0]))
+    cost_behind, rw_b, jp_b, jx_b, ref_b = eval_single_obs_cost(np.array([0.0, 0.0, -0.25]), np.array([500.0, 500.0]))
+    assert cost_behind > 5.0 * cost_front_500px
+
+    # 2. Verify analytic behind-camera residual, IRLS weight, and Jacobians match float64 FD.
+    q0, t0, x0, intr0, obs0, sp = ref_b
+    h_delta = float(sp["huber_delta_norm"])
+    min_d = float(sp["min_depth_norm"])
+    r0_ref = _eval_norm_residual_np(
+        q0, t0, x0, intr0, int(CameraModelId.SIMPLE_PINHOLE), obs0,
+        use_depths=False, depth_weight_norm=0.0, min_depth_norm=min_d, huber_delta_norm=h_delta,
+    )
+    np.testing.assert_allclose(rw_b[:3], r0_ref, rtol=1e-5, atol=1e-5)
+    assert np.isclose(rw_b[3], min(1.0, h_delta / np.linalg.norm(r0_ref)), rtol=1e-5, atol=1e-6)
+    eps = 1e-6
+    for d in range(6):
+        step = np.zeros(6)
+        step[d] = eps
+        qp, tp = se3_exp_left_update_np(q0, t0, step)
+        qm, tm = se3_exp_left_update_np(q0, t0, -step)
+        rp = _eval_norm_residual_np(qp, tp, x0, intr0, 0, obs0, use_depths=False, depth_weight_norm=0.0, min_depth_norm=min_d, huber_delta_norm=h_delta)
+        rm = _eval_norm_residual_np(qm, tm, x0, intr0, 0, obs0, use_depths=False, depth_weight_norm=0.0, min_depth_norm=min_d, huber_delta_norm=h_delta)
+        np.testing.assert_allclose(jp_b[:, d], (rp - rm) / (2.0 * eps), rtol=2e-4, atol=1e-4)
+    for d in range(3):
+        step = np.zeros(3)
+        step[d] = eps
+        rp = _eval_norm_residual_np(q0, t0, x0 + step, intr0, 0, obs0, use_depths=False, depth_weight_norm=0.0, min_depth_norm=min_d, huber_delta_norm=h_delta)
+        rm = _eval_norm_residual_np(q0, t0, x0 - step, intr0, 0, obs0, use_depths=False, depth_weight_norm=0.0, min_depth_norm=min_d, huber_delta_norm=h_delta)
+        np.testing.assert_allclose(jx_b[:, d], (rp - rm) / (2.0 * eps), rtol=2e-4, atol=1e-4)
+
+    # 3. Verify solve does not push a multi-view point behind camera 0 due to a 50 px outlier in view 0.
+    sc = _make_synthetic_ba_scene(
+        num_views=8, num_points=40, camera_models=[CameraModelId.SIMPLE_PINHOLE], seed=424,
+    )
+    pts_s = sc["pt_positions"].copy()
+    p2d_s = sc["points_2d"].copy()
+    view0_obs = np.flatnonzero(sc["view_indices"] == 0)
+    p2d_s[view0_obs[0], 0] += 50.0
+    res = ba.solve(
+        view_indices=sc["view_indices"], pt_indices=sc["pt_indices"], points_2d=p2d_s,
+        init_cam_rotations=sc["cam_rotations"], init_cam_translations=sc["cam_translations"],
+        init_pt_positions=pts_s, camera_models=sc["camera_models"], camera_params=sc["camera_params"],
+    )
+    assert res.num_cheiral_obs == sc["view_indices"].shape[0]
+
+
+def test_gpu_ba_high_initial_damping_relaxes_instead_of_premature_convergence(gpu_device) -> None:
+    """Regression for P1.4: BA under high damping unwinds lambda cleanly before converging."""
+    sc = _make_synthetic_ba_scene(
+        num_views=8, num_points=45, camera_models=[CameraModelId.SIMPLE_PINHOLE], seed=191,
+    )
+    rng = np.random.default_rng(192)
+    init_rots, init_trans = _perturb_poses(
+        sc["cam_rotations"], sc["cam_translations"], rng, rot_std_rad=0.04, trans_std=0.15,
+    )
+    init_pts = sc["pt_positions"] + rng.normal(scale=0.15, size=sc["pt_positions"].shape)
+
+    ba = BundleAdjuster.create(
+        gpu_device,
+        config=BundleAdjustmentConfig(initial_lambda=1e5, function_tolerance=5e-4, max_iterations=80),
+    )
+    res = ba.solve(
+        view_indices=sc["view_indices"],
+        pt_indices=sc["pt_indices"],
+        points_2d=sc["points_2d"],
+        init_cam_rotations=init_rots,
+        init_cam_translations=init_trans,
+        init_pt_positions=init_pts,
+        camera_models=sc["camera_models"],
+        camera_params=sc["camera_params"],
+    )
+
+    assert res.accepted_steps > 5
+    assert res.final_cost < res.initial_cost * 1e-3
