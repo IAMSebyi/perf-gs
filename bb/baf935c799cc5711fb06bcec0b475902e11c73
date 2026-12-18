@@ -1,0 +1,28 @@
+tests/test_sfm_pcg_reductions.py
+  s_c0c4aa1eb7ffd0::t_59842f599b73a6 1-5,7-13,16-19,25-29,32-37,39-47,50-77
+  s_c0c4aa1eb7ffd0::t_f4120e3187b340 6,14-15,20-24,78
+  s_c0c4aa1eb7ffd0::t_f9d065e357e917 30-31,38,48-49
+  s_c0c4aa1eb7ffd0::t_146eca933ac282 79-81
+  s_c0c4aa1eb7ffd0::t_5d167ef222a60c 82-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bbbaf935c799cc5711fb06bcec0b475902e11c73",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_c0c4aa1eb7ffd0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27e31-11c7-7a22-816c-f02a0bc3a731",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
