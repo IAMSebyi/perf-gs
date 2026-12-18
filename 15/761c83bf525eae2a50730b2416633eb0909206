@@ -1,0 +1,31 @@
+tests/test_global_positioning.py
+  h_af746f1f05a814 957,978,1004,1023,1029,1035,1041,1047,1145
+  h_af746f1f05a814 1010-1012,1014
+tests/test_sfm_pcg_reductions.py
+  s_c0c4aa1eb7ffd0::t_4de9ab8fd70dd2 86
+tests/test_bundle_adjustment.py
+  h_af746f1f05a814 577,849,1083,1123,1127,1176,1203,1254,1302,1332,1390,1456,1495
+tests/test_sfm_mapper.py
+  h_af746f1f05a814 423,696,817,858,875,885,1048,1102,1151,1216,1237,1254,1299,1471,1618
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "15761c83bf525eae2a50730b2416633eb0909206",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_c0c4aa1eb7ffd0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27e31-11c7-7a22-816c-f02a0bc3a731",
+        "model": "unknown"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
