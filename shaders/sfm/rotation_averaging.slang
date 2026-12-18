@@ -144,8 +144,12 @@ void raComputeEdgeResiduals(
     if (params.mode == 0u)
     {
         edge_weights[e] = params.admm_rho * prior_w;
-        edge_z[e] = float4(-b_e, 0.0f);
-        edge_u[e] = float4(0.0f);
+        // Initialize (z, u) from the shrinkage update at x = 0 so inner_idx == 0
+        // immediately solves a non-zero L1-ADMM Laplacian system instead of L * x = 0.
+        float thresh = 1.0f / max(params.admm_rho, 1e-6f);
+        float3 z0 = softThreshold3(-b_e, thresh);
+        edge_z[e] = float4(z0, 0.0f);
+        edge_u[e] = float4((-b_e) - z0, 0.0f);
     }
     else
     {
@@ -310,86 +314,7 @@ void raPcgReduceScalar(
     float total = raWorkgroupReduceVec3(lid, float3(val, 0.0f, 0.0f)).x;
 
     if (lid == 0u)
-    {
-        bool finite_total = !isnan(total) && !isinf(total);
-        if (mode == 0u)
-        {
-            pcg_scalars[0] = total;
-            pcg_scalars[1] = total;
-            pcg_scalars[2] = 0.0f;
-            pcg_scalars[3] = 0.0f;
-            pcg_scalars[4] = 0.0f;
-            pcg_scalars[5] = (!finite_total) ? 2.0f : ((total < 0.0f) ? 1.0f : 0.0f);
-            pcg_scalars[6] = 0.0f;
-        }
-        else if (mode == 1u)
-        {
-            float rz = pcg_scalars[0];
-            float rz0 = pcg_scalars[1];
-            float status = pcg_scalars[5];
-            pcg_scalars[2] = total;
-            if (status != 0.0f)
-            {
-                pcg_scalars[3] = 0.0f;
-            }
-            else if (!finite_total || isnan(rz) || isinf(rz))
-            {
-                pcg_scalars[3] = 0.0f;
-                pcg_scalars[5] = 2.0f;
-            }
-            else if (rz > tol_sq * rz0)
-            {
-                if (total > GP_SCALE_FLOOR)
-                {
-                    pcg_scalars[3] = rz / total;
-                    pcg_scalars[6] += 1.0f;
-                }
-                else
-                {
-                    pcg_scalars[3] = 0.0f;
-                    pcg_scalars[5] = 1.0f;
-                }
-            }
-            else
-            {
-                pcg_scalars[3] = 0.0f;
-            }
-        }
-        else
-        {
-            float rz_old = pcg_scalars[0];
-            float rz0 = pcg_scalars[1];
-            float status = pcg_scalars[5];
-            if (status != 0.0f)
-            {
-                pcg_scalars[4] = 0.0f;
-            }
-            else if (!finite_total)
-            {
-                pcg_scalars[4] = 0.0f;
-                pcg_scalars[5] = 2.0f;
-            }
-            else if (rz_old > tol_sq * rz0)
-            {
-                if (total < 0.0f)
-                {
-                    pcg_scalars[0] = 0.0f;
-                    pcg_scalars[4] = 0.0f;
-                    pcg_scalars[5] = 1.0f;
-                }
-                else
-                {
-                    pcg_scalars[0] = total;
-                    bool active = (total > tol_sq * rz0) && (rz_old > GP_SCALE_FLOOR);
-                    pcg_scalars[4] = active ? (total / rz_old) : 0.0f;
-                }
-            }
-            else
-            {
-                pcg_scalars[4] = 0.0f;
-            }
-        }
-    }
+        updatePcgScalarState(pcg_scalars, total, mode, tol_sq);
 }
 
 [shader("compute")]
@@ -438,7 +363,7 @@ void raPcgUpdateP(
 
     float rz = pcg_scalars[0];
     float rz0 = pcg_scalars[1];
-    if (pcg_scalars[5] != 0.0f || rz <= tol_sq * rz0)
+    if (pcg_scalars[5] != 0.0f || rz <= tol_sq * rz0 || rz <= GP_SCALE_FLOOR)
         return;
 
     float beta = pcg_scalars[4];
@@ -481,20 +406,21 @@ void raAdmmUpdateZU(
     edge_u[e] = float4(u_new, dual_norm);
 }
 
-// Right-perturbed SO(3) manifold update: R_i <- R_i * exp([-delta_omega_i]_x).
+// Right-perturbed SO(3) manifold update: R_i <- R_i * exp([-step_scale * delta_omega_i]_x).
 [shader("compute")]
 [numthreads(GP_GROUP_SIZE, 1, 1)]
 void raApplyRotationUpdate(
     uint3 dtid: SV_DispatchThreadID,
     StructuredBuffer<float4> pcg_x,
     RWStructuredBuffer<float4> view_q,
-    uniform uint num_views)
+    uniform uint num_views,
+    uniform float step_scale)
 {
     uint i = linearThreadIndex256(dtid);
     if (i >= num_views)
         return;
 
-    float4 dq = so3ExpToQuat(-pcg_x[i].xyz);
+    float4 dq = so3ExpToQuat((-step_scale) * pcg_x[i].xyz);
     float4 q_new = normalize(quatMul(view_q[i], dq));
     if (q_new.x < 0.0f)
         q_new = -q_new;

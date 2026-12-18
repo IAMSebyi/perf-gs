@@ -540,7 +540,7 @@ class RotationAverager(ComputePass):
             rz, rz0, status, steps = self._read_pcg_state(buffers)
             if not np.isfinite(rz):
                 return steps, done, 2
-            if status != 0 or rz <= tol_sq * rz0:
+            if status != 0 or rz <= 1e-30 or rz <= tol_sq * rz0:
                 break
         return steps, done, status
 
@@ -722,18 +722,21 @@ class RotationAverager(ComputePass):
             if not np.all(np.isfinite(step_vec)):
                 had_pcg_breakdown = True
                 break
+            max_l1_step = float(np.max(np.linalg.norm(step_vec[reg_mask], axis=1))) if np.any(reg_mask) else 0.0
+            l1_scale = min(1.0, 0.5 / max(max_l1_step, 1e-12)) if max_l1_step > 0.5 else 1.0
             self._submit_and_wait(
                 "ra_l1_apply",
-                lambda: self._dispatch(
+                lambda s=l1_scale: self._dispatch(
                     self._k.apply_rot_update,
                     "ra_apply_rot",
                     thread_count=view_threads,
                     pcg_x=buffers.pcg_x.storage,
                     view_q=buffers.view_q.storage,
                     num_views=num_views,
+                    step_scale=float(s),
                 ),
             )
-            rms_step = float(np.sqrt(np.mean(np.sum(step_vec[reg_mask] ** 2, axis=1))))
+            rms_step = l1_scale * float(np.sqrt(np.mean(np.sum(step_vec[reg_mask] ** 2, axis=1))))
             if admm_converged and rms_step < cfg.step_tolerance_rad:
                 break
 
@@ -774,19 +777,21 @@ class RotationAverager(ComputePass):
             if not np.all(np.isfinite(step_vec)):
                 had_pcg_breakdown = True
                 break
+            max_step = float(np.max(np.linalg.norm(step_vec[reg_mask], axis=1))) if np.any(reg_mask) else 0.0
+            step_scale = min(1.0, 0.5 / max(max_step, 1e-12)) if max_step > 0.5 else 1.0
             self._submit_and_wait(
                 "ra_irls_apply",
-                lambda: self._dispatch(
+                lambda s=step_scale: self._dispatch(
                     self._k.apply_rot_update,
                     "ra_apply_rot",
                     thread_count=view_threads,
                     pcg_x=buffers.pcg_x.storage,
                     view_q=buffers.view_q.storage,
                     num_views=num_views,
+                    step_scale=float(s),
                 ),
             )
-            max_step = float(np.max(np.linalg.norm(step_vec[reg_mask], axis=1)))
-            if max_step < cfg.step_tolerance_rad:
+            if max_step * step_scale < cfg.step_tolerance_rad:
                 irls_converged = True
                 break
 
