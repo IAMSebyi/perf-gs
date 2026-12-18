@@ -24,11 +24,13 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
+from typing import Sequence
 
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from trainer.backend.sfm.colmap_io import SfMPair
+from trainer.backend.sfm.bundle_adjustment import colmap_project_points
+from trainer.backend.sfm.colmap_io import SfMCamera, SfMPair
 from trainer.backend.sfm.graph import bipartite_components, undirected_components
 
 
@@ -513,6 +515,29 @@ def filter_tracks_by_angle(
     return new_tracks, pt_positions[track_keep], n_filtered
 
 
+def _project_observations_px(
+    p_cam: np.ndarray,
+    active_mask: np.ndarray,
+    image_indices: np.ndarray,
+    cameras: Sequence[SfMCamera],
+    image_camera_indices: np.ndarray,
+) -> np.ndarray:
+    """Project active front-of-camera 3D points to distorted pixel coordinates."""
+    proj_px = np.full((p_cam.shape[0], 2), np.nan, dtype=np.float64)
+    if not np.any(active_mask):
+        return proj_px
+    if len(cameras) == 1:
+        cam = cameras[0]
+        proj_px[active_mask] = colmap_project_points(p_cam[active_mask], cam.model_id, cam.params)
+        return proj_px
+    obs_cams = np.asarray(image_camera_indices, dtype=np.int64)[image_indices]
+    for cam_idx in np.unique(obs_cams[active_mask]).tolist():
+        sel = active_mask & (obs_cams == cam_idx)
+        cam = cameras[cam_idx]
+        proj_px[sel] = colmap_project_points(p_cam[sel], cam.model_id, cam.params)
+    return proj_px
+
+
 def filter_tracks_by_reprojection_normalized(
     tracks: TrackSet,
     cam_rotations: np.ndarray,
@@ -524,13 +549,17 @@ def filter_tracks_by_reprojection_normalized(
     min_num_view_per_track: int = 3,
     target_norm_xy: np.ndarray | None = None,
     image_focals: np.ndarray | None = None,
+    cameras: Sequence[SfMCamera] | None = None,
+    image_camera_indices: np.ndarray | None = None,
+    target_px: np.ndarray | None = None,
+    target_valid_mask: np.ndarray | None = None,
 ) -> tuple[TrackSet, np.ndarray, int]:
-    """Filter observations by reprojection error ||(x/z, y/z) - u_undist||_2.
+    """Filter observations by cheirality and pixel/normalized reprojection error.
 
-    The error is measured on the normalized image plane and compared against
-    ``max_reprojection_error`` directly. When ``image_focals`` (one focal length in pixels per
-    image) is given, the error is first scaled to pixels so the threshold is in pixels and
-    independent of image resolution and field of view.
+    When ``target_px``, ``cameras``, and ``image_camera_indices`` are provided, errors are
+    measured in distorted pixel space using each camera's full intrinsic and distortion model
+    (including separate ``fx`` and ``fy``). Otherwise, errors are computed in normalized plane
+    coordinates scaled by per-camera ``(fx, fy)`` if ``cameras`` is provided, or ``image_focals``.
 
     Returns exact count of individual observations rejected by the reprojection/cheirality mask.
     """
@@ -546,18 +575,30 @@ def filter_tracks_by_reprojection_normalized(
 
     p_cam = np.einsum("kij,kj->ki", cam_rotations[imgs], pt_positions[pt_ids]) + cam_translations[imgs]
     in_front = np.all(np.isfinite(p_cam), axis=1) & (p_cam[:, 2] > depth_floor)
-    safe_z = np.where(in_front, p_cam[:, 2], 1.0)
-    proj_uv = p_cam[:, :2] / safe_z[:, None]
 
-    target_uv = (
-        target_norm_xy
-        if target_norm_xy is not None
-        else gather_per_image_features(undistorted_norm_xy, imgs, feats, cols=2)
-    )
-    err_sq = np.sum((proj_uv - target_uv) ** 2, axis=1)
-    if image_focals is not None:
-        err_sq = err_sq * np.asarray(image_focals, dtype=np.float64)[imgs] ** 2
+    if target_px is not None and cameras is not None and image_camera_indices is not None:
+        proj_px = _project_observations_px(p_cam, in_front, imgs, cameras, image_camera_indices)
+        err_sq = np.sum((proj_px - target_px) ** 2, axis=1)
+    else:
+        safe_z = np.where(in_front, p_cam[:, 2], 1.0)
+        proj_uv = p_cam[:, :2] / safe_z[:, None]
+        target_uv = (
+            target_norm_xy
+            if target_norm_xy is not None
+            else gather_per_image_features(undistorted_norm_xy, imgs, feats, cols=2)
+        )
+        diff_uv = proj_uv - target_uv
+        if cameras is not None and image_camera_indices is not None:
+            obs_cams = np.asarray(image_camera_indices, dtype=np.int64)[imgs]
+            diff_uv[:, 0] *= np.array([cam.fx for cam in cameras], dtype=np.float64)[obs_cams]
+            diff_uv[:, 1] *= np.array([cam.fy for cam in cameras], dtype=np.float64)[obs_cams]
+        elif image_focals is not None:
+            diff_uv *= np.asarray(image_focals, dtype=np.float64)[imgs, None]
+        err_sq = np.sum(diff_uv * diff_uv, axis=1)
+
     obs_keep = in_front & np.isfinite(err_sq) & (err_sq <= max_reprojection_error ** 2)
+    if target_valid_mask is not None:
+        obs_keep &= np.asarray(target_valid_mask, dtype=bool)
 
     new_tracks, track_keep, n_filtered = _compact_tracks(
         tracks, obs_keep, min_num_view_per_track=min_num_view_per_track
@@ -970,15 +1011,19 @@ def complete_tracks(
     max_error_px: float,
     min_num_view_per_track: int,
     retriangulation_rounds: int = 4,
+    pool_valid_mask: np.ndarray | None = None,
+    pool_px: np.ndarray | None = None,
+    cameras: Sequence[SfMCamera] | None = None,
+    image_camera_indices: np.ndarray | None = None,
 ) -> tuple[TrackSet, np.ndarray]:
     """Recover observations and tracks that earlier filters rejected, using the refined model.
 
     Every observation of the original track ``pool`` is re-evaluated against the current poses
-    and intrinsics (``pool_norm_xy`` holds the normalized undistorted keypoints of all pool
-    observations). Surviving tracks keep their optimized point and regain every observation
-    that now reprojects within ``max_error_px``. Tracks that were removed entirely are
-    retriangulated from their pooled observations with a few inlier-refinement rounds and
-    kept when at least ``min_num_view_per_track`` observations agree.
+    and intrinsics (``pool_norm_xy`` holds normalized undistorted keypoints for midpoint
+    triangulation; ``pool_valid_mask`` propagates undistortion validity). When ``pool_px``,
+    ``cameras``, and ``image_camera_indices`` are supplied, reprojection errors are measured
+    against ``pool_px`` in distorted pixel space using each camera's full model (and separate
+    ``fx``, ``fy``).
     """
     if pool.num_tracks == 0:
         return tracks, pt_positions
@@ -988,6 +1033,8 @@ def complete_tracks(
     n_pool = pool.num_tracks
 
     obs_ok = registered_mask[imgs] & np.all(np.isfinite(pool_norm_xy), axis=1)
+    if pool_valid_mask is not None:
+        obs_ok &= np.asarray(pool_valid_mask, dtype=bool)
     focal = image_focals[imgs]
     rot = cam_rotations[imgs]
     trans = cam_translations[imgs]
@@ -1014,12 +1061,13 @@ def complete_tracks(
     has_point[survivor_pool_ids] = True
     is_survivor[survivor_pool_ids] = True
 
-    rays_cam = np.column_stack([pool_norm_xy, np.ones(pool_norm_xy.shape[0])])
+    safe_norm = np.where(obs_ok[:, None], pool_norm_xy, 0.0)
+    rays_cam = np.column_stack([safe_norm, np.ones(pool_norm_xy.shape[0])])
     rays_cam /= np.linalg.norm(rays_cam, axis=1, keepdims=True)
-    world_rays = np.einsum("kji,kj->ki", rot, np.where(obs_ok[:, None], rays_cam, 0.0))
+    world_rays = np.einsum("kji,kj->ki", rot, rays_cam)
 
     def triangulate(weights: np.ndarray, track_mask: np.ndarray) -> None:
-        sel = (weights > 1e-4) & track_mask[pool_ids]
+        sel = obs_ok & (weights > 1e-4) & track_mask[pool_ids]
         if not np.any(sel):
             return
         group_tracks, group_ids = np.unique(pool_ids[sel], return_inverse=True)
@@ -1029,12 +1077,45 @@ def complete_tracks(
         points[group_tracks[ok]] = new_points[ok]
         has_point[group_tracks[ok]] = True
 
-    def reprojection_error_px() -> np.ndarray:
-        p_cam = np.einsum("kij,kj->ki", rot, points[pool_ids]) + trans
-        front = np.isfinite(p_cam).all(axis=1) & (p_cam[:, 2] > 1e-9)
-        safe_z = np.where(front, p_cam[:, 2], 1.0)
-        err_px = np.linalg.norm(p_cam[:, :2] / safe_z[:, None] - pool_norm_xy, axis=1) * focal
-        return np.where(obs_ok & has_point[pool_ids] & front, err_px, np.inf)
+    use_distorted_px = (
+        pool_px is not None
+        and cameras is not None
+        and image_camera_indices is not None
+    )
+
+    def reprojection_error_px(subset_mask: np.ndarray | None = None) -> np.ndarray:
+        out_err = np.full(imgs.shape[0], np.inf, dtype=np.float64)
+        active = obs_ok & has_point[pool_ids]
+        if subset_mask is not None:
+            active &= subset_mask[pool_ids]
+        if not np.any(active):
+            return out_err
+        sel = np.flatnonzero(active) if subset_mask is not None else slice(None)
+        p_cam = np.einsum("kij,kj->ki", rot[sel], points[pool_ids[sel]]) + trans[sel]
+        front = np.all(np.isfinite(p_cam), axis=1) & (p_cam[:, 2] > 1e-9)
+        if subset_mask is None:
+            front &= active
+        if use_distorted_px:
+            assert pool_px is not None and cameras is not None and image_camera_indices is not None
+            proj_px = _project_observations_px(
+                p_cam, front, imgs[sel], cameras, image_camera_indices,
+            )
+            err_sub = np.linalg.norm(proj_px - pool_px[sel], axis=1)
+        else:
+            safe_z = np.where(front, p_cam[:, 2], 1.0)
+            diff_uv = np.where(front[:, None], p_cam[:, :2] / safe_z[:, None] - safe_norm[sel], 0.0)
+            if cameras is not None and image_camera_indices is not None:
+                obs_cams = np.asarray(image_camera_indices, dtype=np.int64)[imgs[sel]]
+                diff_uv[:, 0] *= np.array([cam.fx for cam in cameras], dtype=np.float64)[obs_cams]
+                diff_uv[:, 1] *= np.array([cam.fy for cam in cameras], dtype=np.float64)[obs_cams]
+            else:
+                diff_uv *= focal[sel, None]
+            err_sub = np.linalg.norm(diff_uv, axis=1)
+        valid_sub = front & np.isfinite(err_sub)
+        if subset_mask is None:
+            return np.where(valid_sub, err_sub, np.inf)
+        out_err[sel[valid_sub]] = err_sub[valid_sub]
+        return out_err
 
     # Robust (Cauchy weighted) midpoint refinement keeps a single outlier from dragging a
     # removed track's initial point away from its inliers.
@@ -1042,7 +1123,7 @@ def complete_tracks(
     weights = obs_ok.astype(np.float64)
     triangulate(weights, candidates)
     for _ in range(retriangulation_rounds):
-        err_px = reprojection_error_px()
+        err_px = reprojection_error_px(candidates)
         weights = np.where(np.isfinite(err_px), 1.0 / (1.0 + (err_px / max_error_px) ** 2), 0.0)
         triangulate(weights, candidates)
     keep_obs = reprojection_error_px() <= max_error_px

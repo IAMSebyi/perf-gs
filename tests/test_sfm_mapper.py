@@ -689,6 +689,37 @@ def test_rectified_focal_calibration_respects_scale_observability(
         np.testing.assert_array_equal([cam.fx for cam in cameras], initial)
 
 
+@pytest.mark.parametrize("num_cameras", [260, 1100])
+def test_identifiable_focals_keeps_observable_cameras_in_large_rank_deficient_component(
+    num_cameras: int,
+) -> None:
+    """Verify P2.3b: >256 camera components identify observable cameras even beside unobservable peers."""
+    from scipy.sparse import lil_matrix
+
+    from trainer.backend.sfm.view_graph import _identifiable_focals
+
+    # Build a single connected Jacobian over num_cameras columns:
+    # - columns 0..(n-3) are full-rank (tridiagonal bidiagonal constraints + anchor on col 0),
+    # - columns (n-2, n-1) connect into col (n-3) via (x_{n-3} + x_{n-2} - x_{n-1}) and (x_{n-2} - x_{n-1}),
+    #   leaving a 1D nullspace [0, ..., 0, 1/sqrt(2), 1/sqrt(2)] supported ONLY on the last 2 columns!
+    n_obs = num_cameras - 2
+    jac = lil_matrix((num_cameras, num_cameras), dtype=np.float64)
+    jac[0, 0] = 1.0
+    for i in range(1, n_obs):
+        jac[i, i - 1] = 1.0
+        jac[i, i] = -2.0
+    jac[n_obs, n_obs - 1] = 1.0
+    jac[n_obs, n_obs] = 1.0
+    jac[n_obs, n_obs + 1] = -1.0
+    jac[n_obs + 1, n_obs] = 1.0
+    jac[n_obs + 1, n_obs + 1] = -1.0
+
+    focals = np.full(num_cameras, 800.0, dtype=np.float64)
+    identifiable = _identifiable_focals(jac.tocsc(), focals, cancel_event=None)
+    assert np.all(identifiable[:n_obs])
+    assert not np.any(identifiable[n_obs:])
+
+
 @pytest.mark.parametrize("retry_also_fails", [False, True])
 def test_relative_pose_recovers_other_edges_after_solvepoly_failure(monkeypatch, retry_also_fails):
     rng = np.random.default_rng(42)
@@ -780,6 +811,45 @@ def test_relative_pose_estimation_with_outliers() -> None:
     assert pair.valid and len(pair.inliers) >= 100
     np.testing.assert_allclose(pair.rel_rotation, rotation, atol=0.02)
     assert np.dot(pair.rel_translation, translation / np.linalg.norm(translation)) > 0.98
+
+
+def test_relative_pose_detects_uncalibrated_pure_rotation() -> None:
+    """Verify P2.3a: UNCALIBRATED pairs with zero baseline are flagged panoramic instead of fake translation."""
+    rng = np.random.default_rng(203)
+    xyz = np.column_stack((rng.uniform(-0.8, 0.8, (120, 2)), rng.uniform(3.0, 6.0, 120)))
+    camera = SfMCamera(
+        0, 1, CameraModelId.SIMPLE_PINHOLE, 800, 600,
+        np.array([750.0, 400.0, 300.0]), False,
+    )
+    rot_pure, _ = cv2.Rodrigues(np.array([0.04, 0.14, -0.05]))
+    rot_3d, _ = cv2.Rodrigues(np.array([0.02, -0.08, 0.03]))
+    trans_3d = np.array([0.55, -0.05, 0.1])
+
+    p0 = colmap_project_points(xyz, camera.model_id, camera.params)
+    p1_rot = colmap_project_points(xyz @ rot_pure.T, camera.model_id, camera.params)
+    # Add light pixel noise and 2 epipolar outliers so findEssentialMat succeeds cleanly without solvePoly failure.
+    p0_noisy = p0 + rng.normal(0.0, 0.1, p0.shape)
+    p1_rot_noisy = p1_rot + rng.normal(0.0, 0.1, p1_rot.shape)
+    p2_3d = colmap_project_points(xyz @ rot_3d.T + trans_3d, camera.model_id, camera.params)
+
+    idx = np.arange(len(xyz), dtype=np.int32)
+    matches = np.column_stack((idx, idx))
+    pair_pan = SfMPair(0, 1, matches, matches, config=TwoViewConfig.UNCALIBRATED)
+    pair_3d = SfMPair(0, 2, matches, matches, config=TwoViewConfig.UNCALIBRATED)
+    images = [SfMImage(i, i + 1, f"img_{i}.png", 0) for i in range(3)]
+
+    estimate_relative_poses([camera], images, [p0_noisy, p1_rot_noisy, p2_3d], [pair_pan, pair_3d], max_workers=1)
+
+    assert pair_pan.valid
+    assert pair_pan.is_pure_rotation
+    assert pair_pan.rel_translation is None
+    assert pair_pan.config == int(TwoViewConfig.PANORAMIC)
+    np.testing.assert_allclose(pair_pan.rel_rotation, rot_pure, atol=5e-3)
+
+    assert pair_3d.valid
+    assert not pair_3d.is_pure_rotation
+    assert pair_3d.rel_translation is not None
+    assert np.dot(pair_3d.rel_translation, trans_3d / np.linalg.norm(trans_3d)) > 0.99
 
 
 def test_track_establishment_deduplication_inconsistency_and_filters() -> None:
@@ -1075,6 +1145,154 @@ def test_complete_tracks_recovers_rejected_observations_and_removed_tracks() -> 
     assert sorted(lengths[8:].tolist()) == [4, 5, 5, 5]
     np.testing.assert_allclose(completed_pts[:8], pts[:8])
     np.testing.assert_allclose(completed_pts[8:], pts[8:], atol=1e-3)
+
+
+def test_reprojection_filter_and_completion_use_distorted_pixels_and_anisotropic_focals() -> None:
+    """Verify P2.3c: reprojection filtering and track completion measure exact distorted pixels with fx != fy."""
+    # Part 1: Anisotropic PINHOLE camera (fx=1200, fy=600)
+    cam_pin = SfMCamera(
+        0, 1, CameraModelId.PINHOLE, 1600, 1200,
+        np.array([1200.0, 600.0, 800.0, 600.0], dtype=np.float64), True,
+    )
+    num_imgs = 4
+    centers = np.stack([np.linspace(-1.5, 1.5, num_imgs), np.zeros(num_imgs), np.zeros(num_imgs)], axis=1)
+    rots = np.repeat(np.eye(3, dtype=np.float64)[None], num_imgs, axis=0)
+    trans = -centers
+    pts = np.array([[0.1, -0.1, 4.0], [-0.2, 0.25, 4.5]], dtype=np.float64)
+    tracks = TrackSet(
+        offsets=np.array([0, 4, 8], dtype=np.int64),
+        image_indices=np.array([0, 1, 2, 3, 0, 1, 2, 3], dtype=np.int32),
+        feature_indices=np.array([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int32),
+    )
+    imgs = tracks.image_indices
+    pt_ids = tracks.track_ids_per_observation()
+    p_cam = pts[pt_ids] + trans[imgs]
+    obs_px = colmap_project_points(p_cam, cam_pin.model_id, cam_pin.params)
+    # Perturb track 0 view 0 by +1.8 px along X and track 1 view 1 by +1.8 px along Y.
+    obs_px[0, 0] += 1.8
+    obs_px[5, 1] += 1.8
+    dummy_norm = [np.zeros((2, 2), dtype=np.float64) for _ in range(num_imgs)]
+    img_cams = np.zeros(num_imgs, dtype=np.int64)
+
+    _, _, rej_keep = filter_tracks_by_reprojection_normalized(
+        tracks, rots, trans, pts, dummy_norm,
+        max_reprojection_error=2.0, min_num_view_per_track=3,
+        cameras=[cam_pin], image_camera_indices=img_cams, target_px=obs_px,
+    )
+    _, _, rej_drop = filter_tracks_by_reprojection_normalized(
+        tracks, rots, trans, pts, dummy_norm,
+        max_reprojection_error=1.5, min_num_view_per_track=3,
+        cameras=[cam_pin], image_camera_indices=img_cams, target_px=obs_px,
+    )
+    assert rej_keep == 0
+    assert rej_drop == 2
+
+    # Part 2: Strong RADIAL distortion (k1=-0.25) near compressed corner where linearized f*duv > 3 px
+    # while true distorted pixel residual is only 1.6 px.
+    cam_rad = SfMCamera(
+        0, 1, CameraModelId.RADIAL, 1000, 1000,
+        np.array([500.0, 500.0, 500.0, -0.25, 0.0], dtype=np.float64), True,
+    )
+    images_rad = [SfMImage(i, i + 1, f"r_{i}.png", 0) for i in range(num_imgs)]
+    # Point projects near (u=0.72, v=0.54) in view 0: compressed radial slope ~0.39.
+    pt_corner = np.array([[0.72 * 4.0 - 1.5, 0.54 * 4.0, 4.0]], dtype=np.float64)
+    t_rad = TrackSet(
+        offsets=np.array([0, 4], dtype=np.int64),
+        image_indices=np.array([0, 1, 2, 3], dtype=np.int32),
+        feature_indices=np.zeros(4, dtype=np.int32),
+    )
+    p_cam_r = pt_corner[np.zeros(4, dtype=np.int32)] + trans[t_rad.image_indices]
+    px_r = colmap_project_points(p_cam_r, cam_rad.model_id, cam_rad.params)
+    # Displace view 0 radially along (0.8, 0.6) by +1.6 true pixels (>3.5 linearized pixels).
+    px_r_in = px_r.copy()
+    px_r_in[0] += 1.6 * np.array([0.8, 0.6])
+    px_r_out = px_r.copy()
+    px_r_out[0] += 2.4 * np.array([0.8, 0.6])
+
+    from trainer.backend.sfm.mapper import _normalize_observations
+
+    norm_r_in, valid_r_in = _normalize_observations([cam_rad], images_rad, t_rad.image_indices, px_r_in)
+    assert np.all(valid_r_in)
+    # Confirm old normalized metric falsely exceeds 2.0 px while distorted pixel metric keeps it!
+    _, _, rej_norm_wrong = filter_tracks_by_reprojection_normalized(
+        t_rad, rots, trans, pt_corner, dummy_norm,
+        max_reprojection_error=2.0, min_num_view_per_track=3,
+        target_norm_xy=norm_r_in, image_focals=np.full(num_imgs, cam_rad.focal_length),
+    )
+    assert rej_norm_wrong == 1
+
+    kept_in, _, rej_px_in = filter_tracks_by_reprojection_normalized(
+        t_rad, rots, trans, pt_corner, dummy_norm,
+        max_reprojection_error=2.0, min_num_view_per_track=3,
+        cameras=[cam_rad], image_camera_indices=img_cams, target_px=px_r_in,
+    )
+    _, _, rej_px_out = filter_tracks_by_reprojection_normalized(
+        t_rad, rots, trans, pt_corner, dummy_norm,
+        max_reprojection_error=2.0, min_num_view_per_track=3,
+        cameras=[cam_rad], image_camera_indices=img_cams, target_px=px_r_out,
+    )
+    assert rej_px_in == 0 and kept_in.num_observations == 4
+    assert rej_px_out == 1
+
+    # Complete_tracks also recovers the 1.6 px distorted corner observation (and excludes valid_mask=False!).
+    empty_survivors = TrackSet(
+        offsets=np.array([0], dtype=np.int64),
+        image_indices=np.zeros(0, dtype=np.int32),
+        feature_indices=np.zeros(0, dtype=np.int32),
+    )
+    comp_in, _ = complete_tracks(
+        t_rad, empty_survivors, np.zeros((0, 3)), rots, trans, centers,
+        np.ones(num_imgs, dtype=bool), norm_r_in, np.full(num_imgs, cam_rad.focal_length),
+        max_error_px=2.0, min_num_view_per_track=3,
+        pool_valid_mask=valid_r_in, pool_px=px_r_in,
+        cameras=[cam_rad], image_camera_indices=img_cams,
+    )
+    assert comp_in.num_tracks == 1 and comp_in.num_observations == 4
+
+
+def test_normalize_observations_propagates_valid_mask_to_complete_tracks() -> None:
+    """Verify P2.3c: _normalize_observations surfaces undistortion failure instead of finite garbage."""
+    from trainer.backend.sfm.mapper import _normalize_observations
+
+    cam = SfMCamera(
+        0, 1, CameraModelId.RADIAL, 1000, 1000,
+        np.array([500.0, 500.0, 500.0, -0.35, 0.0], dtype=np.float64), True,
+    )
+    num_imgs = 4
+    images = [SfMImage(i, i + 1, f"img_{i}.png", 0) for i in range(num_imgs)]
+    centers = np.stack([np.linspace(-1.2, 1.2, num_imgs), np.zeros(num_imgs), np.zeros(num_imgs)], axis=1)
+    rots = np.repeat(np.eye(3)[None], num_imgs, axis=0)
+    trans = -centers
+    pts = np.array([[0.0, 0.0, 5.0]], dtype=np.float64)
+    pool = TrackSet(
+        offsets=np.array([0, 4], dtype=np.int64),
+        image_indices=np.array([0, 1, 2, 3], dtype=np.int32),
+        feature_indices=np.zeros(4, dtype=np.int32),
+    )
+    p_cam = pts[np.zeros(4, dtype=np.int32)] + trans[pool.image_indices]
+    pool_px = colmap_project_points(p_cam, cam.model_id, cam.params)
+    # Replace view 3 with an impossible outer pixel (r_d = 0.90 > max foldable radius ~0.6506).
+    pool_px[3] = np.array([500.0 + 0.90 * 500.0, 500.0], dtype=np.float64)
+
+    norm_xy, valid_mask = _normalize_observations([cam], images, pool.image_indices, pool_px)
+    assert np.all(np.isfinite(norm_xy))
+    np.testing.assert_array_equal(valid_mask, [True, True, True, False])
+
+    empty_survivors = TrackSet(
+        offsets=np.array([0], dtype=np.int64),
+        image_indices=np.zeros(0, dtype=np.int32),
+        feature_indices=np.zeros(0, dtype=np.int32),
+    )
+    completed, comp_pts = complete_tracks(
+        pool, empty_survivors, np.zeros((0, 3)), rots, trans, centers,
+        np.ones(num_imgs, dtype=bool), norm_xy, np.full(num_imgs, cam.focal_length),
+        max_error_px=2.0, min_num_view_per_track=3,
+        pool_valid_mask=valid_mask, pool_px=pool_px,
+        cameras=[cam], image_camera_indices=np.zeros(num_imgs, dtype=np.int64),
+    )
+    assert completed.num_tracks == 1
+    assert completed.image_indices.tolist() == [0, 1, 2]
+    np.testing.assert_allclose(comp_pts[0], pts[0], atol=1e-4)
 
 
 def test_rescue_tracks_after_global_positioning_rejects_outlier_corruption() -> None:

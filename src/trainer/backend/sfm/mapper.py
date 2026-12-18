@@ -77,7 +77,7 @@ from trainer.backend.sfm.view_graph import (
     calibrate_view_graph,
     estimate_relative_poses,
     filter_rotations,
-    undistort_keypoints,
+    undistort_keypoints_with_validity,
     update_image_pairs_config,
 )
 
@@ -542,24 +542,28 @@ class SlangGlobalMapper:
                 reproj_schedule.append(cfg.max_reproj_error_px)
 
             min_final_views = 2 if cfg.allow_two_view_tracks else cfg.min_num_view_per_track
-            undist_xy_stale = False
+            image_cam_indices = np.array([im.camera_idx for im in db.images], dtype=np.int64)
             for b_round in range(num_ba_stages):
                 check_cancelled(cancel_event)
                 is_refit = b_round >= num_ba_rounds
                 if is_refit:
                     completion_start = perf_counter()
-                    pool_xy = _normalize_observations(
-                        db.cameras, db.images, track_pool.image_indices,
-                        gather_per_image_features(
-                            db.keypoints, track_pool.image_indices,
-                            track_pool.feature_indices, cols=2,
-                        ),
+                    pool_px = gather_per_image_features(
+                        db.keypoints, track_pool.image_indices,
+                        track_pool.feature_indices, cols=2,
+                    )
+                    pool_xy, pool_valid = _normalize_observations(
+                        db.cameras, db.images, track_pool.image_indices, pool_px,
                     )
                     tracks, pt_positions = complete_tracks(
                         track_pool, tracks, pt_positions, global_rots, all_trans, all_centers,
                         reg_mask, pool_xy, _image_focals(db.cameras, db.images),
                         max_error_px=cfg.max_reproj_error_px,
                         min_num_view_per_track=min_final_views,
+                        pool_valid_mask=pool_valid,
+                        pool_px=pool_px,
+                        cameras=db.cameras,
+                        image_camera_indices=image_cam_indices,
                     )
                     reg_mask, tracks, pt_positions_opt = compact_supported_views_and_tracks(
                         num_images, reg_mask, tracks, pt_positions,
@@ -615,6 +619,10 @@ class SlangGlobalMapper:
                 )
                 cam_models = [db.cameras[c_id].model_id for c_id in used_cam_ids]
                 cam_params = [db.cameras[c_id].params.copy() for c_id in used_cam_ids]
+                cam_image_sizes = [
+                    (float(db.cameras[c_id].width), float(db.cameras[c_id].height))
+                    for c_id in used_cam_ids
+                ]
 
                 solve_start = perf_counter()
                 ba_res = ba_solver.solve(
@@ -627,6 +635,7 @@ class SlangGlobalMapper:
                     camera_models=cam_models,
                     camera_params=cam_params,
                     camera_indices=view_cam_indices,
+                    camera_image_sizes=cam_image_sizes,
                     cancel_event=cancel_event,
                 )
                 progress(
@@ -672,16 +681,7 @@ class SlangGlobalMapper:
                         else [np.asarray(ba_res.camera_params[i]) for i in range(len(used_cam_ids))]
                     )
                     for loc_c, c_id in enumerate(used_cam_ids):
-                        params = np.asarray(out_p_list[loc_c], dtype=np.float64)
-                        if not np.array_equal(params, db.cameras[c_id].params):
-                            db.cameras[c_id].params = params.copy()
-                            undist_xy_stale = True
-
-                target_norm_xy: np.ndarray | None = None
-                if undist_xy_stale:
-                    target_norm_xy = _normalize_observations(
-                        db.cameras, db.images, tracks.image_indices, obs_p2d,
-                    )
+                        db.cameras[c_id].params = np.asarray(out_p_list[loc_c], dtype=np.float64).copy()
 
                 min_views_stage = (
                     min_final_views if b_round == num_ba_stages - 1 else cfg.min_num_view_per_track
@@ -694,8 +694,9 @@ class SlangGlobalMapper:
                     undist_xy,
                     max_reprojection_error=float(reproj_schedule[b_round]),
                     min_num_view_per_track=min_views_stage,
-                    target_norm_xy=target_norm_xy,
-                    image_focals=_image_focals(db.cameras, db.images),
+                    cameras=db.cameras,
+                    image_camera_indices=image_cam_indices,
+                    target_px=obs_p2d,
                 )
                 reg_mask, tracks, pt_positions_opt = compact_supported_views_and_tracks(
                     num_images,
@@ -818,15 +819,18 @@ def _normalize_observations(
     images: list[SfMImage],
     obs_images: np.ndarray,
     obs_xy: np.ndarray,
-) -> np.ndarray:
-    """Undistort observed keypoints to the normalized image plane with each camera's current model."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Undistort observed keypoints with each camera's current model, returning ``(norm_xy, valid_mask)``."""
     obs_cameras = np.array([im.camera_idx for im in images], dtype=np.int64)[obs_images]
     out = np.empty((obs_xy.shape[0], 2), dtype=np.float64)
+    valid = np.zeros(obs_xy.shape[0], dtype=bool)
     for cam_idx in np.unique(obs_cameras).tolist():
         mask = obs_cameras == cam_idx
         cam = cameras[cam_idx]
-        out[mask], _ = undistort_keypoints(cam.model_id, cam.params, obs_xy[mask])
-    return out
+        out[mask], _, valid[mask] = undistort_keypoints_with_validity(
+            cam.model_id, cam.params, obs_xy[mask]
+        )
+    return out, valid
 
 
 def _baseline_views(num_images: int, pairs: list[SfMPair]) -> np.ndarray:
