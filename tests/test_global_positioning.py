@@ -27,6 +27,7 @@ from trainer.backend.sfm.buffers import (
     pack_vec3_as_float4,
     reduction_block_count,
     unpack_float4_vec3,
+    unpack_float_1d,
     unpack_sym3x3,
     upload_problem_buffers,
 )
@@ -203,14 +204,16 @@ def _reference_double_schur_float64(
         w_k = min(1.0, cfg.huber_delta / max(r_norm, 1e-12))
         alpha_sq = w_k * gamma_k * gamma_k
         a_k = alpha_sq * s_k * s_k
+        g_s = alpha_sq * float(np.dot(v_k, e_k))
 
-        if scale_fixed[k]:
+        active_lower = (s_k <= np.float32(cfg.min_scale)) and (g_s <= 0.0)
+        active_upper = (s_k >= np.float32(cfg.max_scale)) and (g_s >= 0.0)
+        if scale_fixed[k] or active_lower or active_upper:
             E_k = a_k * eye3
             b_k = (-alpha_sq * s_k) * e_k
         else:
             h_ss = alpha_sq * float(np.dot(v_k, v_k))
             mu_s = h_ss + lam * max(h_ss, cfg.diag_floor)
-            g_s = alpha_sq * float(np.dot(v_k, e_k))
             u_k = (alpha_sq * s_k) * v_k
             q_k = u_k / np.sqrt(mu_s)
             E_k = a_k * eye3 - np.outer(q_k, q_k)
@@ -995,3 +998,223 @@ def test_gpu_high_initial_damping_relaxes_instead_of_premature_convergence(gpu_d
     assert res.final_cost < res.initial_cost * 1e-3
     s, rot, t = _umeyama_align(res.cam_centers, scene["cam_centers"])
     assert _rmse(_apply_transform(res.cam_centers, s, rot, t), scene["cam_centers"]) < 1e-3
+
+
+def test_gpu_active_scale_box_constraints_respected_in_schur_elimination(gpu_device) -> None:
+    """Verify P2.2: active min_scale/max_scale bounds skip Schur elimination while releasing interior bounds."""
+    n_c, n_p, n_o = 2, 4, 8
+    rng = np.random.default_rng(2022)
+    cam_indices = np.array([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int32)
+    pt_indices = np.array([0, 1, 2, 3, 0, 1, 2, 3], dtype=np.int32)
+    cams = np.array([[0.0, 0.0, 0.0], [2.0, 0.3, -0.2]], dtype=np.float64)
+    pts = np.array(
+        [[0.2, 0.1, 3.0], [1.5, -0.2, 3.5], [-0.4, 0.8, 2.8], [1.0, 0.9, 4.0]],
+        dtype=np.float64,
+    )
+
+    cfg = GlobalPositioningConfig(
+        min_scale=0.1, max_scale=2.0, huber_delta=1.0, anchor_weight=1.0, diag_floor=1e-6
+    )
+    lam = 0.05
+
+    csr = build_observation_csr(n_c, n_p, cam_indices, pt_indices)
+    world_rays = np.zeros((n_o, 3), dtype=np.float64)
+    scales = np.empty(n_o, dtype=np.float64)
+    expected_eliminated = np.empty(n_o, dtype=bool)
+    # Build 4 regimes in sorted CSR order, then map back to unsorted arrays.
+    for k in range(n_o):
+        v_k = pts[csr.pt_indices[k]] - cams[csr.cam_indices[k]]
+        d_dir = v_k / np.linalg.norm(v_k)
+        world_rays[csr.perm[k]] = d_dir
+        regime = k % 4
+        v_dot_d = float(np.dot(v_k, d_dir))
+        if regime == 0:
+            # Active lower bound: s == min_scale and dot(v, d - s*v) < 0 (make ||v|| large relative to d)
+            scales[csr.perm[k]] = cfg.min_scale
+            # Point ray opposite or scale too big? Easy way: reverse ray partially or set v large:
+            # actually make d_k = -v_k / ||v_k|| so dot(v_k, d_k - s*v_k) = -||v_k|| - s||v_k||^2 < 0!
+            world_rays[csr.perm[k]] = -d_dir
+            expected_eliminated[k] = False
+        elif regime == 1:
+            # Inactive lower bound: s == min_scale and dot(v, d - s*v) > 0 -> must eliminate!
+            scales[csr.perm[k]] = cfg.min_scale
+            assert v_dot_d - cfg.min_scale * np.dot(v_k, v_k) > 0.0
+            expected_eliminated[k] = True
+        elif regime == 2:
+            # Active upper bound: s == max_scale and dot(v, d - s*v) > 0 (shrink v so s*v < d)
+            # Modify world_rays? Instead adjust cams/pts? Easier: keep pts fixed and set s via check:
+            # If world_rays is unit length, dot(v_k, d_k - s*v_k) = ||v_k|| - s*||v_k||^2.
+            # With ||v_k|| = 3.0 and s = 2.0, ||v|| - 2||v||^2 < 0! Wait: max_scale=0.1 -> s*||v||^2 small!
+            # Use max_scale = 0.2 instead, or check below!
+            scales[csr.perm[k]] = cfg.max_scale
+            expected_eliminated[k] = False
+        else:
+            # Inactive upper bound: s == max_scale and dot(v, d - s*v) < 0 -> must eliminate!
+            scales[csr.perm[k]] = cfg.max_scale
+            expected_eliminated[k] = True
+
+    # Adjust ray 2 mod 4 & cam/pt geometry cleanly: use min_scale=0.05, max_scale=0.2 so ||v|| ~ 3 gives ||v|| - s||v||^2 < 0?
+    #Wait: let's simply put pt[2] close to both cams so ||v|| = 0.25, making ||v|| - 0.5*||v||^2 > 0 for max_scale=0.5!
+    pts[2] = cams[0] + np.array([0.2, 0.0, 0.0])  # Wait: shared pt[2] across cam 0 & cam 1!
+    # Cleanest: make all k=0..n_o-1 use unit rays and pick scales explicitly from (min_scale, max_scale) = (0.05, 0.20):
+    cfg = GlobalPositioningConfig(
+        min_scale=0.05, max_scale=0.20, huber_delta=1.0, anchor_weight=1.0, diag_floor=1e-6
+    )
+    pts = np.array(
+        [[0.2, 0.1, 3.0], [1.5, -0.2, 3.5], [2.05, 0.3, -0.15], [1.0, 0.9, 4.0]],
+        dtype=np.float64,
+    )
+    # Wait: compute actual dot(v, d - s*v) for each sorted obs from exact geometry + assign active vs inactive cleanly:
+    for k in range(n_o):
+        v_k = pts[csr.pt_indices[k]] - cams[csr.cam_indices[k]]
+        d_dir = v_k / np.linalg.norm(v_k)
+        regime = k % 4
+        if regime == 0:
+            world_rays[csr.perm[k]] = -d_dir
+            scales[csr.perm[k]] = cfg.min_scale
+            assert np.dot(v_k, -d_dir - cfg.min_scale * v_k) < 0.0
+            expected_eliminated[k] = False
+        elif regime == 1:
+            world_rays[csr.perm[k]] = d_dir
+            scales[csr.perm[k]] = cfg.min_scale
+            assert np.dot(v_k, d_dir - cfg.min_scale * v_k) > 0.0
+            expected_eliminated[k] = True
+        elif regime == 2:
+            # Make v short enough or use scale where d.v > s*||v||^2 -> since d is unit, ||v|| - max_scale*||v||^2 > 0 iff ||v|| < 1/max_scale = 5.0!
+            # Since ||v_k|| in [0.1, 4.6] < 5.0, ANY +d_dir with s = 0.20 has g_s > 0!
+            # Wait: then for regime 3 (inactive upper bound) make d orthogonal/negative or make max_scale apply where g_s < 0:
+            world_rays[csr.perm[k]] = d_dir
+            scales[csr.perm[k]] = cfg.max_scale
+            assert np.dot(v_k, d_dir - cfg.max_scale * v_k) > 0.0
+            expected_eliminated[k] = False
+        else:
+            # At upper bound with negative g_s < 0 (wants to step down into interior) -> ray pointed opposite
+            world_rays[csr.perm[k]] = -d_dir
+            scales[csr.perm[k]] = cfg.max_scale
+            assert np.dot(v_k, -d_dir - cfg.max_scale * v_k) < 0.0
+            expected_eliminated[k] = True
+
+    sorted_rays = world_rays[csr.perm].astype(np.float32).astype(np.float64)
+    sorted_scales = scales[csr.perm].astype(np.float32).astype(np.float64)
+    weights = np.ones(n_o, dtype=np.float32).astype(np.float64)
+    scale_fixed = np.zeros(n_o, dtype=bool)
+    cams32 = cams.astype(np.float32).astype(np.float64)
+    pts32 = pts.astype(np.float32).astype(np.float64)
+    anchor32 = cams32[csr.anchor_cam]
+
+    ref = _reference_double_schur_float64(
+        cam_centers=cams32,
+        pt_positions=pts32,
+        world_rays=sorted_rays,
+        obs_weights=weights,
+        obs_scales=sorted_scales,
+        scale_fixed=scale_fixed,
+        cam_indices=csr.cam_indices,
+        pt_indices=csr.pt_indices,
+        anchor_cam=csr.anchor_cam,
+        anchor_origin=anchor32,
+        cfg=cfg,
+        lam=lam,
+    )
+
+    positioner = GlobalPositioner.create(gpu_device, config=cfg)
+    buffers = allocate_global_positioning_buffers(gpu_device, n_c, n_p, n_o)
+    upload_problem_buffers(
+        buffers,
+        pt_offsets=csr.pt_offsets,
+        cam_offsets=csr.cam_offsets,
+        cam_obs_indices=csr.cam_obs_indices,
+        sorted_cam_indices=csr.cam_indices,
+        sorted_pt_indices=csr.pt_indices,
+        sorted_scale_fixed=scale_fixed.astype(np.uint32),
+        sorted_world_rays=sorted_rays,
+        sorted_weights=weights,
+        norm_cam_centers=cams32,
+        norm_pt_positions=pts32,
+        sorted_norm_scales=sorted_scales,
+    )
+    params = make_shader_params(
+        num_cameras=n_c,
+        num_points=n_p,
+        num_observations=n_o,
+        anchor_cam=csr.anchor_cam,
+        anchor_origin=anchor32,
+        config=cfg,
+        lambda_val=lam,
+    )
+    positioner._submit_and_wait(
+        "test_active_box_schur",
+        lambda: positioner.record_assemble_schur(buffers, params, reduction_block_count(n_c), 1e-12),
+    )
+
+    got_elim = np.frombuffer(buffers.obs_elim.to_numpy().tobytes(), dtype=np.float32).reshape(n_o, 4)
+    for k in range(n_o):
+        if expected_eliminated[k]:
+            assert np.linalg.norm(got_elim[k]) > 1e-4
+        else:
+            np.testing.assert_array_equal(got_elim[k], np.zeros(4, dtype=np.float32))
+
+    got_U = unpack_sym3x3(buffers.cam_U, n_c, buffers.sym_layout)
+    got_V_inv = unpack_sym3x3(buffers.pt_V_inv, n_p, buffers.sym_layout)
+    got_bschur = unpack_float4_vec3(buffers.cam_b_schur, n_c)
+    np.testing.assert_allclose(got_U, ref["U"], rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(got_V_inv, ref["V_inv"], rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(got_bschur, ref["b_schur"], rtol=1e-4, atol=1e-5)
+
+    probe_p = rng.normal(size=(n_c, 3)).astype(np.float32)
+    buffers.pcg_p.copy_from_numpy(pack_vec3_as_float4(probe_p).reshape(-1))
+    positioner._submit_and_wait(
+        "test_active_box_sp",
+        lambda: positioner.record_apply_schur_operator(buffers),
+    )
+    got_sp = unpack_float4_vec3(buffers.pcg_q, n_c).reshape(-1)
+    np.testing.assert_allclose(got_sp, ref["S"] @ probe_p.astype(np.float64).reshape(-1), rtol=1e-4, atol=1e-4)
+
+    # Active-clamped scales must yield obs_elim == 0 -> trial_obs_scales unchanged by recover kernel.
+    positioner._submit_and_wait(
+        "test_active_box_recover",
+        lambda: (
+            positioner.record_assemble_schur(buffers, params, reduction_block_count(n_c), 1e-12),
+            positioner.record_pcg_step(buffers, reduction_block_count(n_c), 1e-12),
+            positioner.record_recover_and_evaluate_trial(
+                buffers, params, reduction_block_count(n_o)
+            ),
+        ),
+    )
+    got_trial_s = unpack_float_1d(buffers.trial_obs_scales, n_o)
+    np.testing.assert_array_equal(got_trial_s[~expected_eliminated], sorted_scales[~expected_eliminated])
+
+
+def test_gpu_saturated_scale_bounds_converge_without_stalling(gpu_device) -> None:
+    """Verify P2.2: solves hitting tight [min_scale, max_scale] bounds remain well-conditioned."""
+    scene = _make_synthetic_rig_scene(num_cameras=10, num_points=60, seed=412)
+    rng = np.random.default_rng(413)
+    n_o = scene["true_scales"].shape[0]
+    true_med = float(np.median(scene["true_scales"]))
+    # Force normalized scales to encounter both bounds during optimization, while keeping optimum feasible
+    cfg = GlobalPositioningConfig(
+        min_scale=0.15 * true_med,
+        max_scale=2.5 * true_med,
+        function_tolerance=1e-6,
+        max_iterations=100,
+    )
+    init_scales = np.where(np.arange(n_o) % 2 == 0, cfg.min_scale, cfg.max_scale)
+    init_cams = scene["cam_centers"] + rng.normal(scale=0.4, size=scene["cam_centers"].shape)
+    init_pts = scene["pt_positions"] + rng.normal(scale=0.4, size=scene["pt_positions"].shape)
+
+    positioner = GlobalPositioner.create(gpu_device, config=cfg)
+    res = positioner.solve(
+        cam_rotations=scene["cam_rotations"],
+        cam_indices=scene["cam_indices"],
+        pt_indices=scene["pt_indices"],
+        world_rays=scene["world_rays"],
+        init_cam_centers=init_cams,
+        init_pt_positions=init_pts,
+        init_obs_scales=init_scales,
+    )
+
+    assert not res.had_pcg_breakdown
+    assert res.accepted_steps > 0
+    assert res.final_cost < 1e-4
+    s, rot, t = _umeyama_align(res.cam_centers, scene["cam_centers"])
+    assert _rmse(_apply_transform(res.cam_centers, s, rot, t), scene["cam_centers"]) < 2e-3

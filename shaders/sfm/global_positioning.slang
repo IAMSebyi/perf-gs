@@ -182,16 +182,21 @@ void eliminateScales(
 
     if (meta.z == 0u)
     {
-        float h_ss = alpha_sq * dot(v_k, v_k);
-        float mu_s = h_ss + params.lambda_val * max(h_ss, params.diag_floor);
         float g_s = alpha_sq * dot(v_k, e_k);
-        float3 u_k = (alpha_sq * s_k) * v_k;
+        bool active_lower = (s_k <= params.min_scale) && (g_s <= 0.0f);
+        bool active_upper = (s_k >= params.max_scale) && (g_s >= 0.0f);
+        if (!active_lower && !active_upper)
+        {
+            float h_ss = alpha_sq * dot(v_k, v_k);
+            float mu_s = h_ss + params.lambda_val * max(h_ss, params.diag_floor);
+            float3 u_k = (alpha_sq * s_k) * v_k;
 
-        float inv_mu = (mu_s > GP_SCALE_FLOOR) ? (1.0f / mu_s) : 0.0f;
-        q_k = u_k * sqrt(inv_mu);
-        u_over_mu = u_k * inv_mu;
-        g_over_mu = g_s * inv_mu;
-        b_k += g_over_mu * u_k;
+            float inv_mu = (mu_s > GP_SCALE_FLOOR) ? (1.0f / mu_s) : 0.0f;
+            q_k = u_k * sqrt(inv_mu);
+            u_over_mu = u_k * inv_mu;
+            g_over_mu = g_s * inv_mu;
+            b_k += g_over_mu * u_k;
+        }
     }
 
     obs_E[k] = float4(a_k, q_k);
