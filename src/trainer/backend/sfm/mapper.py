@@ -70,7 +70,7 @@ from trainer.backend.sfm.tracks import (
     filter_tracks_triangulation_angle,
     gather_per_image_features,
     prune_weakly_connected_images,
-    triangulate_tracks_midpoint,
+    rescue_tracks_after_global_positioning,
 )
 from trainer.backend.sfm.view_graph import (
     _view_graph_components,
@@ -494,20 +494,16 @@ class SlangGlobalMapper:
             all_centers[reg_ids] = gp_res.cam_centers
             pt_positions = gp_res.pt_positions.copy()
 
-            # Rescue poorly initialized 3D points using closed-form L2 midpoint ray triangulation
-            # when midpoint positions improve positive-depth support before angular outlier filtering.
-            z_gp = np.einsum(
-                "ki,ki->k",
-                global_rots[tracks.image_indices, 2],
-                pt_positions[obs_pt_idx] - all_centers[tracks.image_indices],
+            # Selectively rescue poorly initialized GP points via Cauchy-weighted midpoint
+            # only when it strictly improves cheiral angular-inlier support before filtering.
+            pt_positions = rescue_tracks_after_global_positioning(
+                tracks,
+                global_rots,
+                all_centers,
+                undist_rays,
+                pt_positions,
+                max_angle_error_deg=cfg.max_gp_angle_error_deg,
             )
-            behind = obs_pt_idx[z_gp <= 0.0]
-            if behind.size:
-                rescue = np.bincount(behind, minlength=tracks.num_tracks) > 0
-                mid_pts, mid_ok = triangulate_tracks_midpoint(
-                    tracks, global_rots, all_centers, undist_rays, track_mask=rescue,
-                )
-                pt_positions[mid_ok] = mid_pts[mid_ok]
 
             tracks, pt_positions, _ = filter_tracks_by_angle(
                 tracks,
@@ -687,6 +683,9 @@ class SlangGlobalMapper:
                         db.cameras, db.images, tracks.image_indices, obs_p2d,
                     )
 
+                min_views_stage = (
+                    min_final_views if b_round == num_ba_stages - 1 else cfg.min_num_view_per_track
+                )
                 tracks, pt_positions, _ = filter_tracks_by_reprojection_normalized(
                     tracks,
                     global_rots,
@@ -694,7 +693,7 @@ class SlangGlobalMapper:
                     pt_positions,
                     undist_xy,
                     max_reprojection_error=float(reproj_schedule[b_round]),
-                    min_num_view_per_track=cfg.min_num_view_per_track,
+                    min_num_view_per_track=min_views_stage,
                     target_norm_xy=target_norm_xy,
                     image_focals=_image_focals(db.cameras, db.images),
                 )
@@ -706,7 +705,7 @@ class SlangGlobalMapper:
                     min_view_observations=min(
                         cfg.min_active_view_observations, max(2, tracks.num_tracks)
                     ),
-                    min_num_view_per_track=cfg.min_num_view_per_track,
+                    min_num_view_per_track=min_views_stage,
                 )
                 assert pt_positions_opt is not None
                 pt_positions = pt_positions_opt
@@ -738,7 +737,7 @@ class SlangGlobalMapper:
                 tracks,
                 pt_positions,
                 min_num_observations=cfg.min_image_observations,
-                min_num_view_per_track=cfg.min_num_view_per_track,
+                min_num_view_per_track=min_final_views,
             )
         reg_mask, tracks, pt_positions_opt = compact_supported_views_and_tracks(
             num_images,
@@ -746,7 +745,7 @@ class SlangGlobalMapper:
             tracks,
             pt_positions,
             min_view_observations=min(min_obs_final, max(2, tracks.num_tracks)),
-            min_num_view_per_track=cfg.min_num_view_per_track,
+            min_num_view_per_track=min_final_views,
         )
         assert pt_positions_opt is not None
         pt_positions = pt_positions_opt

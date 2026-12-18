@@ -223,17 +223,19 @@ def _resolve_conflicting_components(
     Returns flat ``(group, node)`` membership arrays for every surviving track.
 
     A merge is rejected when the two components disagree by more than ``max_sq`` (squared
-    pixels) on a shared image. Only the offending edge is rejected when either side is an
-    established multi-view track (triangle verified with enough views). When neither side
-    is established the conflict is ambiguous and both components are tainted. Tainted
-    components never merge again, so ambiguity cannot spread into established tracks.
+    pixels) on the combined per-image bounding span. Only the offending edge is rejected when
+    either side is an established multi-view track (triangle verified with enough views) or
+    when both sides are already multi-view components (``len >= 2``). When neither side is
+    established and at least one is an isolated node, the conflict is ambiguous and both
+    components are tainted so ambiguity cannot spread into clean tracks.
     """
     order = np.lexsort((-pair_support, -tri_support))
     parent = array("i")
     parent.frombytes(np.arange(num_nodes, dtype=np.int32).tobytes())
     has_tri = bytearray(num_nodes)
     tainted = bytearray(num_nodes)
-    views: dict[int, dict[int, int]] = {}
+    # Maps component root -> {image_id: (rep_node, min_x, max_x, min_y, max_y)}.
+    views: dict[int, dict[int, tuple[int, float, float, float, float]]] = {}
     img = memoryview(node_img)
     deg = memoryview(node_deg)
     xs = memoryview(node_x)
@@ -245,10 +247,12 @@ def _resolve_conflicting_components(
             x = parent[x]
         return x
 
-    def view_of(root: int) -> dict[int, int]:
+    def view_of(root: int) -> dict[int, tuple[int, float, float, float, float]]:
         existing = views.get(root)
         if existing is None:
-            existing = views[root] = {img[root]: root}
+            rx = float(xs[root])
+            ry = float(ys[root])
+            existing = views[root] = {img[root]: (root, rx, rx, ry, ry)}
         return existing
 
     for start in range(0, order.shape[0], chunk):
@@ -272,26 +276,38 @@ def _resolve_conflicting_components(
                 va, vb = vb, va
 
             conflict = False
-            for im, nb in vb.items():
-                na = va.get(im)
-                if na is not None:
-                    dx = xs[na] - xs[nb]
-                    dy = ys[na] - ys[nb]
+            for im, (_, bx0, bx1, by0, by1) in vb.items():
+                entry_a = va.get(im)
+                if entry_a is not None:
+                    _, ax0, ax1, ay0, ay1 = entry_a
+                    dx = (ax1 if ax1 > bx1 else bx1) - (ax0 if ax0 < bx0 else bx0)
+                    dy = (ay1 if ay1 > by1 else by1) - (ay0 if ay0 < by0 else by0)
                     if dx * dx + dy * dy > max_sq:
                         conflict = True
                         break
             if conflict:
                 established_a = has_tri[ra] and len(va) >= min_num_view_per_track
                 established_b = has_tri[rb] and len(vb) >= min_num_view_per_track
-                if not (established_a or established_b):
+                both_multi_view = len(va) >= 2 and len(vb) >= 2
+                if not (established_a or established_b or both_multi_view):
                     tainted[ra] = 1
                     tainted[rb] = 1
                 continue
 
-            for im, nb in vb.items():
-                na = va.get(im)
-                if na is None or deg[nb] > deg[na] or (deg[nb] == deg[na] and nb < na):
-                    va[im] = nb
+            for im, (nb, bx0, bx1, by0, by1) in vb.items():
+                entry_a = va.get(im)
+                if entry_a is None:
+                    va[im] = (nb, bx0, bx1, by0, by1)
+                else:
+                    na, ax0, ax1, ay0, ay1 = entry_a
+                    rep = nb if (deg[nb] > deg[na] or (deg[nb] == deg[na] and nb < na)) else na
+                    va[im] = (
+                        rep,
+                        ax0 if ax0 < bx0 else bx0,
+                        ax1 if ax1 > bx1 else bx1,
+                        ay0 if ay0 < by0 else by0,
+                        ay1 if ay1 > by1 else by1,
+                    )
             parent[rb] = ra
             del views[rb]
             if has_tri[rb] or tri:
@@ -303,7 +319,7 @@ def _resolve_conflicting_components(
         if tainted[root]:
             continue
         groups.extend([root] * len(view))
-        members.extend(view.values())
+        members.extend(entry[0] for entry in view.values())
     return (
         np.asarray(groups, dtype=np.int64),
         np.asarray(members, dtype=np.int64),
@@ -777,10 +793,14 @@ def triangulate_tracks_midpoint(
     undistorted_cam_rays: list[np.ndarray],
     *,
     track_mask: np.ndarray | None = None,
+    irls_rounds: int = 0,
+    max_angle_error_deg: float = 2.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Closed-form L2 midpoint ray triangulation for selected tracks.
+    """Closed-form (optionally Cauchy-IRLS refined) midpoint ray triangulation for selected tracks.
 
-    Minimizes sum_{k in O(p)} ||(I - d_k d_k^T) (X_p - c_{i_k})||_2^2 per track p.
+    Minimizes sum_{k in O(p)} w_k ||(I - d_k d_k^T) (X_p - c_{i_k})||_2^2 per track p.
+    When ``irls_rounds > 0``, refines weights via Cauchy reweighting wrt ``max_angle_error_deg``
+    so isolated outlier rays cannot corrupt multi-view triangulations.
     Returns ``(pt_positions, valid_mask)`` of shapes ``(N_p, 3)`` and ``(N_p,)``.
     """
     n_tracks = tracks.num_tracks
@@ -808,10 +828,132 @@ def triangulate_tracks_midpoint(
     world_rays /= np.maximum(np.linalg.norm(world_rays, axis=1, keepdims=True), 1e-12)
 
     group_ids = np.repeat(np.arange(selected.size), counts[selected])
-    points, ok = _midpoint_from_rays(group_ids, selected.size, world_rays, cam_centers[imgs])
+    obs_centers = cam_centers[imgs]
+    points, ok = _midpoint_from_rays(group_ids, selected.size, world_rays, obs_centers)
+    if irls_rounds > 0:
+        scale_rad = max(float(np.deg2rad(max_angle_error_deg)), 1e-4)
+        for _ in range(irls_rounds):
+            if not np.any(ok):
+                break
+            vecs = points[group_ids] - obs_centers
+            dists = np.linalg.norm(vecs, axis=1)
+            unit_vecs = vecs / np.maximum(dists[:, None], 1e-12)
+            cos_ang = np.clip(np.sum(world_rays * unit_vecs, axis=1), -1.0, 1.0)
+            theta = np.arccos(cos_ang)
+            front = (np.einsum("ki,ki->k", vecs, world_rays) > 1e-5) & (dists > 1e-5)
+            weights = np.where(
+                ok[group_ids],
+                np.where(front, 1.0 / (1.0 + (theta / scale_rad) ** 2), 1e-4),
+                1.0,
+            )
+            new_pts, new_ok = _midpoint_from_rays(
+                group_ids, selected.size, world_rays, obs_centers, weights=weights,
+            )
+            improve = new_ok | ~ok
+            points[improve] = new_pts[improve]
+            ok |= new_ok
     pts[selected[ok]] = points[ok]
     valid[selected[ok]] = True
     return pts, valid
+
+
+def rescue_tracks_after_global_positioning(
+    tracks: TrackSet,
+    cam_rotations: np.ndarray,
+    cam_centers: np.ndarray,
+    undistorted_cam_rays: list[np.ndarray],
+    pt_positions: np.ndarray,
+    *,
+    max_angle_error_deg: float = 2.0,
+    irls_rounds: int = 4,
+) -> np.ndarray:
+    """Selectively rescue post-GP tracks with non-cheiral observations via robust midpoint.
+
+    Candidates are accepted only when Cauchy-weighted midpoint triangulation strictly improves
+    cheiral angular-inlier support (or preserves equal support with lower truncated angular loss)
+    compared to the Huber Global Positioning estimate.
+    """
+    out_pts = pt_positions.copy()
+    if tracks.num_tracks == 0:
+        return out_pts
+
+    obs_pt_idx = tracks.track_ids_per_observation()
+    z_gp = np.einsum(
+        "ki,ki->k",
+        cam_rotations[tracks.image_indices, 2],
+        out_pts[obs_pt_idx] - cam_centers[tracks.image_indices],
+    )
+    behind = obs_pt_idx[z_gp <= 0.0]
+    if behind.size == 0:
+        return out_pts
+
+    rescue_mask = np.bincount(behind, minlength=tracks.num_tracks) > 0
+    mid_pts, mid_ok = triangulate_tracks_midpoint(
+        tracks,
+        cam_rotations,
+        cam_centers,
+        undistorted_cam_rays,
+        track_mask=rescue_mask,
+        irls_rounds=irls_rounds,
+        max_angle_error_deg=max_angle_error_deg,
+    )
+    cand_mask = rescue_mask & mid_ok
+    if not np.any(cand_mask):
+        return out_pts
+
+    counts = np.diff(tracks.offsets)
+    cand_tracks = np.flatnonzero(cand_mask)
+    obs_sel = np.repeat(cand_mask, counts)
+    obs_g = np.repeat(np.arange(cand_tracks.size), counts[cand_tracks])
+    imgs = tracks.image_indices[obs_sel]
+    feats = tracks.feature_indices[obs_sel]
+
+    cam_rays = gather_per_image_features(undistorted_cam_rays, imgs, feats, cols=3)
+    ray_norms = np.linalg.norm(cam_rays, axis=1, keepdims=True)
+    valid_ray = np.all(np.isfinite(cam_rays), axis=1) & (ray_norms[:, 0] > 1e-8)
+    cam_rays = cam_rays / np.maximum(ray_norms, 1e-12)
+    world_rays = np.einsum("kji,kj->ki", cam_rotations[imgs], cam_rays)
+    world_rays /= np.maximum(np.linalg.norm(world_rays, axis=1, keepdims=True), 1e-12)
+
+    obs_centers = cam_centers[imgs]
+    obs_z_axes = cam_rotations[imgs, 2]
+    depth_floor = _scene_depth_floor(cam_centers, out_pts)
+    cos_thresh = float(np.cos(np.deg2rad(max_angle_error_deg)))
+    cap_loss = 2.0 * max(1.0 - cos_thresh, 1e-6)
+
+    def score(cands: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        vecs = cands[obs_g] - obs_centers
+        dists = np.linalg.norm(vecs, axis=1)
+        p_cam_z = np.einsum("ki,ki->k", obs_z_axes, vecs)
+        unit_vecs = vecs / np.maximum(dists[:, None], 1e-12)
+        cos_ang = np.sum(world_rays * unit_vecs, axis=1)
+        in_front = (
+            valid_ray
+            & np.isfinite(p_cam_z) & (p_cam_z > depth_floor)
+            & np.isfinite(dists) & (dists > depth_floor)
+        )
+        inlier = in_front & np.isfinite(cos_ang) & (cos_ang >= cos_thresh)
+        loss = np.where(
+            in_front & np.isfinite(cos_ang),
+            np.minimum(np.maximum(1.0 - cos_ang, 0.0), cap_loss),
+            cap_loss,
+        )
+        n_inl = np.bincount(obs_g, weights=inlier, minlength=cand_tracks.size)
+        n_front = np.bincount(obs_g, weights=in_front, minlength=cand_tracks.size)
+        loss_sum = np.bincount(obs_g, weights=loss, minlength=cand_tracks.size)
+        return n_inl, n_front, loss_sum
+
+    inl_gp, front_gp, loss_gp = score(out_pts[cand_tracks])
+    inl_mid, front_mid, loss_mid = score(mid_pts[cand_tracks])
+
+    accept = (
+        (inl_mid > inl_gp)
+        | ((inl_mid == inl_gp) & (front_mid > front_gp))
+        | ((inl_mid == inl_gp) & (front_mid == front_gp) & (loss_mid < loss_gp))
+    )
+    accepted_idx = cand_tracks[accept]
+    out_pts[accepted_idx] = mid_pts[accepted_idx]
+    return out_pts
 
 
 def complete_tracks(

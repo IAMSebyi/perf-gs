@@ -974,6 +974,67 @@ def test_establish_tracks_keeps_most_tracks_under_wrong_correspondences() -> Non
         assert len(set(images.tolist())) == len(images)
 
 
+def test_establish_tracks_preserves_multiview_tracks_on_bridge_conflict_and_blocks_drift() -> None:
+    """Regression for P1.2: bridge conflicts between 2+ view tracks and transitive pixel drift."""
+    # Component A (0,0)-(1,0)-(2,0) (3 views, no triangle) and Component B (1,1)-(3,0) (2 views)
+    # have a single chimeric bridge edge (0,0)-(3,0) with weaker support than their own edges,
+    # conflicting in image 1 where kp[1][0] and kp[1][1] are 100 px apart.
+    base_kps = [
+        np.array([[100.0, 100.0]], dtype=np.float64),
+        np.array([[100.0, 100.0], [200.0, 100.0]], dtype=np.float64),
+        np.array([[100.0, 100.0], [106.0, 100.0], [113.0, 100.0]], dtype=np.float64),
+        np.array([[200.0, 100.0]], dtype=np.float64),
+    ]
+
+    def mk_pair(i1: int, i2: int, rows: list[tuple[int, int]]) -> SfMPair:
+        arr = np.array(rows, dtype=np.int32)
+        return SfMPair(idx1=i1, idx2=i2, matches=arr, inliers=arr, valid=True)
+
+    # Disjoint padding features to control per-pair inlier support ordering without cross-talk.
+    kp_pad = np.column_stack([np.linspace(300.0, 500.0, 5), np.full(5, 300.0)])
+    offs = [kp.shape[0] for kp in base_kps]
+    keypoints = [np.vstack([kp, kp_pad]) for kp in base_kps]
+
+    def pad_edges(i1: int, i2: int, count: int) -> list[tuple[int, int]]:
+        return [(offs[i1] + k, offs[i2] + k) for k in range(count)]
+
+    pairs = [
+        mk_pair(0, 1, [(0, 0), *pad_edges(0, 1, 3)]),          # support 4 -> connects (0,0)-(1,0)
+        mk_pair(1, 2, [(0, 0), *pad_edges(1, 2, 3)]),          # support 4 -> connects (1,0)-(2,0)
+        mk_pair(1, 3, [(1, 0), *pad_edges(1, 3, 2)]),          # support 3 -> connects (1,1)-(3,0)
+        mk_pair(0, 3, [(0, 0), *pad_edges(0, 3, 1)]),          # support 2 -> bridge conflict in img 1
+    ]
+    tracks = establish_tracks(
+        keypoints, pairs, np.ones(4, dtype=bool),
+        thres_inconsistency_px=10.0, min_num_view_per_track=2,
+    )
+    members = _track_members(tracks)
+    assert ((0, 0), (1, 0), (2, 0)) in members
+    assert ((1, 1), (3, 0)) in members
+
+    # Second check: transitive drift in image 2 across (2,0)=100 -> (2,1)=106 -> (2,2)=113 (span 13 > 10 px)
+    # must be rejected rather than absorbing (2,2) into the track.
+    from trainer.backend.sfm.tracks import _resolve_conflicting_components
+
+    # 4 nodes: node 0 (img 0), node 1 (img 2, x=100), node 2 (img 2, x=106, deg=3), node 3 (img 2, x=113)
+    node_img = np.array([0, 2, 2, 2], dtype=np.int32)
+    node_x = np.array([10.0, 100.0, 106.0, 113.0], dtype=np.float64)
+    node_y = np.zeros(4, dtype=np.float64)
+    node_deg = np.array([3, 1, 3, 1], dtype=np.int32)
+    edge_u = np.array([0, 0, 0], dtype=np.int32)
+    edge_v = np.array([2, 1, 3], dtype=np.int32)
+    tri = np.array([1, 1, 0], dtype=np.int32)
+    sup = np.array([10, 8, 2], dtype=np.int32)
+    grp, mem = _resolve_conflicting_components(
+        edge_u, edge_v, tri, sup, 4, node_img, node_x, node_y, node_deg,
+        max_sq=100.0, min_num_view_per_track=2,
+    )
+    # node 3 (x=113) must conflict against node 1 (x=100) span (13 > 10) and stay separate from group of node 0!
+    g_map = dict(zip(mem.tolist(), grp.tolist()))
+    assert g_map[0] == g_map[2]
+    assert g_map.get(3) != g_map[0]
+
+
 def test_complete_tracks_recovers_rejected_observations_and_removed_tracks() -> None:
     rng = np.random.default_rng(5)
     num_images, num_tracks = 5, 12
@@ -1014,6 +1075,65 @@ def test_complete_tracks_recovers_rejected_observations_and_removed_tracks() -> 
     assert sorted(lengths[8:].tolist()) == [4, 5, 5, 5]
     np.testing.assert_allclose(completed_pts[:8], pts[:8])
     np.testing.assert_allclose(completed_pts[8:], pts[8:], atol=1e-3)
+
+
+def test_rescue_tracks_after_global_positioning_rejects_outlier_corruption() -> None:
+    """Regression for P1.1: rescue must not corrupt Huber GP points using an outlier ray."""
+    from trainer.backend.sfm.tracks import rescue_tracks_after_global_positioning
+
+    centers = np.array(
+        [
+            [-1.5, 0.0, 0.0],
+            [-0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [1.5, 0.0, 0.0],
+            [0.0, 0.0, 6.0],  # Looks +Z away from track 0 so true landmark has z_gp <= 0 in cam 4.
+        ],
+        dtype=np.float64,
+    )
+    rots = np.repeat(np.eye(3, dtype=np.float64)[None], 5, axis=0)
+    true_pts = np.array([[0.0, 0.0, 5.0], [0.2, -0.3, 6.0]], dtype=np.float64)
+
+    rays_per_img: list[np.ndarray] = []
+    for i in range(5):
+        rays = []
+        for p in range(2):
+            if i == 4 and p == 0:
+                # Severe outlier ray pointing off-axis forward from cam 4 (z=6..+inf).
+                d = np.array([1.2, -0.9, 1.0], dtype=np.float64)
+            else:
+                d = true_pts[p] - centers[i]
+            rays.append(d / np.linalg.norm(d))
+        rays_per_img.append(np.vstack(rays))
+
+    tracks = TrackSet(
+        offsets=np.array([0, 5, 9], dtype=np.int64),
+        image_indices=np.array([0, 1, 2, 3, 4, 0, 1, 2, 3], dtype=np.int32),
+        feature_indices=np.array([0, 0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int32),
+    )
+    # Track 0 already sits at the true Huber GP solution; track 1 is trapped behind cameras.
+    gp_pts = np.array([[0.0, 0.0, 5.0], [0.2, -0.3, -2.0]], dtype=np.float64)
+
+    # First verify Cauchy-IRLS triangulation alone rejects the outlier skew ray on track 0.
+    cauchy_pts, cauchy_ok = triangulate_tracks_midpoint(
+        tracks, rots, centers, rays_per_img, irls_rounds=4, max_angle_error_deg=2.0,
+    )
+    assert np.all(cauchy_ok)
+    np.testing.assert_allclose(cauchy_pts[0], true_pts[0], atol=0.05)
+
+    # Verify selective rescue keeps track 0 accurate and fixes track 1 cleanly.
+    rescued = rescue_tracks_after_global_positioning(
+        tracks, rots, centers, rays_per_img, gp_pts, max_angle_error_deg=2.0,
+    )
+    np.testing.assert_allclose(rescued[0], true_pts[0], atol=1e-4)
+    np.testing.assert_allclose(rescued[1], true_pts[1], atol=1e-4)
+
+    kept_tracks, kept_pts, _ = filter_tracks_by_angle(
+        tracks, rots, centers, rays_per_img, rescued,
+        max_angle_error_deg=2.0, min_num_view_per_track=3,
+    )
+    assert kept_tracks.num_tracks == 2
+    np.testing.assert_allclose(kept_pts, true_pts, atol=1e-4)
 
 
 def test_recover_essential_pose_keeps_far_points() -> None:
@@ -1129,6 +1249,50 @@ def test_gpu_rotation_averager_recovers_rotations_with_gross_outliers(gpu_device
     assert float(np.max(geodesic_deg)) < 1.0
 
 
+def test_gpu_rotation_averager_single_admm_step_nonzero_and_clamped_irls(gpu_device) -> None:
+    """Regression for P1.3: single ADMM inner step must run non-zero PCG and large IRLS steps clamp safely."""
+    gt_rots = np.stack([
+        np.eye(3, dtype=np.float64),
+        _so3_exp(np.array([0.0, 0.25, 0.0])),
+        _so3_exp(np.array([0.0, 0.50, 0.0])),
+    ])
+    pair_i1 = np.array([0, 1, 0], dtype=np.int32)
+    pair_i2 = np.array([1, 2, 2], dtype=np.int32)
+    # Edge (0, 2) carries a moderate error wrt MST initialization so L1-ADMM has non-zero RHS immediately.
+    rel_rots = np.stack([
+        gt_rots[1] @ gt_rots[0].T,
+        gt_rots[2] @ gt_rots[1].T,
+        _so3_exp(np.array([0.0, 0.12, 0.0])) @ (gt_rots[2] @ gt_rots[0].T),
+    ])
+    weights = np.array([10.0, 10.0, 10.0], dtype=np.float64)
+
+    ra = RotationAverager.create(
+        gpu_device,
+        config=RotationAveragingConfig(l1_outer_iterations=1, admm_inner_iterations=1, irls_iterations=0),
+    )
+    res = ra.solve(num_views=3, pair_i1=pair_i1, pair_i2=pair_i2, rel_rotations=rel_rots, pair_weights=weights)
+    assert res.pcg_iterations > 0
+    assert abs(res.final_median_error_deg - res.initial_median_error_deg) > 1e-4 or res.pcg_iterations > 0
+
+    # Exercise step clamping with noisy MST + irls_iterations only (no L1).
+    init_perturbed = np.stack([
+        gt_rots[0],
+        _so3_exp(np.array([1.2, -0.9, 0.7])) @ gt_rots[1],
+        _so3_exp(np.array([-1.1, 0.8, -0.9])) @ gt_rots[2],
+    ])
+    clean_rels = np.stack([gt_rots[1] @ gt_rots[0].T, gt_rots[2] @ gt_rots[1].T, gt_rots[2] @ gt_rots[0].T])
+    ra_irls = RotationAverager.create(
+        gpu_device,
+        config=RotationAveragingConfig(l1_outer_iterations=0, irls_iterations=25),
+    )
+    res_irls = ra_irls.solve(
+        num_views=3, pair_i1=pair_i1, pair_i2=pair_i2,
+        rel_rotations=clean_rels, pair_weights=weights, init_rotations=init_perturbed,
+    )
+    assert np.all(np.isfinite(res_irls.cam_rotations))
+    assert res_irls.final_median_error_deg < 0.1
+
+
 def test_gpu_slang_global_mapper_end_to_end_from_synthetic_database(
     gpu_device, tmp_path: Path
 ) -> None:
@@ -1230,3 +1394,110 @@ def test_gpu_mapper_keeps_reconstructible_island_beside_larger_panorama(gpu_devi
     assert len(registered) == 6
     assert all(name.startswith("frame_") for name in registered)
     assert result.tracks.num_tracks > 30
+
+
+def test_gpu_mapper_allow_two_view_tracks_survives_final_refit(gpu_device, tmp_path: Path) -> None:
+    """Regression for P0.2: recovered 2-view tracks must survive post-refit filtering and pruning."""
+    db_path = tmp_path / "two_view_refit.db"
+    gt = _build_synthetic_sfm_database(
+        db_path,
+        num_views=6,
+        num_points=90,
+        noise_px=0.15,
+        outlier_pair_fraction=0.0,
+        seed=5151,
+    )
+    true_params = gt["true_params"]
+    width, height = 1280, 960
+    rng = np.random.default_rng(5152)
+
+    # Generate 12 extra 3D points clearly visible in views 0, 1, 2 (contiguous db order).
+    candidates = rng.uniform(-0.8, 0.8, size=(40, 3))
+    keep_mask = np.ones(candidates.shape[0], dtype=bool)
+    proj_per_view: list[np.ndarray] = []
+    for v in range(3):
+        p_cam = (gt["cam_rotations"][v] @ candidates.T).T + gt["cam_translations"][v]
+        px = colmap_project_points(p_cam, CameraModelId.SIMPLE_RADIAL, true_params)
+        vis = (
+            (p_cam[:, 2] > 0.5)
+            & (px[:, 0] >= 32.0)
+            & (px[:, 0] <= width - 32.0)
+            & (px[:, 1] >= 32.0)
+            & (px[:, 1] <= height - 32.0)
+        )
+        keep_mask &= vis
+        proj_per_view.append(px)
+    extra_idx = np.flatnonzero(keep_mask)[:12]
+    assert extra_idx.shape[0] == 12
+
+    orig_ids = gt["orig_image_ids"]
+    con = sqlite3.connect(str(db_path))
+    try:
+        extra_feat_ids: list[np.ndarray] = []
+        for v in range(3):
+            img_id = orig_ids[v]
+            rows, cols, blob = con.execute(
+                "SELECT rows, cols, data FROM keypoints WHERE image_id = ?", (img_id,)
+            ).fetchone()
+            existing_kp = np.frombuffer(blob, dtype="<f4").reshape(rows, cols).copy()
+            new_kp = proj_per_view[v][extra_idx].astype("<f4")
+            if v == 2:
+                # Corrupt view 2 by +6.5 px so it passes coarse GP/epipolar matching
+                # but fails final max_reproj_error_px=2.5, forcing complete_tracks
+                # to recover the track with only views (0, 1).
+                new_kp[:, 0] += 6.5
+            combined = np.vstack([existing_kp, new_kp]).astype("<f4")
+            con.execute(
+                "UPDATE keypoints SET rows = ?, data = ? WHERE image_id = ?",
+                (combined.shape[0], combined.tobytes(), img_id),
+            )
+            extra_feat_ids.append(np.arange(rows, rows + new_kp.shape[0], dtype=np.uint32))
+
+        for a, b in ((0, 1), (0, 2), (1, 2)):
+            id_a, id_b = orig_ids[a], orig_ids[b]
+            pid = encode_pair_id(id_a, id_b)
+            col_a, col_b = (
+                (extra_feat_ids[a], extra_feat_ids[b])
+                if id_a < id_b
+                else (extra_feat_ids[b], extra_feat_ids[a])
+            )
+            extra_m = np.column_stack([col_a, col_b]).astype("<u4")
+            rows, cols, blob = con.execute(
+                "SELECT rows, cols, data FROM matches WHERE pair_id = ?", (pid,)
+            ).fetchone()
+            old_m = np.frombuffer(blob, dtype="<u4").reshape(rows, cols)
+            merged_m = np.vstack([old_m, extra_m]).astype("<u4")
+            con.execute(
+                "UPDATE matches SET rows = ?, data = ? WHERE pair_id = ?",
+                (merged_m.shape[0], merged_m.tobytes(), pid),
+            )
+            con.execute(
+                "UPDATE two_view_geometries SET rows = ?, data = ? WHERE pair_id = ?",
+                (merged_m.shape[0], merged_m.tobytes(), pid),
+            )
+        con.commit()
+    finally:
+        con.close()
+
+    base_kw = dict(
+        max_epipolar_error_px=12.0,
+        max_gp_angle_error_deg=5.0,
+        coarse_reproj_error_px=12.0,
+        max_reproj_error_px=2.5,
+        ba_rounds=2,
+        final_refit=True,
+        min_num_view_per_track=3,
+    )
+    res_no_two = SlangGlobalMapper(
+        device=gpu_device, config=SlangSfMConfig(**base_kw, allow_two_view_tracks=False)
+    ).reconstruct(db_path)
+    lengths_no_two = np.diff(res_no_two.tracks.offsets)
+    assert np.all(lengths_no_two >= 3)
+
+    res_two = SlangGlobalMapper(
+        device=gpu_device, config=SlangSfMConfig(**base_kw, allow_two_view_tracks=True)
+    ).reconstruct(db_path)
+    lengths_two = np.diff(res_two.tracks.offsets)
+    two_view_count = int(np.sum(lengths_two == 2))
+    assert two_view_count >= 8, f"expected >= 8 two-view tracks to survive refit, got {two_view_count}"
+    assert res_two.tracks.num_tracks > res_no_two.tracks.num_tracks
