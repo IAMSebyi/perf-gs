@@ -133,6 +133,15 @@ struct BundleAdjustParams
 };
 
 // Overflow-safe Euclidean norm in float32.
+float safeLength2(float2 v)
+{
+    float m = max(abs(v.x), abs(v.y));
+    if (m <= 0.0f)
+        return 0.0f;
+    float2 s = v / m;
+    return m * sqrt(dot(s, s));
+}
+
 float safeLength3(float3 v)
 {
     float m = max(max(abs(v.x), abs(v.y)), abs(v.z));
@@ -552,18 +561,27 @@ float3 mat3x3TransMulVec(Mat3x3 J, float3 r)
     return r.x * J.r0.xyz + r.y * J.r1.xyz + r.z * J.r2.xyz;
 }
 
-Sym3x3 outerMat3x3(float w, Mat3x3 J)
+Sym3x3 outerMat3x3Weighted(float w_2d, float w_z, Mat3x3 J)
 {
-    float3 c0 = float3(J.r0.x, J.r1.x, J.r2.x);
-    float3 c1 = float3(J.r0.y, J.r1.y, J.r2.y);
-    float3 c2 = float3(J.r0.z, J.r1.z, J.r2.z);
+    float3 r0 = J.r0.xyz;
+    float3 r1 = J.r1.xyz;
+    float3 r2 = J.r2.xyz;
+    float3 diag = w_2d * (r0 * r0 + r1 * r1) + w_z * (r2 * r2);
+    float m01 = w_2d * (r0.x * r0.y + r1.x * r1.y) + w_z * (r2.x * r2.y);
+    float m02 = w_2d * (r0.x * r0.z + r1.x * r1.z) + w_z * (r2.x * r2.z);
+    float m12 = w_2d * (r0.y * r0.z + r1.y * r1.z) + w_z * (r2.y * r2.z);
     Sym3x3 S;
-    S.diag_m01 = w * float4(dot(c0, c0), dot(c1, c1), dot(c2, c2), dot(c0, c1));
-    S.off_pad = w * float4(dot(c0, c2), dot(c1, c2), 0.0f, 0.0f);
+    S.diag_m01 = float4(diag, m01);
+    S.off_pad = float4(m02, m12, 0.0f, 0.0f);
     return S;
 }
 
-Sym6x6 outerMat3x6(float w, Mat3x6 J)
+Sym3x3 outerMat3x3(float w, Mat3x3 J)
+{
+    return outerMat3x3Weighted(w, w, J);
+}
+
+Sym6x6 outerMat3x6Weighted(float w_2d, float w_z, Mat3x6 J)
 {
     float r0[6] = { J.r0_lo.x, J.r0_lo.y, J.r0_lo.z, J.r0_lo.w, J.r0_hi.x, J.r0_hi.y };
     float r1[6] = { J.r1_lo.x, J.r1_lo.y, J.r1_lo.z, J.r1_lo.w, J.r1_hi.x, J.r1_hi.y };
@@ -574,12 +592,17 @@ Sym6x6 outerMat3x6(float w, Mat3x6 J)
     {
         for (uint b = a; b < 6u; ++b)
         {
-            float v = w * (r0[a] * r0[b] + r1[a] * r1[b] + r2[a] * r2[b]);
+            float v = w_2d * (r0[a] * r0[b] + r1[a] * r1[b]) + w_z * (r2[a] * r2[b]);
             m[a][b] = v;
             m[b][a] = v;
         }
     }
     return packSym6x6(m);
+}
+
+Sym6x6 outerMat3x6(float w, Mat3x6 J)
+{
+    return outerMat3x6Weighted(w, w, J);
 }
 
 Sym6x6 outerMat2x6(float w, Mat2x6 J)
@@ -903,6 +926,11 @@ float behindCamScale(BundleAdjustParams params)
     return max(4.0f * params.huber_delta_norm, 1.0f);
 }
 
+float depthIrlsWeight(float rz, BundleAdjustParams params)
+{
+    return (params.use_depths != 0u) ? huberIrlsWeight(abs(rz), params.huber_delta_norm) : 0.0f;
+}
+
 // Unified forward projection and huber_delta_norm-scaled differentiable behind-camera barrier.
 // obs_2d_depth = (u_px_norm, v_px_norm, inv_depth_norm, has_valid_depth_flag).
 float3 evaluateObservationResidual(
@@ -980,8 +1008,8 @@ void linearizeObservationModel(
     float3 p_cam = mul(R_i, X_p) + t_i;
     bool valid_front = false;
     residual = evaluateObservationResidual(p_cam, intr, model_id, obs_2d_depth, params, valid_front);
-    float r_norm = safeLength3(residual);
-    irls_weight = huberIrlsWeight(r_norm, params.huber_delta_norm);
+    float r2d_norm = safeLength2(residual.xy);
+    irls_weight = huberIrlsWeight(r2d_norm, params.huber_delta_norm);
     if (!valid_front)
     {
         // Exact derivative of behind-camera z-barrier wrt p_cam.z pushes p_cam.z > min_depth_norm

@@ -19,6 +19,7 @@ from trainer.backend.sfm import (
     CameraModelId,
     allocate_bundle_adjustment_buffers,
     build_observation_csr,
+    check_radial_distortion_injective,
     colmap_project_points,
     denormalize_ba_solution,
     invert_sym6x6_ldlt,
@@ -558,6 +559,50 @@ def test_ba_input_validation_errors() -> None:
             init_cam_translations=trans,
         )
 
+    with pytest.raises(ValueError, match="camera_image_sizes"):
+        cpu_ba.solve(
+            view_indices=vi,
+            pt_indices=pi,
+            points_2d=p2d,
+            init_pt_positions=pts,
+            camera_models=CameraModelId.SIMPLE_PINHOLE,
+            camera_params=params,
+            init_cam_rotations=rots,
+            init_cam_translations=trans,
+            camera_image_sizes=[(800.0, 0.0)],
+        )
+
+
+def test_fov_radial_distortion_injectivity_adapts_to_camera_corners() -> None:
+    """Verify P2.3d: radial distortion injectivity adapts to wide-angle and telephoto corner FOV."""
+    # Telephoto lens (corner r_d ~ 0.156): k1=-1.2 fails hardcoded r=0.85 yet stays injective on FOV.
+    tele_params = np.array([3200.0, 400.0, 300.0, -1.2], dtype=np.float64)
+    assert not check_radial_distortion_injective(
+        CameraModelId.SIMPLE_RADIAL, tele_params, max_radius_norm=0.85,
+    )
+    assert check_radial_distortion_injective(
+        CameraModelId.SIMPLE_RADIAL, tele_params, image_size=(800.0, 600.0),
+    )
+
+    # Wide-angle lens (corner r_d = 2.0): k1=-0.15 passes r=0.85 yet folds inside image corners.
+    wide_params = np.array([400.0, 640.0, 480.0, -0.15], dtype=np.float64)
+    assert check_radial_distortion_injective(
+        CameraModelId.SIMPLE_RADIAL, wide_params, max_radius_norm=0.85,
+    )
+    assert not check_radial_distortion_injective(
+        CameraModelId.SIMPLE_RADIAL, wide_params, image_size=(1280.0, 960.0),
+    )
+
+    # RADIAL (k1 < 0, k2 > 0) partial fold before wide corner is caught via FOV corner radius.
+    radial_fold = np.array([400.0, 640.0, 480.0, -0.8, 0.25], dtype=np.float64)
+    assert not check_radial_distortion_injective(
+        CameraModelId.RADIAL, radial_fold, image_size=(1280.0, 960.0),
+    )
+    # Default backward-compatible call checks [0, 1.0].
+    assert check_radial_distortion_injective(
+        CameraModelId.SIMPLE_RADIAL, np.array([800.0, 400.0, 300.0, -0.25]),
+    )
+
 
 # ---------------------------------------------------------------------------
 # GPU tests (run on available backends via session-pooled gpu_device fixture)
@@ -710,12 +755,13 @@ def test_gpu_jacobians_and_schur_operator_match_float64_finite_differences(gpu_d
             use_depths=True, depth_weight_norm=dw_norm, min_depth_norm=min_d_norm,
             huber_delta_norm=h_delta,
         )
-        r_norm = float(np.linalg.norm(r0))
-        w_k = min(1.0, h_delta / max(r_norm, 1e-12))
+        r2d_norm = float(np.hypot(r0[0], r0[1]))
+        w_2d = min(1.0, h_delta / max(r2d_norm, 1e-12))
+        w_z = min(1.0, h_delta / max(abs(r0[2]), 1e-12))
 
         if (k % sample_stride) == 0:
             np.testing.assert_allclose(got_rw[k, :3], r0, rtol=1e-5, atol=1e-5)
-            assert np.isclose(got_rw[k, 3], w_k, rtol=1e-5, atol=1e-6)
+            assert np.isclose(got_rw[k, 3], w_2d, rtol=1e-5, atol=1e-6)
 
             fd_jp = np.zeros((3, 6), dtype=np.float64)
             for d in range(6):
@@ -773,27 +819,32 @@ def test_gpu_jacobians_and_schur_operator_match_float64_finite_differences(gpu_d
                 fd_ji[:, d] = (rp[:2] - rm[:2]) / (2.0 * eps)
             np.testing.assert_allclose(got_ji[k], fd_ji, rtol=2e-4, atol=2e-5)
 
-        # Accumulate Schur blocks from float64 Jacobians.
+        # Accumulate Schur blocks from float64 Jacobians with decoupled 2D / depth Huber weights.
         jp = got_jp[k]
         jx = got_jx[k]
         ji3 = np.vstack([got_ji[k], np.zeros((1, 6), dtype=np.float64)])
+        w_vec = np.array([w_2d, w_2d, w_z], dtype=np.float64)
 
         vs = slice(6 * v_i, 6 * v_i + 6)
         cs = slice(6 * (n_v + c_i), 6 * (n_v + c_i) + 6)
         ps = slice(3 * p_i, 3 * p_i + 3)
 
-        U_ref[vs, vs] += w_k * (jp.T @ jp)
-        U_ref[cs, cs] += w_k * (ji3.T @ ji3)
-        U_ref[vs, cs] += w_k * (jp.T @ ji3)
-        U_ref[cs, vs] += w_k * (ji3.T @ jp)
+        w_jp = w_vec[:, None] * jp
+        w_jx = w_vec[:, None] * jx
+        w_ji3 = w_vec[:, None] * ji3
 
-        V_ref[p_i] += w_k * (jx.T @ jx)
-        W_ref[vs, ps] += w_k * (jp.T @ jx)
-        W_ref[cs, ps] += w_k * (ji3.T @ jx)
+        U_ref[vs, vs] += jp.T @ w_jp
+        U_ref[cs, cs] += ji3.T @ w_ji3
+        U_ref[vs, cs] += jp.T @ w_ji3
+        U_ref[cs, vs] += ji3.T @ w_jp
 
-        b_cam_ref[vs] -= w_k * (jp.T @ r0)
-        b_cam_ref[cs] -= w_k * (ji3.T @ r0)
-        b_pt_ref[p_i] -= w_k * (jx.T @ r0)
+        V_ref[p_i] += jx.T @ w_jx
+        W_ref[vs, ps] += jp.T @ w_jx
+        W_ref[cs, ps] += ji3.T @ w_jx
+
+        b_cam_ref[vs] -= w_jp.T @ r0
+        b_cam_ref[cs] -= w_ji3.T @ r0
+        b_pt_ref[p_i] -= w_jx.T @ r0
 
     # Anchor prior via central finite differences to cross-check evaluateAnchorPosePrior Jacobian!
     r_anc = _anchor_residual_np(q32[av], t32[av], anchor_q0, anchor_t0)
@@ -1275,3 +1326,205 @@ def test_gpu_ba_high_initial_damping_relaxes_instead_of_premature_convergence(gp
 
     assert res.accepted_steps > 5
     assert res.final_cost < res.initial_cost * 1e-3
+
+
+def test_gpu_ba_decoupled_huber_resists_severe_depth_outliers(gpu_device) -> None:
+    """Verify P2.1: depth outliers do not downweight 2D reprojection IRLS weights."""
+    true_scale = 12.0
+    sc = _make_synthetic_ba_scene(
+        num_views=12,
+        num_points=90,
+        camera_models=[CameraModelId.RADIAL],
+        scene_scale=true_scale,
+        scene_offset=(20.0, -15.0, 5.0),
+        seed=812,
+    )
+    rng = np.random.default_rng(813)
+    n_o = sc["depths"].shape[0]
+    depth_valid = np.ones(n_o, dtype=bool)
+    corrupt_depths = sc["depths"].copy()
+    outlier_mask = (np.arange(n_o) % 3) == 0
+    outlier_idx = np.flatnonzero(outlier_mask)
+    corrupt_depths[outlier_idx[0::2]] *= 5.0
+    corrupt_depths[outlier_idx[1::2]] *= 0.2
+
+    # Verify linearized w_2d stays ~1.0 at ground-truth pose/points despite huge |rz|.
+    csr = build_observation_csr(12, 90, sc["view_indices"], sc["pt_indices"])
+    model_ids = np.array([int(m) for m in sc["camera_models"]], dtype=np.uint32)
+    view_intr = sc["camera_indices"].astype(np.uint32)
+    quats = rotmat_to_quat_wxyz(sc["cam_rotations"])
+    inv_depths = 1.0 / np.maximum(corrupt_depths, 1e-4)
+    norm_t, norm_pts, norm_p2d, norm_inv_d, norm = normalize_ba_problem(
+        sc["cam_rotations"], sc["cam_translations"], sc["pt_positions"],
+        model_ids, sc["camera_params"], sc["points_2d"], inv_depths=inv_depths,
+    )
+    cfg = BundleAdjustmentConfig(
+        use_depths=True,
+        depth_weight=600.0,
+        huber_delta=1.0,
+        function_tolerance=1e-7,
+        max_iterations=100,
+    )
+    ba = BundleAdjuster.create(gpu_device, config=cfg)
+    buffers = allocate_bundle_adjustment_buffers(gpu_device, 12, 1, 90, n_o, optimize_intrinsics=False)
+    _upload_ba_buffers(
+        buffers, csr=csr, view_intr_indices=view_intr, model_ids=model_ids,
+        param_list=sc["camera_params"], focal_scale=norm.focal_scale,
+        quats=quats, norm_trans=norm_t, norm_pts=norm_pts,
+        norm_p2d=norm_p2d, norm_inv_depths=norm_inv_d, valid_depth_mask=depth_valid,
+    )
+    av = csr.anchor_cam
+    sp = make_ba_shader_params(
+        num_views=12, num_intrinsics=1, num_points=90, num_observations=n_o,
+        anchor_view=av, anchor_q=quats[av], anchor_t=norm_t[av],
+        config=cfg, norm=norm, lambda_val=1e-3,
+    )
+    ba._submit_and_wait(
+        "test_decoupled_huber_weights",
+        lambda: (
+            ba.record_evaluate_cost(buffers, sp, reduction_block_count(n_o)),
+            ba.record_linearize_and_assemble(buffers, sp, reduction_block_count(12), 1e-10),
+        ),
+    )
+    got_rw = np.frombuffer(buffers.obs_res_weight.to_numpy().tobytes(), dtype=np.float32).reshape(n_o, 4)
+    # Outlier depth rows must have huge |rz| >> huber_delta_norm yet w_2d ~ 1.0!
+    assert np.all(np.abs(got_rw[outlier_mask[csr.perm], 2]) > 5.0 * sp["huber_delta_norm"])
+    assert np.all(got_rw[:, 3] > 0.999)
+
+    obs_blocks = reduction_block_count(n_o)
+    cost_gpu, _ = ba._read_cost_pair(buffers)
+    def _huber_np(r_abs: np.ndarray, delta: float) -> np.ndarray:
+        return np.where(r_abs <= delta, 0.5 * r_abs * r_abs, delta * (r_abs - 0.5 * delta))
+    r2d_abs = np.hypot(got_rw[:, 0], got_rw[:, 1]).astype(np.float64)
+    rz_abs = np.abs(got_rw[:, 2]).astype(np.float64)
+    delta_norm = float(sp["huber_delta_norm"])
+    cost_ref = float(np.sum(_huber_np(r2d_abs, delta_norm) + _huber_np(rz_abs, delta_norm)))
+    assert np.isclose(cost_gpu, cost_ref, rtol=1e-4, atol=1e-6)
+
+    # Verify baEvaluateTrialBlocks cost and decoupled quadratic predicted reduction match float64 ref.
+    sp_pred = dict(sp)
+    sp_pred["anchor_weight"] = 0.0
+    sp_pred["lambda_val"] = 0.5
+    dot_blocks = reduction_block_count(12)
+    ba._submit_and_wait(
+        "test_decoupled_trial_pred",
+        lambda: (
+            ba.record_linearize_and_assemble(buffers, sp_pred, dot_blocks, 1e-12),
+            ba.record_pcg_step(buffers, sp_pred, dot_blocks, 1e-12),
+            ba.record_pcg_step(buffers, sp_pred, dot_blocks, 1e-12),
+            ba.record_recover_and_evaluate_trial(buffers, sp_pred, obs_blocks),
+        ),
+    )
+    trial_cost_gpu, pred_gpu = ba._read_cost_pair(buffers)
+    got_jp = unpack_mat3x6(buffers.obs_j_pose, n_o)
+    got_jx = unpack_mat3x3(buffers.obs_j_pt, n_o)
+    dx_cam = unpack_vec6(buffers.pcg_dx, 12)
+    dx_pt = unpack_float4_vec3(buffers.pt_dx, 90)
+    v_idx = csr.cam_indices
+    p_idx = csr.pt_indices
+    dr = np.einsum("kij,kj->ki", got_jp, dx_cam[v_idx]) + np.einsum("kij,kj->ki", got_jx, dx_pt[p_idx])
+    rw64 = got_rw.astype(np.float64)
+    w_2d = rw64[:, 3]
+    w_z = np.minimum(1.0, delta_norm / np.maximum(np.abs(rw64[:, 2]), 1e-12))
+    pred_2d = w_2d * (np.sum(rw64[:, :2] * dr[:, :2], axis=1) + 0.5 * np.sum(dr[:, :2] ** 2, axis=1))
+    pred_z = w_z * (rw64[:, 2] * dr[:, 2] + 0.5 * dr[:, 2] ** 2)
+    pred_ref = float(-np.sum(pred_2d + pred_z))
+    assert pred_gpu > 0.0
+    assert np.isclose(pred_gpu, pred_ref, rtol=1e-4, atol=1e-6)
+    assert trial_cost_gpu < cost_ref
+
+    # Full solve from perturbed initialization with 33% extreme depth outliers.
+    init_rots, _ = _perturb_poses(
+        sc["cam_rotations"], sc["cam_translations"], rng, rot_std_rad=0.05, trans_std=0.0
+    )
+    wrong_scale = 0.45
+    init_centers = wrong_scale * sc["cam_centers"] + rng.normal(scale=0.3, size=sc["cam_centers"].shape)
+    init_pts = wrong_scale * sc["pt_positions"] + rng.normal(scale=0.3, size=sc["pt_positions"].shape)
+    res = ba.solve(
+        view_indices=sc["view_indices"], pt_indices=sc["pt_indices"], points_2d=sc["points_2d"],
+        init_cam_rotations=init_rots, init_cam_centers=init_centers, init_pt_positions=init_pts,
+        camera_models=sc["camera_models"], camera_params=sc["camera_params"],
+        obs_depths=corrupt_depths, depth_valid=depth_valid,
+    )
+    sim_scale, r_se3, t_se3 = _umeyama_sim3(res.cam_centers, sc["cam_centers"], with_scale=True)
+    assert abs(sim_scale - 1.0) < 5e-3
+    _, r_rig, t_rig = _umeyama_sim3(res.cam_centers, sc["cam_centers"], with_scale=False)
+    assert _rmse((res.cam_centers @ r_rig.T) + t_rig, sc["cam_centers"]) / true_scale < 3e-3
+
+
+def test_gpu_ba_wide_fov_and_telephoto_injectivity_guard(gpu_device) -> None:
+    """Verify P2.3d: BA optimizes strong telephoto distortion and prevents wide-angle FOV folds."""
+    # 1. Telephoto camera where true k1=-1.1 fails hardcoded max_radius_norm=0.85 yet is injective over FOV.
+    rng = np.random.default_rng(915)
+    gt_tele = np.array([2600.0, 400.0, 300.0, -1.1], dtype=np.float64)
+    pts_tele = rng.uniform(-0.35, 0.35, size=(70, 3))
+    pts_tele[:, 2] *= 0.6
+    num_views = 10
+    rots = np.empty((num_views, 3, 3), dtype=np.float64)
+    centers = np.empty((num_views, 3), dtype=np.float64)
+    for i in range(num_views):
+        ang = 2.0 * np.pi * (i / num_views)
+        eye = np.array([3.6 * np.cos(ang), 3.6 * np.sin(ang), 0.7 * np.sin(2.0 * ang)], dtype=np.float64)
+        centers[i] = eye
+        rots[i] = _look_at_rotation(eye, np.zeros(3), np.array([0.0, 0.0, 1.0]))
+    trans = -np.einsum("nij,nj->ni", rots, centers)
+    v_idx = np.repeat(np.arange(num_views, dtype=np.int32), 70)
+    p_idx = np.tile(np.arange(70, dtype=np.int32), num_views)
+    p_cam = np.einsum("kij,kj->ki", rots[v_idx], pts_tele[p_idx]) + trans[v_idx]
+    p2d = colmap_project_points(p_cam, CameraModelId.SIMPLE_RADIAL, gt_tele)
+
+    init_tele = gt_tele.copy()
+    init_tele[3] = 0.0
+    ba_tele = BundleAdjuster.create(
+        gpu_device,
+        config=BundleAdjustmentConfig(optimize_intrinsics=True, function_tolerance=1e-7, max_iterations=80),
+    )
+    res_tele = ba_tele.solve(
+        view_indices=v_idx, pt_indices=p_idx, points_2d=p2d,
+        init_cam_rotations=rots, init_cam_translations=trans, init_pt_positions=pts_tele,
+        camera_models=CameraModelId.SIMPLE_RADIAL, camera_params=init_tele,
+        camera_image_sizes=[(800.0, 600.0)],
+    )
+    est_tele = np.asarray(res_tele.camera_params, dtype=np.float64)
+    assert est_tele[3] < -0.95
+    np.testing.assert_allclose(est_tele, gt_tele, rtol=3e-2, atol=2e-2)
+    assert check_radial_distortion_injective(
+        CameraModelId.SIMPLE_RADIAL, est_tele, image_size=(800.0, 600.0),
+    )
+
+    # 2. Wide-angle camera: outward pixel corruption must not push k1 into folding the wide corner!
+    gt_wide = np.array([420.0, 640.0, 480.0, -0.02], dtype=np.float64)
+    pts_wide = rng.uniform(-1.6, 1.6, size=(80, 3))
+    pts_wide[:, 2] *= 0.4
+    centers_w = np.empty((num_views, 3), dtype=np.float64)
+    rots_w = np.empty((num_views, 3, 3), dtype=np.float64)
+    for i in range(num_views):
+        ang = 2.0 * np.pi * (i / num_views)
+        eye = np.array([2.2 * np.cos(ang), 2.2 * np.sin(ang), 0.5 * np.sin(2.0 * ang)], dtype=np.float64)
+        centers_w[i] = eye
+        rots_w[i] = _look_at_rotation(eye, np.zeros(3), np.array([0.0, 0.0, 1.0]))
+    trans_w = -np.einsum("nij,nj->ni", rots_w, centers_w)
+    v_w = np.repeat(np.arange(num_views, dtype=np.int32), 80)
+    p_w = np.tile(np.arange(80, dtype=np.int32), num_views)
+    p_cam_w = np.einsum("kij,kj->ki", rots_w[v_w], pts_wide[p_w]) + trans_w[v_w]
+    p2d_w = colmap_project_points(p_cam_w, CameraModelId.SIMPLE_RADIAL, gt_wide)
+    # Contract wide corner points strongly toward center to pull k1 negative.
+    d_c = p2d_w - np.array([640.0, 480.0])
+    r_px = np.linalg.norm(d_c, axis=1)
+    p2d_pulled = p2d_w - 0.35 * (r_px[:, None] > 350.0) * d_c
+    ba_wide = BundleAdjuster.create(
+        gpu_device,
+        config=BundleAdjustmentConfig(
+            optimize_intrinsics=True, huber_delta=500.0, max_iterations=40,
+        ),
+    )
+    res_wide = ba_wide.solve(
+        view_indices=v_w, pt_indices=p_w, points_2d=p2d_pulled,
+        init_cam_rotations=rots_w, init_cam_translations=trans_w, init_pt_positions=pts_wide,
+        camera_models=CameraModelId.SIMPLE_RADIAL, camera_params=gt_wide,
+        camera_image_sizes=[(1280.0, 960.0)],
+    )
+    est_wide = np.asarray(res_wide.camera_params, dtype=np.float64)
+    assert check_radial_distortion_injective(
+        CameraModelId.SIMPLE_RADIAL, est_wide, image_size=(1280.0, 960.0),
+    )

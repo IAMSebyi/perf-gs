@@ -130,10 +130,14 @@ void baEvaluateCostBlocks(
         float3x3 R_i = quatToMat3x3(pose_q[meta.x]);
         float3 p_cam = mul(R_i, pt_positions[meta.y].xyz) + pose_t[meta.x].xyz;
         bool valid_front = false;
+        float4 obs_d = obs_2d_depth[k];
         float3 r_k = evaluateObservationResidual(
-            p_cam, cam_intrinsics[meta.z], meta.w, obs_2d_depth[k], params, valid_front
+            p_cam, cam_intrinsics[meta.z], meta.w, obs_d, params, valid_front
         );
-        acc_cost.add(huberLoss(safeLength3(r_k), params.huber_delta_norm));
+        float cost_k = huberLoss(safeLength2(r_k.xy), params.huber_delta_norm);
+        if (valid_front && params.use_depths != 0u && obs_d.w > 0.5f)
+            cost_k += huberLoss(abs(r_k.z), params.huber_delta_norm);
+        acc_cost.add(cost_k);
     }
 
     float3 reduced = baWorkgroupReduceVec3(lid, float3(acc_cost.result(), 0.0f, 0.0f));
@@ -306,12 +310,13 @@ void baAssemblePoints(
     for (uint k = start; k < end; ++k)
     {
         float4 rw = obs_res_weight[k];
-        float w_k = rw.w;
-        if (w_k <= 0.0f)
+        float w_2d = rw.w;
+        float w_z = depthIrlsWeight(rw.z, params);
+        if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         Mat3x3 jx = obs_j_pt[k];
-        acc_V.add(outerMat3x3(w_k, jx));
-        acc_g.add(w_k * mat3x3TransMulVec(jx, rw.xyz));
+        acc_V.add(outerMat3x3Weighted(w_2d, w_z, jx));
+        acc_g.add(mat3x3TransMulVec(jx, float3(w_2d * rw.xy, w_z * rw.z)));
     }
 
     Sym3x3 V_p = acc_V.result();
@@ -389,8 +394,9 @@ void baAssembleViews(
     {
         uint k = view_obs_indices[idx];
         float4 rw = obs_res_weight[k];
-        float w_k = rw.w;
-        if (w_k <= 0.0f)
+        float w_2d = rw.w;
+        float w_z = depthIrlsWeight(rw.z, params);
+        if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
 
         uint pt_idx = obs_meta[k].y;
@@ -398,19 +404,20 @@ void baAssembleViews(
         Mat3x3 jx = obs_j_pt[k];
 
         // Effective residual after Schur point elimination: r_k + J_pt * (V_p^-1 * b_p),
-        // because b_schur = -sum w J^T r - sum w J^T J_pt (V_p^-1 b_p) = -sum w J^T (r + J_pt V_p^-1 b_p).
+        // because b_schur = -sum J^T W r - sum J^T W J_pt (V_p^-1 b_p) = -sum J^T W (r + J_pt V_p^-1 b_p).
         float3 r_eff = rw.xyz + mat3x3MulVec(jx, pt_V_inv_b[pt_idx].xyz);
+        float3 wr_eff = float3(w_2d * r_eff.xy, w_z * r_eff.z);
 
-        acc_U_pose.add(outerMat3x6(w_k, jp));
-        acc_rhs_pose.add(mat3x6TransMulVec(jp, -w_k * r_eff));
+        acc_U_pose.add(outerMat3x6Weighted(w_2d, w_z, jp));
+        acc_rhs_pose.add(mat3x6TransMulVec(jp, -wr_eff));
 
         if (params.optimize_intrinsics != 0u)
         {
             Mat2x6 ji = obs_j_intr[k];
-            acc_U_intr.add(outerMat2x6(w_k, ji));
-            acc_rhs_intr.add(mat2x6TransMulVec2(ji, -w_k * r_eff.xy));
+            acc_U_intr.add(outerMat2x6(w_2d, ji));
+            acc_rhs_intr.add(mat2x6TransMulVec2(ji, -wr_eff.xy));
 
-            Mat6x6 ck = crossMat3x6Mat2x6(w_k, jp, ji);
+            Mat6x6 ck = crossMat3x6Mat2x6(w_2d, jp, ji);
             float cm[6][6];
             unpackMat6x6(ck, cm);
             [unroll]
@@ -582,14 +589,16 @@ void baPcgScatterPointWtP(
     acc.init();
     for (uint k = start; k < end; ++k)
     {
-        float w_k = obs_res_weight[k].w;
-        if (w_k <= 0.0f)
+        float4 rw = obs_res_weight[k];
+        float w_2d = rw.w;
+        float w_z = depthIrlsWeight(rw.z, params);
+        if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         uint4 meta = obs_meta[k];
         float3 dr = mat3x6MulVec(obs_j_pose[k], pcg_p[meta.x]);
         if (params.optimize_intrinsics != 0u)
             dr += mat2x6MulVec3(obs_j_intr[k], pcg_p[params.num_views + meta.z]);
-        acc.add(w_k * mat3x3TransMulVec(obs_j_pt[k], dr));
+        acc.add(mat3x3TransMulVec(obs_j_pt[k], float3(w_2d * dr.xy, w_z * dr.z)));
     }
 
     float3 vinv_wtp = sym3x3MulVec(pt_V_inv[p], acc.result());
@@ -639,14 +648,17 @@ void baPcgGatherViewSp(
     for (uint idx = start + lid; idx < end; idx += GP_GROUP_SIZE)
     {
         uint k = view_obs_indices[idx];
-        float w_k = obs_res_weight[k].w;
-        if (w_k <= 0.0f)
+        float4 rw = obs_res_weight[k];
+        float w_2d = rw.w;
+        float w_z = depthIrlsWeight(rw.z, params);
+        if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         uint pt_idx = obs_meta[k].y;
         float3 jx_t = mat3x3MulVec(obs_j_pt[k], pt_temp[pt_idx].xyz);
-        acc_wt_pose.add(mat3x6TransMulVec(obs_j_pose[k], w_k * jx_t));
+        float3 w_jx_t = float3(w_2d * jx_t.xy, w_z * jx_t.z);
+        acc_wt_pose.add(mat3x6TransMulVec(obs_j_pose[k], w_jx_t));
         if (params.optimize_intrinsics != 0u)
-            acc_wt_intr.add(mat2x6TransMulVec2(obs_j_intr[k], w_k * jx_t.xy));
+            acc_wt_intr.add(mat2x6TransMulVec2(obs_j_intr[k], w_jx_t.xy));
     }
 
     Vec6 wt_pose = baWorkgroupReduceVec6(lid, acc_wt_pose.result());
@@ -881,14 +893,16 @@ void baRecoverPoints(
     acc_wt.init();
     for (uint k = start; k < end; ++k)
     {
-        float w_k = obs_res_weight[k].w;
-        if (w_k <= 0.0f)
+        float4 rw = obs_res_weight[k];
+        float w_2d = rw.w;
+        float w_z = depthIrlsWeight(rw.z, params);
+        if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         uint4 meta = obs_meta[k];
         float3 dr = mat3x6MulVec(obs_j_pose[k], pcg_dx[meta.x]);
         if (params.optimize_intrinsics != 0u)
             dr += mat2x6MulVec3(obs_j_intr[k], applied_intr_dx[meta.z]);
-        acc_wt.add(w_k * mat3x3TransMulVec(obs_j_pt[k], dr));
+        acc_wt.add(mat3x3TransMulVec(obs_j_pt[k], float3(w_2d * dr.xy, w_z * dr.z)));
     }
 
     float3 rhs_p = pt_b[p].xyz - acc_wt.result();
@@ -933,20 +947,27 @@ void baEvaluateTrialBlocks(
         float3x3 R_trial = quatToMat3x3(trial_pose_q[meta.x]);
         float3 p_cam_trial = mul(R_trial, trial_pt_positions[meta.y].xyz) + trial_pose_t[meta.x].xyz;
         bool valid_front = false;
+        float4 obs_d = obs_2d_depth[k];
         float3 r_trial = evaluateObservationResidual(
-            p_cam_trial, trial_cam_intrinsics[meta.z], meta.w, obs_2d_depth[k], params, valid_front
+            p_cam_trial, trial_cam_intrinsics[meta.z], meta.w, obs_d, params, valid_front
         );
-        acc_cost.add(huberLoss(safeLength3(r_trial), params.huber_delta_norm));
+        float trial_cost_k = huberLoss(safeLength2(r_trial.xy), params.huber_delta_norm);
+        if (valid_front && params.use_depths != 0u && obs_d.w > 0.5f)
+            trial_cost_k += huberLoss(abs(r_trial.z), params.huber_delta_norm);
+        acc_cost.add(trial_cost_k);
 
         float4 rw_old = obs_res_weight[k];
-        float w_k = rw_old.w;
-        if (w_k > 0.0f)
+        float w_2d = rw_old.w;
+        float w_z = depthIrlsWeight(rw_old.z, params);
+        if (w_2d > 0.0f || w_z > 0.0f)
         {
             float3 dr_k = mat3x6MulVec(obs_j_pose[k], pcg_dx[meta.x])
                         + mat3x3MulVec(obs_j_pt[k], pt_dx[meta.y].xyz);
             if (params.optimize_intrinsics != 0u)
                 dr_k += mat2x6MulVec3(obs_j_intr[k], applied_intr_dx[meta.z]);
-            acc_pred.add(-w_k * (dot(rw_old.xyz, dr_k) + 0.5f * dot(dr_k, dr_k)));
+            float pred_2d = w_2d * (dot(rw_old.xy, dr_k.xy) + 0.5f * dot(dr_k.xy, dr_k.xy));
+            float pred_z = w_z * (rw_old.z * dr_k.z + 0.5f * dr_k.z * dr_k.z);
+            acc_pred.add(-(pred_2d + pred_z));
         }
     }
 

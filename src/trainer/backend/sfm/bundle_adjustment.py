@@ -316,14 +316,48 @@ def invert_sym6x6_ldlt(mat: np.ndarray, *, active_dof: int = 6) -> np.ndarray:
     return out
 
 
+def camera_fov_corner_radius_norm(
+    model_id: int | CameraModelId,
+    params: np.ndarray,
+    *,
+    image_size: tuple[float, float] | None = None,
+    fallback_radius: float = 0.85,
+) -> float:
+    """Return normalized image-corner radius max sqrt(((x - cx)/fx)^2 + ((y - cy)/fy)^2)."""
+    mid = CameraModelId(int(model_id))
+    p = np.asarray(params, dtype=np.float64)
+    if mid in (CameraModelId.PINHOLE, CameraModelId.OPENCV):
+        fx, fy, cx, cy = float(p[0]), float(p[1]), float(p[2]), float(p[3])
+    else:
+        fx = fy = float(p[0])
+        cx, cy = float(p[1]), float(p[2])
+    fx = max(fx, 1e-12)
+    fy = max(fy, 1e-12)
+    if image_size is not None:
+        w_px, h_px = float(image_size[0]), float(image_size[1])
+        if np.isfinite(w_px) and np.isfinite(h_px) and w_px > 0.0 and h_px > 0.0:
+            dx = max(abs(cx), abs(w_px - cx))
+            dy = max(abs(cy), abs(h_px - cy))
+            return float(np.hypot(dx / fx, dy / fy))
+    if np.isfinite(cx) and np.isfinite(cy) and (cx > 0.0 or cy > 0.0):
+        return float(np.hypot(cx / fx, cy / fy))
+    return float(fallback_radius)
+
+
 def check_radial_distortion_injective(
     model_id: int | CameraModelId,
     params: np.ndarray,
     *,
-    max_radius_norm: float = 1.0,
+    max_radius_norm: float | None = None,
+    image_size: tuple[float, float] | None = None,
     min_derivative: float = 0.05,
 ) -> bool:
-    """Return True if radial distortion r_d(r) = r * (1 + k1 r^2 + k2 r^4) is strictly monotonic on [0, max_radius_norm]."""
+    """Return True if radial distortion r_d(r) = r * (1 + k1 r^2 + k2 r^4) is strictly monotonic.
+
+    Checks ``dr_d/dr > min_derivative`` on ``[0, r_max]`` where ``r_max`` is ``max_radius_norm``
+    if supplied, otherwise derived from ``image_size`` / principal-point corner FOV (or ``1.0``
+    when neither is available).
+    """
     mid = CameraModelId(int(model_id))
     if mid in (CameraModelId.SIMPLE_PINHOLE, CameraModelId.PINHOLE):
         return True
@@ -337,8 +371,15 @@ def check_radial_distortion_injective(
     else:
         return False
 
-    # Check dr_d/dr = 1 + 3*k1*x + 5*k2*x^2 > min_derivative over x = r^2 in [0, max_radius_norm^2].
-    x_max = float(max(max_radius_norm, 0.0) ** 2)
+    if max_radius_norm is not None:
+        r_max = float(max(max_radius_norm, 0.0))
+    elif image_size is not None:
+        r_max = camera_fov_corner_radius_norm(mid, p, image_size=image_size)
+    else:
+        r_max = 1.0
+
+    # Check dr_d/dr = 1 + 3*k1*x + 5*k2*x^2 > min_derivative over x = r^2 in [0, r_max^2].
+    x_max = r_max * r_max
     candidates = [0.0, x_max]
     if abs(k2) > 1e-12:
         x_crit = -3.0 * k1 / (10.0 * k2)
@@ -365,12 +406,12 @@ def colmap_project_points(
     v = pts[..., 1] / pts[..., 2]
 
     if mid == CameraModelId.SIMPLE_PINHOLE:
-        f, cx, cy = p[0], p[1], p[2]
-        fx, fy, k1, k2, p1, p2 = f, f, 0.0, 0.0, 0.0, 0.0
-    elif mid == CameraModelId.PINHOLE:
+        fx, cx, cy = p[0], p[1], p[2]
+        return np.stack([fx * u + cx, fx * v + cy], axis=-1)
+    if mid == CameraModelId.PINHOLE:
         fx, fy, cx, cy = p[0], p[1], p[2], p[3]
-        k1, k2, p1, p2 = 0.0, 0.0, 0.0, 0.0
-    elif mid == CameraModelId.SIMPLE_RADIAL:
+        return np.stack([fx * u + cx, fy * v + cy], axis=-1)
+    if mid == CameraModelId.SIMPLE_RADIAL:
         f, cx, cy, k1 = p[0], p[1], p[2], p[3]
         fx, fy, k2, p1, p2 = f, f, 0.0, 0.0, 0.0
     elif mid == CameraModelId.RADIAL:
@@ -1116,6 +1157,7 @@ class BundleAdjuster(ComputePass):
         init_cam_translations: np.ndarray | None = None,
         init_cam_centers: np.ndarray | None = None,
         camera_indices: np.ndarray | None = None,
+        camera_image_sizes: Sequence[tuple[float, float]] | np.ndarray | None = None,
         obs_depths: np.ndarray | None = None,
         obs_inv_depths: np.ndarray | None = None,
         depth_valid: np.ndarray | None = None,
@@ -1190,6 +1232,24 @@ class BundleAdjuster(ComputePass):
         p2d = _require_finite_array(points_2d, "points_2d", np.float64)
         if p2d.shape != (num_obs, 2):
             raise ValueError(f"points_2d shape {p2d.shape} != ({num_obs}, 2)")
+
+        image_sizes_arr: np.ndarray | None = None
+        if camera_image_sizes is not None:
+            raw_sizes = _require_finite_array(camera_image_sizes, "camera_image_sizes", np.float64)
+            if raw_sizes.shape == (2,) and num_intrinsics == 1:
+                raw_sizes = raw_sizes[None, :]
+            if raw_sizes.shape != (num_intrinsics, 2):
+                raise ValueError(
+                    f"camera_image_sizes shape {raw_sizes.shape} != ({num_intrinsics}, 2)"
+                )
+            if np.any(raw_sizes <= 0.0):
+                raise ValueError("camera_image_sizes must contain strictly positive (width, height)")
+            image_sizes_arr = raw_sizes
+
+        has_radial_cam = any(
+            int(m) in (CameraModelId.SIMPLE_RADIAL, CameraModelId.RADIAL, CameraModelId.OPENCV)
+            for m in model_ids
+        )
 
         cfg = self.config
         inv_depths_in, valid_depth_mask = _prepare_depth_inputs(
@@ -1354,12 +1414,8 @@ class BundleAdjuster(ComputePass):
                 break
 
             # Reject trial intrinsics steps that violate radial distortion monotonicity over
-            # the observed normalized frustum so undistortion/projection stays injective.
+            # the camera's FOV-derived corner radius and observed points.
             trial_intr_ok = True
-            has_radial_cam = any(
-                int(m) in (CameraModelId.SIMPLE_RADIAL, CameraModelId.RADIAL, CameraModelId.OPENCV)
-                for m in model_ids
-            )
             if (
                 cfg.optimize_intrinsics and has_radial_cam
                 and np.isfinite(trial_cost_norm) and actual_reduction > 0.0
@@ -1373,9 +1429,14 @@ class BundleAdjuster(ComputePass):
                         True,
                     )
                 for c_idx in range(num_intrinsics):
-                    if not check_radial_distortion_injective(
-                        int(model_ids[c_idx]), cand_params[c_idx], max_radius_norm=0.85
-                    ):
+                    mid_c = int(model_ids[c_idx])
+                    p_c = cand_params[c_idx]
+                    img_sz = (
+                        (float(image_sizes_arr[c_idx, 0]), float(image_sizes_arr[c_idx, 1]))
+                        if image_sizes_arr is not None else None
+                    )
+                    r_fov = camera_fov_corner_radius_norm(mid_c, p_c, image_size=img_sz)
+                    if not check_radial_distortion_injective(mid_c, p_c, max_radius_norm=r_fov):
                         trial_intr_ok = False
                         break
 
