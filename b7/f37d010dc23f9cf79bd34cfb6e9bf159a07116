@@ -1,0 +1,28 @@
+src/trainer/backend/sfm/global_positioning.py
+  s_c0c4aa1eb7ffd0::t_1ced4539401b3d 482,607-614,620-622,624-630,634-636,641-643,690-691,706-707
+  s_c0c4aa1eb7ffd0::t_7c1098a907dd2b 615-619,623,632,640
+shaders/sfm/global_positioning.slang
+  s_c0c4aa1eb7ffd0::t_e8bbd99bb00046 464-466,468-485,493-494,496,545
+  s_c0c4aa1eb7ffd0::t_25f78aecbef8ee 486-492
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b7f37d010dc23f9cf79bd34cfb6e9bf159a07116",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_c0c4aa1eb7ffd0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27e31-11c7-7a22-816c-f02a0bc3a731",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
