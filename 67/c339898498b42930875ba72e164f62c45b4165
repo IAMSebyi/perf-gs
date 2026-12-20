@@ -1,0 +1,16 @@
+src/trainer/backend/sfm/view_graph.py
+  h_af746f1f05a814 471-581,636-637,642,655-656,663-667,670,675-681,687,697,699-700,704-705,707,709,715,724-725,736,740-750,752,755,758,764,766-767,793,837-840,846,861,863
+tests/test_sfm_mapper.py
+  h_af746f1f05a814 1722-1827
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "67c339898498b42930875ba72e164f62c45b4165",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
