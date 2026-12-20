@@ -1,0 +1,18 @@
+shaders/sfm/tracks_eval.slang
+  h_af746f1f05a814 1-265
+src/trainer/backend/sfm/tracks.py
+  h_af746f1f05a814 27,36-38,559,580-597,599-601,603-625,1044,1055,1092-1098,1100-1157,1159-1177,1179-1183
+src/trainer/backend/sfm/tracks_gpu.py
+  h_af746f1f05a814 1-353
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2de0b1790d2f717d21b67fa2fb387b62c624a7b8",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
