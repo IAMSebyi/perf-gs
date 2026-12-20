@@ -1,0 +1,16 @@
+src/trainer/backend/sfm/mapper.py
+  h_af746f1f05a814 75,84,313,323,327,330-353,355-358,570,597,605-616,717,842-846,848-853,855-856
+tests/test_sfm_mapper.py
+  h_af746f1f05a814 45,448-470,1852-2000
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cea270b9ac171389e2696398489b5b16a0081ded",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
