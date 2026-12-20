@@ -42,6 +42,7 @@ from trainer.backend.sfm import (
     rotmat_to_quat_wxyz,
     triangulate_tracks_midpoint,
     undistort_keypoints,
+    undistort_keypoints_with_validity,
     update_image_pairs_config,
     write_colmap_sparse,
 )
@@ -444,6 +445,29 @@ def test_colmap_database_io_and_sparse_binary_round_trip(tmp_path: Path) -> None
     assert len(data.cameras) == 1 and data.cameras[0].orig_camera_id == 10
     assert [im.orig_image_id for im in data.images] == [7, 23, 105]
     assert [(p.idx1, p.idx2) for p in data.pairs] == [(0, 1), (1, 2)]
+
+    # Verify verified rows below min_num_inliers do not fall back to raw matches.
+    low_tvg_db = tmp_path / "low_tvg.db"
+    con = sqlite3.connect(str(low_tvg_db))
+    try:
+        _create_colmap_schema(con)
+        con.execute(
+            "INSERT INTO cameras VALUES (?, ?, ?, ?, ?, ?)",
+            (1, int(CameraModelId.SIMPLE_PINHOLE), 640, 480, np.array([500.0, 320.0, 240.0], dtype="<f8").tobytes(), 1),
+        )
+        for img_id, name in ((1, "a.png"), (2, "b.png")):
+            con.execute("INSERT INTO images VALUES (?, ?, ?)", (img_id, name, 1))
+            kp = np.arange(80, dtype="<f4").reshape(40, 2) + float(img_id)
+            con.execute("INSERT INTO keypoints VALUES (?, ?, ?, ?)", (img_id, 40, 2, kp.tobytes()))
+        con.execute("INSERT INTO matches VALUES (?, ?, ?, ?)", (encode_pair_id(1, 2), len(m35), 2, m35.tobytes()))
+        con.execute(
+            "INSERT INTO two_view_geometries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (encode_pair_id(1, 2), 12, 2, m35[:12].tobytes(), int(TwoViewConfig.UNCALIBRATED), None, None, None, None, None),
+        )
+        con.commit()
+    finally:
+        con.close()
+    assert read_colmap_database(low_tvg_db, min_num_inliers=30).pairs == []
     np.testing.assert_array_equal(data.pairs[1].raw_matches, raw_order)
     np.testing.assert_array_equal(data.pairs[1].inliers, raw_order)
 
@@ -1824,4 +1848,153 @@ def test_focal_calibration_recovers_from_doubled_initial_focal() -> None:
     for i, cam in enumerate(cameras):
         rel_err = abs(cam.fx - true_focals[i]) / true_focals[i]
         assert rel_err < 0.01, f"camera {i} focal {cam.fx:.2f} vs true {true_focals[i]:.2f}"
+
+
+def test_gpu_track_evaluator_matches_cpu_across_camera_models(gpu_device) -> None:
+    from trainer.backend.sfm.tracks_gpu import TrackEvaluator
+
+    rng = np.random.default_rng(123)
+    specs = [
+        (CameraModelId.SIMPLE_PINHOLE, np.array([620.0, 400.0, 300.0])),
+        (CameraModelId.PINHOLE, np.array([610.0, 635.0, 400.0, 300.0])),
+        (CameraModelId.SIMPLE_RADIAL, np.array([640.0, 400.0, 300.0, -0.05])),
+        (CameraModelId.RADIAL, np.array([650.0, 400.0, 300.0, -0.06, 0.015])),
+        (CameraModelId.OPENCV, np.array([630.0, 645.0, 400.0, 300.0, -0.04, 0.01, 0.002, -0.001])),
+    ]
+    cameras = [
+        SfMCamera(i, i + 1, mid, 800, 600, params.astype(np.float64), True)
+        for i, (mid, params) in enumerate(specs)
+    ]
+    num_imgs = len(cameras)
+
+    origin = np.array([4500.0, -2800.0, 900.0], dtype=np.float64)
+    rots = []
+    centers = []
+    for i in range(num_imgs):
+        ang = 0.5 * i - 1.0
+        eye = origin + np.array([3.5 * np.sin(ang), 0.4 * (i - 2), -3.5 * np.cos(ang)])
+        r_i = _look_at_rotation(eye, origin, np.array([0.0, 1.0, 0.0]))
+        rots.append(r_i)
+        centers.append(eye)
+    rots_arr = np.stack(rots, axis=0)
+    centers_arr = np.stack(centers, axis=0)
+    trans_arr = -np.einsum("nij,nj->ni", rots_arr, centers_arr)
+
+    num_pts = 40
+    pts3d = origin[None, :] + rng.uniform(-0.9, 0.9, size=(num_pts, 3))
+    # Put one track behind camera 0 and one outlier pixel in track 1.
+    kp_lists: list[list[np.ndarray]] = [[] for _ in range(num_imgs)]
+    offsets = [0]
+    t_imgs: list[int] = []
+    t_feats: list[int] = []
+    for p_i in range(num_pts):
+        for v_i in range(num_imgs):
+            p_cam = rots_arr[v_i] @ pts3d[p_i] + trans_arr[v_i]
+            if p_i == 0 and v_i == 0:
+                p_cam = np.array([0.1, 0.1, -1.0])
+            uv_px = colmap_project_points(p_cam[None, :], cameras[v_i].model_id, cameras[v_i].params)[0]
+            if p_i == 1 and v_i == 2:
+                uv_px = uv_px + np.array([15.0, -8.0])
+            t_imgs.append(v_i)
+            t_feats.append(len(kp_lists[v_i]))
+            kp_lists[v_i].append(uv_px)
+        offsets.append(len(t_imgs))
+
+    pool = TrackSet(
+        offsets=np.asarray(offsets, dtype=np.int64),
+        image_indices=np.asarray(t_imgs, dtype=np.int32),
+        feature_indices=np.asarray(t_feats, dtype=np.int32),
+    )
+    img_arr = pool.image_indices
+    feat_arr = pool.feature_indices
+    target_px = np.array([kp_lists[v][f] for v, f in zip(img_arr.tolist(), feat_arr.tolist())], dtype=np.float64)
+    img_cam_idx = np.arange(num_imgs, dtype=np.int64)
+    dummy_norm = [np.zeros((len(kp_lists[v]), 2), dtype=np.float64) for v in range(num_imgs)]
+
+    tr_cpu, pts_cpu, n_cpu = filter_tracks_by_reprojection_normalized(
+        pool, rots_arr, trans_arr, pts3d, dummy_norm,
+        max_reprojection_error=2.0, min_num_view_per_track=3,
+        cameras=cameras, image_camera_indices=img_cam_idx, target_px=target_px,
+    )
+    gpu_eval = TrackEvaluator.create(gpu_device)
+    tr_gpu, pts_gpu, n_gpu = filter_tracks_by_reprojection_normalized(
+        pool, rots_arr, trans_arr, pts3d, dummy_norm,
+        max_reprojection_error=2.0, min_num_view_per_track=3,
+        cameras=cameras, image_camera_indices=img_cam_idx, target_px=target_px, gpu_eval=gpu_eval,
+    )
+    assert n_gpu == n_cpu == 2
+    np.testing.assert_array_equal(tr_gpu.offsets, tr_cpu.offsets)
+    np.testing.assert_array_equal(tr_gpu.image_indices, tr_cpu.image_indices)
+    np.testing.assert_array_equal(tr_gpu.feature_indices, tr_cpu.feature_indices)
+    np.testing.assert_allclose(pts_gpu, pts_cpu, atol=1e-9)
+
+    # Also test complete_tracks GPU recovery when half the tracks were dropped earlier.
+    sub_mask = np.ones(pool.num_observations, dtype=bool)
+    sub_mask[pool.offsets[2] : pool.offsets[15]] = False
+    from trainer.backend.sfm.tracks import _compact_tracks
+    sub_tr, sub_keep, _ = _compact_tracks(pool, sub_mask, min_num_view_per_track=3)
+    pool_norm = np.empty((pool.num_observations, 2), dtype=np.float64)
+    for v_i in range(num_imgs):
+        m = img_arr == v_i
+        pool_norm[m], _, _ = undistort_keypoints_with_validity(cameras[v_i].model_id, cameras[v_i].params, target_px[m])
+    focals = np.array([c.focal_length for c in cameras], dtype=np.float64)
+    reg_mask = np.ones(num_imgs, dtype=bool)
+
+    comp_cpu, comp_pts_cpu = complete_tracks(
+        pool, sub_tr, pts3d[sub_keep], rots_arr, trans_arr, centers_arr, reg_mask, pool_norm, focals,
+        max_error_px=2.0, min_num_view_per_track=3, pool_px=target_px, cameras=cameras, image_camera_indices=img_cam_idx,
+    )
+    comp_gpu, comp_pts_gpu = complete_tracks(
+        pool, sub_tr, pts3d[sub_keep], rots_arr, trans_arr, centers_arr, reg_mask, pool_norm, focals,
+        max_error_px=2.0, min_num_view_per_track=3, pool_px=target_px, cameras=cameras, image_camera_indices=img_cam_idx,
+        gpu_eval=gpu_eval,
+    )
+    np.testing.assert_array_equal(comp_gpu.offsets, comp_cpu.offsets)
+    np.testing.assert_array_equal(comp_gpu.image_indices, comp_cpu.image_indices)
+    np.testing.assert_allclose(comp_pts_gpu, comp_pts_cpu, atol=2e-3)
+
+
+def test_gpu_view_graph_verifier_matches_cpu_and_recovers_f(gpu_device, monkeypatch) -> None:
+    from trainer.backend.sfm.view_graph_gpu import ViewGraphVerifier
+
+    rng = np.random.default_rng(77)
+    xyz = np.column_stack((rng.uniform(-1, 1, (100, 2)), rng.uniform(2.5, 4.5, 100)))
+    cam = SfMCamera(0, 1, CameraModelId.SIMPLE_PINHOLE, 800, 600, np.array([512.0, 400.0, 300.0]), True)
+    k_mat = cam.intrinsic_matrix()
+    k_inv_t = np.linalg.inv(k_mat).T
+    images = [SfMImage(i, i + 1, f"f_{i}.png", 0) for i in range(4)]
+    offsets = ([0.0, 0.0, 0.0], [0.6, 0.0, 0.0], [0.0, 0.55, 0.0], [0.5, 0.4, 0.1])
+    kps = [colmap_project_points(xyz - np.array(t), cam.model_id, cam.params) for t in offsets]
+    idx = np.arange(len(xyz), dtype=np.int32)
+    matches = np.column_stack((idx, idx))
+
+    e01 = np.array([[0, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=np.float64)
+    # Pair (0, 2) starts UNCALIBRATED with F only (gram_none style): GPU computes E = K^T F K.
+    e02_true = np.array([[0, 0, 1], [0, 0, 0], [-1, 0, 0]], dtype=np.float64)
+    f02 = k_inv_t @ e02_true @ np.linalg.inv(k_mat)
+    # Pair (0, 3) has wrong stored E -> GPU rejects and falls back to OpenCV findEssentialMat.
+    pairs = [
+        SfMPair(0, 1, matches, matches, config=TwoViewConfig.CALIBRATED, E=e01, has_verified_geometry=True),
+        SfMPair(0, 2, matches, matches, config=TwoViewConfig.UNCALIBRATED, F=f02, has_verified_geometry=True),
+        SfMPair(0, 3, matches, matches, config=TwoViewConfig.CALIBRATED, E=e01, has_verified_geometry=True),
+    ]
+    orig_find_e = cv2.findEssentialMat
+    fallback_calls = []
+
+    def count_find_e(*args, **kwargs):
+        fallback_calls.append(True)
+        return orig_find_e(*args, **kwargs)
+
+    monkeypatch.setattr(cv2, "findEssentialMat", count_find_e)
+    verifier = ViewGraphVerifier.create(gpu_device)
+    estimate_relative_poses([cam], images, kps, pairs, gpu_verifier=verifier)
+
+    assert len(fallback_calls) == 1
+    assert all(p.valid and not p.is_pure_rotation for p in pairs)
+    np.testing.assert_allclose(pairs[0].rel_translation, [-1.0, 0.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(pairs[1].rel_translation, [0.0, -1.0, 0.0], atol=1e-5)
+    exp_03 = -np.array([0.5, 0.4, 0.1])
+    exp_03 /= np.linalg.norm(exp_03)
+    assert np.dot(pairs[2].rel_translation, exp_03) > 0.999
+
 

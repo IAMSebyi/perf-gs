@@ -72,6 +72,7 @@ from trainer.backend.sfm.tracks import (
     prune_weakly_connected_images,
     rescue_tracks_after_global_positioning,
 )
+from trainer.backend.sfm.tracks_gpu import TrackEvaluator
 from trainer.backend.sfm.view_graph import (
     _view_graph_components,
     calibrate_view_graph,
@@ -80,6 +81,7 @@ from trainer.backend.sfm.view_graph import (
     undistort_keypoints_with_validity,
     update_image_pairs_config,
 )
+from trainer.backend.sfm.view_graph_gpu import ViewGraphVerifier
 
 ProgressFn = Callable[[str], None]
 
@@ -308,31 +310,7 @@ class SlangGlobalMapper:
             )
 
         check_cancelled(cancel_event)
-        step_log(3, "undistorting keypoints and estimating two-view relative poses")
-        start = perf_counter()
-        undist_pair = estimate_relative_poses(
-            db.cameras,
-            db.images,
-            db.keypoints,
-            db.pairs,
-            max_epipolar_error_px=cfg.max_epipolar_error_px,
-            min_inlier_num=cfg.min_num_inliers,
-            min_inlier_ratio=cfg.min_inlier_ratio,
-            return_undistorted_xy=True,
-            cancel_event=cancel_event,
-            progress=progress,
-        )
-        progress(f"[sfm] verified {sum(pair.valid for pair in db.pairs)}/{len(db.pairs)} pose pairs "
-                 f"in {perf_counter() - start:.2f} s")
-        assert isinstance(undist_pair, tuple)
-        undist_xy, undist_rays = undist_pair
-        baseline_mask = _baseline_views(num_images, db.pairs)
-        if not np.any(baseline_mask):
-            raise RuntimeError("no translation-supported views survived relative pose verification")
-
-        check_cancelled(cancel_event)
-        step_log(4, "running GPU global rotation averaging (2 rounds)")
-        start = perf_counter()
+        dev_start = perf_counter()
         owned_device = self._external_device is None
         device = (
             create_device(backend=self._backend)
@@ -342,17 +320,42 @@ class SlangGlobalMapper:
         assert device is not None
 
         try:
-            progress(f"[sfm] compute adapter: {device.info.adapter_name} "
-                     f"(device setup={perf_counter() - start:.3f}s)")
+            dev_setup_s = perf_counter() - dev_start
             runtime = _SfMGpuRuntime(device, self._gpu_lock, progress)
             commands = CommandRecorder(runtime)
             kernels = KernelLibrary(device)
-
-            start = perf_counter()
+            vg_verifier = ViewGraphVerifier(commands, kernels)
             rot_averager = RotationAverager(commands, kernels, config=cfg.rotation_averaging)
             global_positioner = GlobalPositioner(commands, kernels, config=cfg.global_positioning)
+            track_eval = TrackEvaluator(commands, kernels)
 
-            progress(f"[sfm] rotation/positioning kernel setup={perf_counter() - start:.3f}s")
+            step_log(3, "undistorting keypoints and estimating two-view relative poses")
+            start = perf_counter()
+            undist_pair = estimate_relative_poses(
+                db.cameras,
+                db.images,
+                db.keypoints,
+                db.pairs,
+                max_epipolar_error_px=cfg.max_epipolar_error_px,
+                min_inlier_num=cfg.min_num_inliers,
+                min_inlier_ratio=cfg.min_inlier_ratio,
+                return_undistorted_xy=True,
+                cancel_event=cancel_event,
+                progress=progress,
+                gpu_verifier=vg_verifier,
+            )
+            progress(f"[sfm] verified {sum(pair.valid for pair in db.pairs)}/{len(db.pairs)} pose pairs "
+                     f"in {perf_counter() - start:.2f} s")
+            assert isinstance(undist_pair, tuple)
+            undist_xy, undist_rays = undist_pair
+            baseline_mask = _baseline_views(num_images, db.pairs)
+            if not np.any(baseline_mask):
+                raise RuntimeError("no translation-supported views survived relative pose verification")
+
+            check_cancelled(cancel_event)
+            step_log(4, "running GPU global rotation averaging (2 rounds)")
+            progress(f"[sfm] compute adapter: {device.info.adapter_name} "
+                     f"(device setup={dev_setup_s:.3f}s)")
             global_rots = np.repeat(np.eye(3, dtype=np.float64)[None, :, :], num_images, axis=0)
             g2l = np.empty(num_images, dtype=np.int64)
             rot_thresholds = (
@@ -564,6 +567,7 @@ class SlangGlobalMapper:
                         pool_px=pool_px,
                         cameras=db.cameras,
                         image_camera_indices=image_cam_indices,
+                        gpu_eval=track_eval,
                     )
                     reg_mask, tracks, pt_positions_opt = compact_supported_views_and_tracks(
                         num_images, reg_mask, tracks, pt_positions,
@@ -590,12 +594,25 @@ class SlangGlobalMapper:
                 opt_intr = bool(
                     cfg.optimize_intrinsics and not is_refit and (b_round > 0 or num_ba_rounds == 1)
                 )
+                is_coarse_round = num_ba_rounds >= 3 and not is_refit and b_round < num_ba_rounds - 1
                 ba_cfg = replace(
                     cfg.bundle_adjustment,
                     optimize_intrinsics=opt_intr,
                     max_iterations=(
                         min(cfg.bundle_adjustment.max_iterations, cfg.refit_max_iterations)
                         if is_refit else cfg.bundle_adjustment.max_iterations
+                    ),
+                    pcg_tolerance=(
+                        max(cfg.bundle_adjustment.pcg_tolerance, 5e-4)
+                        if is_coarse_round else cfg.bundle_adjustment.pcg_tolerance
+                    ),
+                    function_tolerance=(
+                        max(cfg.bundle_adjustment.function_tolerance, 1e-3)
+                        if is_coarse_round else cfg.bundle_adjustment.function_tolerance
+                    ),
+                    pcg_max_iterations=(
+                        min(cfg.bundle_adjustment.pcg_max_iterations, 64)
+                        if is_coarse_round else cfg.bundle_adjustment.pcg_max_iterations
                     ),
                 )
                 ba_solver = BundleAdjuster(commands, kernels, config=ba_cfg)
@@ -697,6 +714,7 @@ class SlangGlobalMapper:
                     cameras=db.cameras,
                     image_camera_indices=image_cam_indices,
                     target_px=obs_p2d,
+                    gpu_eval=track_eval,
                 )
                 reg_mask, tracks, pt_positions_opt = compact_supported_views_and_tracks(
                     num_images,
@@ -821,14 +839,21 @@ def _normalize_observations(
     obs_xy: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Undistort observed keypoints with each camera's current model, returning ``(norm_xy, valid_mask)``."""
+    n_obs = obs_xy.shape[0]
+    out = np.empty((n_obs, 2), dtype=np.float64)
+    valid = np.zeros(n_obs, dtype=bool)
+    if n_obs == 0:
+        return out, valid
     obs_cameras = np.array([im.camera_idx for im in images], dtype=np.int64)[obs_images]
-    out = np.empty((obs_xy.shape[0], 2), dtype=np.float64)
-    valid = np.zeros(obs_xy.shape[0], dtype=bool)
-    for cam_idx in np.unique(obs_cameras).tolist():
-        mask = obs_cameras == cam_idx
+    order = np.argsort(obs_cameras, kind="stable")
+    sorted_cams = obs_cameras[order]
+    unique_cams, starts = np.unique(sorted_cams, return_index=True)
+    ends = np.append(starts[1:], n_obs)
+    for cam_idx, start, end in zip(unique_cams.tolist(), starts.tolist(), ends.tolist()):
+        rows = order[start:end]
         cam = cameras[cam_idx]
-        out[mask], _, valid[mask] = undistort_keypoints_with_validity(
-            cam.model_id, cam.params, obs_xy[mask]
+        out[rows], _, valid[rows] = undistort_keypoints_with_validity(
+            cam.model_id, cam.params, obs_xy[rows]
         )
     return out, valid
 
