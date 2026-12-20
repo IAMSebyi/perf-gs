@@ -79,7 +79,7 @@ class BundleAdjustmentConfig:
     function_tolerance: float = 5e-4
     pcg_tolerance: float = 1e-5
     pcg_max_iterations: int = 128
-    pcg_check_interval: int = 8
+    pcg_check_interval: int = 16
     pcg_inexact_lm: bool = True
     initial_lambda: float = 1e-3
     anchor_weight: float = 1.0
@@ -680,12 +680,17 @@ class BundleAdjuster(ComputePass):
         "assemble_points": ("sfm/bundle_adjustment.slang", "baAssemblePoints"),
         "assemble_views": ("sfm/bundle_adjustment.slang", "baAssembleViews"),
         "assemble_intrinsics": ("sfm/bundle_adjustment.slang", "baAssembleIntrinsics"),
+        "finish_init_precond": ("sfm/bundle_adjustment.slang", "baFinishInitPrecond"),
         "pcg_scatter_wtp": ("sfm/bundle_adjustment.slang", "baPcgScatterPointWtP"),
         "pcg_gather_view_sp": ("sfm/bundle_adjustment.slang", "baPcgGatherViewSp"),
         "pcg_gather_intr_sp": ("sfm/bundle_adjustment.slang", "baPcgGatherIntrinsicsSp"),
         "pcg_dot_blocks": ("sfm/bundle_adjustment.slang", "baPcgDotBlocks"),
         "pcg_reduce_scalar": ("sfm/bundle_adjustment.slang", "baPcgReduceScalar"),
+        "pcg_dot_and_reduce_single": ("sfm/bundle_adjustment.slang", "baPcgDotAndReduceSingle"),
         "pcg_update_dx_rz": ("sfm/bundle_adjustment.slang", "baPcgUpdateDxRZ"),
+        "pcg_update_dxr_stage1": ("sfm/bundle_adjustment.slang", "baPcgUpdateDxRPoseStage1"),
+        "pcg_update_precond_intr_stage2": ("sfm/bundle_adjustment.slang", "baPcgUpdatePrecondIntrStage2"),
+        "pcg_update_precond_pose_stage3": ("sfm/bundle_adjustment.slang", "baPcgUpdatePrecondPoseStage3"),
         "pcg_update_p": ("sfm/bundle_adjustment.slang", "baPcgUpdateP"),
         "apply_camera_steps": ("sfm/bundle_adjustment.slang", "baApplyCameraSteps"),
         "recover_points": ("sfm/bundle_adjustment.slang", "baRecoverPoints"),
@@ -816,6 +821,8 @@ class BundleAdjuster(ComputePass):
             view_C_pose_intr=buffers.view_C_pose_intr.storage,
             view_U_intr_part=buffers.view_U_intr_part.storage,
             view_b_intr_part=buffers.view_b_intr_part.storage,
+            view_C_t_U_inv_C=buffers.view_C_t_U_inv_C.storage,
+            view_q_intr_part=buffers.view_q_intr_part.storage,
             pcg_dx=buffers.pcg_dx.storage,
             pcg_r=buffers.pcg_r.storage,
             pcg_z=buffers.pcg_z.storage,
@@ -832,8 +839,12 @@ class BundleAdjuster(ComputePass):
                 intr_model_ids=buffers.intr_model_ids.storage,
                 view_U_intr_part=buffers.view_U_intr_part.storage,
                 view_b_intr_part=buffers.view_b_intr_part.storage,
+                view_C_t_U_inv_C=buffers.view_C_t_U_inv_C.storage,
+                view_q_intr_part=buffers.view_q_intr_part.storage,
                 intr_U=buffers.intr_U.storage,
                 block_U_inv=buffers.block_U_inv.storage,
+                intr_S_inv=buffers.intr_S_inv.storage,
+                intr_schur_coupled=buffers.intr_schur_coupled.storage,
                 block_b_schur=buffers.block_b_schur.storage,
                 pcg_dx=buffers.pcg_dx.storage,
                 pcg_r=buffers.pcg_r.storage,
@@ -841,26 +852,75 @@ class BundleAdjuster(ComputePass):
                 pcg_p=buffers.pcg_p.storage,
                 params=params,
             )
+            self._dispatch(
+                self._k.finish_init_precond,
+                "ba_finish_init_precond",
+                thread_count=linear_thread_count_256(buffers.num_views),
+                view_intr_indices=buffers.view_intr_indices.storage,
+                intr_schur_coupled=buffers.intr_schur_coupled.storage,
+                block_U_inv=buffers.block_U_inv.storage,
+                view_C_pose_intr=buffers.view_C_pose_intr.storage,
+                pcg_z=buffers.pcg_z.storage,
+                pcg_p=buffers.pcg_p.storage,
+                params=params,
+            )
+        self._record_pcg_dot_and_scalar(
+            buffers,
+            buffers.pcg_r,
+            buffers.pcg_z,
+            dot_reduce_blocks,
+            tol_sq,
+            mode=0,
+            tag_prefix="ba_pcg_init_rz",
+        )
+
+    def _record_pcg_dot_and_scalar(
+        self,
+        buffers: BundleAdjustmentBuffers,
+        vec_a: spy.NDBuffer,
+        vec_b: spy.NDBuffer,
+        dot_reduce_blocks: int,
+        tol_sq: float,
+        *,
+        mode: int,
+        tag_prefix: str,
+    ) -> None:
+        """Record dot(vec_a, vec_b) and GPU PCG scalar update, fused for <= 1024 blocks."""
+        work_tol_sq = -1.0 if mode == 0 else tol_sq
+        if buffers.num_cam_blocks <= 1024:
+            self._dispatch(
+                self._k.pcg_dot_and_reduce_single,
+                f"{tag_prefix}_single",
+                thread_count=[256, 1, 1],
+                vec_a=vec_a.storage,
+                vec_b=vec_b.storage,
+                dot_partials=buffers.dot_partials.storage,
+                pcg_scalars=buffers.pcg_scalars.storage,
+                tol_sq=work_tol_sq,
+                num_cam_blocks=buffers.num_cam_blocks,
+                mode=mode,
+            )
+            return
         self._dispatch(
             self._k.pcg_dot_blocks,
-            "ba_pcg_init_rz_blocks",
+            f"{tag_prefix}_blocks",
             thread_count=[dot_reduce_blocks * 256, 1, 1],
-            vec_a=buffers.pcg_r.storage,
-            vec_b=buffers.pcg_z.storage,
+            vec_a=vec_a.storage,
+            vec_b=vec_b.storage,
             pcg_scalars=buffers.pcg_scalars.storage,
-            tol_sq=-1.0,
+            tol_sq=work_tol_sq,
             dot_partials=buffers.dot_partials.storage,
             num_cam_blocks=buffers.num_cam_blocks,
             num_reduce_blocks=dot_reduce_blocks,
         )
         self._dispatch(
             self._k.pcg_reduce_scalar,
-            "ba_pcg_init_rz_reduce",
+            f"{tag_prefix}_reduce",
             thread_count=[256, 1, 1],
             dot_partials=buffers.dot_partials.storage,
             pcg_scalars=buffers.pcg_scalars.storage,
             num_reduce_blocks=dot_reduce_blocks,
-            mode=0,
+            mode=mode,
             tol_sq=tol_sq,
         )
 
@@ -937,62 +997,81 @@ class BundleAdjuster(ComputePass):
         """Record one matrix-free Block-Jacobi PCG iteration."""
         block_threads = linear_thread_count_256(buffers.num_cam_blocks)
         self.record_apply_schur_operator(buffers, params, tol_sq=tol_sq)
-        self._dispatch(
-            self._k.pcg_dot_blocks,
-            "ba_pcg_pq_blocks",
-            thread_count=[dot_reduce_blocks * 256, 1, 1],
-            vec_a=buffers.pcg_p.storage,
-            vec_b=buffers.pcg_q.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            tol_sq=tol_sq,
-            dot_partials=buffers.dot_partials.storage,
-            num_cam_blocks=buffers.num_cam_blocks,
-            num_reduce_blocks=dot_reduce_blocks,
-        )
-        self._dispatch(
-            self._k.pcg_reduce_scalar,
-            "ba_pcg_alpha",
-            thread_count=[256, 1, 1],
-            dot_partials=buffers.dot_partials.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            num_reduce_blocks=dot_reduce_blocks,
+        self._record_pcg_dot_and_scalar(
+            buffers,
+            buffers.pcg_p,
+            buffers.pcg_q,
+            dot_reduce_blocks,
+            tol_sq,
             mode=1,
-            tol_sq=tol_sq,
+            tag_prefix="ba_pcg_pq",
         )
-        self._dispatch(
-            self._k.pcg_update_dx_rz,
-            "ba_pcg_update_dxrz",
-            thread_count=block_threads,
-            block_U_inv=buffers.block_U_inv.storage,
-            pcg_p=buffers.pcg_p.storage,
-            pcg_q=buffers.pcg_q.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            pcg_dx=buffers.pcg_dx.storage,
-            pcg_r=buffers.pcg_r.storage,
-            pcg_z=buffers.pcg_z.storage,
-            num_cam_blocks=buffers.num_cam_blocks,
-        )
-        self._dispatch(
-            self._k.pcg_dot_blocks,
-            "ba_pcg_rz_blocks",
-            thread_count=[dot_reduce_blocks * 256, 1, 1],
-            vec_a=buffers.pcg_r.storage,
-            vec_b=buffers.pcg_z.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            tol_sq=tol_sq,
-            dot_partials=buffers.dot_partials.storage,
-            num_cam_blocks=buffers.num_cam_blocks,
-            num_reduce_blocks=dot_reduce_blocks,
-        )
-        self._dispatch(
-            self._k.pcg_reduce_scalar,
-            "ba_pcg_beta",
-            thread_count=[256, 1, 1],
-            dot_partials=buffers.dot_partials.storage,
-            pcg_scalars=buffers.pcg_scalars.storage,
-            num_reduce_blocks=dot_reduce_blocks,
+        if buffers.optimize_intrinsics:
+            self._dispatch(
+                self._k.pcg_update_dxr_stage1,
+                "ba_pcg_update_dxr_stage1",
+                thread_count=block_threads,
+                view_intr_indices=buffers.view_intr_indices.storage,
+                intr_schur_coupled=buffers.intr_schur_coupled.storage,
+                block_U_inv=buffers.block_U_inv.storage,
+                view_C_pose_intr=buffers.view_C_pose_intr.storage,
+                pcg_p=buffers.pcg_p.storage,
+                pcg_q=buffers.pcg_q.storage,
+                pcg_scalars=buffers.pcg_scalars.storage,
+                pcg_dx=buffers.pcg_dx.storage,
+                pcg_r=buffers.pcg_r.storage,
+                pcg_z=buffers.pcg_z.storage,
+                view_q_intr_part=buffers.view_q_intr_part.storage,
+                params=params,
+            )
+            self._dispatch(
+                self._k.pcg_update_precond_intr_stage2,
+                "ba_pcg_update_precond_intr_stage2",
+                thread_count=linear_thread_count_256(buffers.num_intrinsics),
+                intr_view_offsets=buffers.intr_view_offsets.storage,
+                intr_view_indices=buffers.intr_view_indices.storage,
+                intr_schur_coupled=buffers.intr_schur_coupled.storage,
+                intr_S_inv=buffers.intr_S_inv.storage,
+                pcg_r=buffers.pcg_r.storage,
+                view_q_intr_part=buffers.view_q_intr_part.storage,
+                pcg_scalars=buffers.pcg_scalars.storage,
+                pcg_z=buffers.pcg_z.storage,
+                params=params,
+            )
+            self._dispatch(
+                self._k.pcg_update_precond_pose_stage3,
+                "ba_pcg_update_precond_pose_stage3",
+                thread_count=linear_thread_count_256(buffers.num_views),
+                view_intr_indices=buffers.view_intr_indices.storage,
+                intr_schur_coupled=buffers.intr_schur_coupled.storage,
+                block_U_inv=buffers.block_U_inv.storage,
+                view_C_pose_intr=buffers.view_C_pose_intr.storage,
+                pcg_scalars=buffers.pcg_scalars.storage,
+                pcg_z=buffers.pcg_z.storage,
+                params=params,
+            )
+        else:
+            self._dispatch(
+                self._k.pcg_update_dx_rz,
+                "ba_pcg_update_dxrz",
+                thread_count=block_threads,
+                block_U_inv=buffers.block_U_inv.storage,
+                pcg_p=buffers.pcg_p.storage,
+                pcg_q=buffers.pcg_q.storage,
+                pcg_scalars=buffers.pcg_scalars.storage,
+                pcg_dx=buffers.pcg_dx.storage,
+                pcg_r=buffers.pcg_r.storage,
+                pcg_z=buffers.pcg_z.storage,
+                num_cam_blocks=buffers.num_cam_blocks,
+            )
+        self._record_pcg_dot_and_scalar(
+            buffers,
+            buffers.pcg_r,
+            buffers.pcg_z,
+            dot_reduce_blocks,
+            tol_sq,
             mode=2,
-            tol_sq=tol_sq,
+            tag_prefix="ba_pcg_rz",
         )
         self._dispatch(
             self._k.pcg_update_p,
@@ -1360,7 +1439,7 @@ class BundleAdjuster(ComputePass):
             else:
                 iter_tol_sq = tol_sq
 
-            first_batch = min(cfg.pcg_check_interval, cfg.pcg_max_iterations)
+            first_batch = min(8, cfg.pcg_check_interval, cfg.pcg_max_iterations)
             do_linearize = linearize
 
             def _assemble_and_first_pcg() -> None:

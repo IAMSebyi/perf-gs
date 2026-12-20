@@ -358,6 +358,8 @@ void baAssembleViews(
     RWStructuredBuffer<Mat6x6> view_C_pose_intr,
     RWStructuredBuffer<Sym6x6> view_U_intr_part,
     RWStructuredBuffer<Vec6> view_b_intr_part,
+    RWStructuredBuffer<Sym6x6> view_C_t_U_inv_C,
+    RWStructuredBuffer<Vec6> view_q_intr_part,
     RWStructuredBuffer<Vec6> pcg_dx,
     RWStructuredBuffer<Vec6> pcg_r,
     RWStructuredBuffer<Vec6> pcg_z,
@@ -499,11 +501,14 @@ void baAssembleViews(
             view_C_pose_intr[view_idx] = C_view;
             view_U_intr_part[view_idx] = U_intr_part;
             view_b_intr_part[view_idx] = b_intr_part;
+            view_C_t_U_inv_C[view_idx] = computeCtUinvC(C_view, U_pose_inv);
+            view_q_intr_part[view_idx] = mat6x6TransMulVec(C_view, z0);
         }
     }
 }
 
-// Step 3b (when optimize_intrinsics != 0): Reduce per-view intrinsics blocks into shared cameras.
+// Step 3b (when optimize_intrinsics != 0): Reduce per-view intrinsics blocks into shared cameras
+// and build exact block-Schur intrinsics preconditioner S_intr = U_intr - sum C_v^T U_pose,v^-1 C_v.
 [shader("compute")]
 [numthreads(GP_GROUP_SIZE, 1, 1)]
 void baAssembleIntrinsics(
@@ -513,8 +518,12 @@ void baAssembleIntrinsics(
     StructuredBuffer<uint> intr_model_ids,
     StructuredBuffer<Sym6x6> view_U_intr_part,
     StructuredBuffer<Vec6> view_b_intr_part,
+    StructuredBuffer<Sym6x6> view_C_t_U_inv_C,
+    StructuredBuffer<Vec6> view_q_intr_part,
     RWStructuredBuffer<Sym6x6> intr_U,
     RWStructuredBuffer<Sym6x6> block_U_inv,
+    RWStructuredBuffer<Sym6x6> intr_S_inv,
+    RWStructuredBuffer<uint> intr_schur_coupled,
     RWStructuredBuffer<Vec6> block_b_schur,
     RWStructuredBuffer<Vec6> pcg_dx,
     RWStructuredBuffer<Vec6> pcg_r,
@@ -533,19 +542,52 @@ void baAssembleIntrinsics(
     acc_U.init();
     NeumaierVec6 acc_b;
     acc_b.init();
+    NeumaierSym6x6 acc_CtUC;
+    acc_CtUC.init();
+    NeumaierVec6 acc_Ctz0;
+    acc_Ctz0.init();
 
     for (uint idx = start; idx < end; ++idx)
     {
         uint v_idx = intr_view_indices[idx];
         acc_U.add(view_U_intr_part[v_idx]);
         acc_b.add(view_b_intr_part[v_idx]);
+        acc_CtUC.add(view_C_t_U_inv_C[v_idx]);
+        acc_Ctz0.add(view_q_intr_part[v_idx]);
     }
 
     uint active_dof = activeDofForCameraModel(intr_model_ids[c]);
     Sym6x6 U_c = dampSym6x6Active(acc_U.result(), params.lambda_val, params.diag_floor, active_dof);
     Sym6x6 U_c_inv = invertSym6x6Active(U_c, active_dof);
     Vec6 b_c = acc_b.result();
-    Vec6 z0 = sym6x6MulVec(U_c_inv, b_c);
+
+    float u_mat[6][6];
+    unpackSym6x6(U_c, u_mat);
+    float ref_scale = 0.0f;
+    [unroll]
+    for (uint d = 0u; d < 6u; ++d)
+    {
+        if (d < active_dof)
+            ref_scale = max(ref_scale, abs(u_mat[d][d]));
+    }
+
+    Sym6x6 S_c = subSym6x6Active(U_c, acc_CtUC.result(), active_dof);
+    bool spd_ok = false;
+    Sym6x6 S_c_inv = invertSym6x6ActiveChecked(S_c, active_dof, ref_scale, spd_ok);
+
+    Vec6 z0;
+    if (spd_ok)
+    {
+        intr_schur_coupled[c] = 1u;
+        intr_S_inv[c] = S_c_inv;
+        z0 = sym6x6MulVec(S_c_inv, subVec6(b_c, acc_Ctz0.result()));
+    }
+    else
+    {
+        intr_schur_coupled[c] = 0u;
+        intr_S_inv[c] = U_c_inv;
+        z0 = sym6x6MulVec(U_c_inv, b_c);
+    }
 
     uint slot = params.num_views + c;
     intr_U[c] = U_c;
@@ -555,6 +597,36 @@ void baAssembleIntrinsics(
     pcg_r[slot] = b_c;
     pcg_z[slot] = z0;
     pcg_p[slot] = z0;
+}
+
+// Back-substitute z_pose_v = z0_pose_v - U_pose_v^-1 * (C_v * z_intr_c) at PCG init k = 0.
+[shader("compute")]
+[numthreads(GP_GROUP_SIZE, 1, 1)]
+void baFinishInitPrecond(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> view_intr_indices,
+    StructuredBuffer<uint> intr_schur_coupled,
+    StructuredBuffer<Sym6x6> block_U_inv,
+    StructuredBuffer<Mat6x6> view_C_pose_intr,
+    RWStructuredBuffer<Vec6> pcg_z,
+    RWStructuredBuffer<Vec6> pcg_p,
+    uniform BundleAdjustParams params)
+{
+    uint v = linearThreadIndex256(dtid);
+    if (v >= params.num_views)
+        return;
+
+    uint c = view_intr_indices[v];
+    if (intr_schur_coupled[c] == 0u)
+        return;
+
+    Vec6 corr = sym6x6MulVec(
+        block_U_inv[v],
+        mat6x6MulVec(view_C_pose_intr[v], pcg_z[params.num_views + c])
+    );
+    Vec6 z_v = subVec6(pcg_z[v], corr);
+    pcg_z[v] = z_v;
+    pcg_p[v] = z_v;
 }
 
 // Step 3c: Scatter camera search vector p onto 3D points: pt_temp[p] = V_p^-1 * (W^T * p)_p.
@@ -762,6 +834,37 @@ void baPcgReduceScalar(
         updatePcgScalarState(pcg_scalars, total, mode, tol_sq);
 }
 
+// Single-workgroup dot product and scalar state update for up to 1024 camera blocks.
+[shader("compute")]
+[numthreads(GP_GROUP_SIZE, 1, 1)]
+void baPcgDotAndReduceSingle(
+    uint lid: SV_GroupIndex,
+    StructuredBuffer<Vec6> vec_a,
+    StructuredBuffer<Vec6> vec_b,
+    RWStructuredBuffer<float> dot_partials,
+    RWStructuredBuffer<float> pcg_scalars,
+    uniform float tol_sq,
+    uniform uint num_cam_blocks,
+    uniform uint mode)
+{
+    bool active = tol_sq < 0.0f
+        || (pcg_scalars[5] == 0.0f && pcg_scalars[0] > tol_sq * pcg_scalars[1] && pcg_scalars[0] > GP_SCALE_FLOOR);
+    NeumaierScalar acc;
+    acc.init();
+    if (active)
+    {
+        for (uint i = lid; i < num_cam_blocks; i += GP_GROUP_SIZE)
+            acc.add(dotVec6(vec_a[i], vec_b[i]));
+    }
+    float partial = baWorkgroupReduceVec3(lid, float3(acc.result(), 0.0f, 0.0f)).x;
+    if (active && lid == 0u)
+        dot_partials[0] = partial;
+    float val = (lid == 0u) ? (active ? partial : dot_partials[0]) : 0.0f;
+    float total = baWorkgroupReduceVec3(lid, float3(val, 0.0f, 0.0f)).x;
+    if (lid == 0u)
+        updatePcgScalarState(pcg_scalars, total, mode, tol_sq);
+}
+
 [shader("compute")]
 [numthreads(GP_GROUP_SIZE, 1, 1)]
 void baPcgUpdateDxRZ(
@@ -790,6 +893,110 @@ void baPcgUpdateDxRZ(
     pcg_dx[i] = dx_new;
     pcg_r[i] = r_new;
     pcg_z[i] = z_new;
+}
+
+// Coupled [pose, intrinsics] Schur preconditioner update:
+// Stage 1: update dx, r for all blocks, pre-solve z0_pose = U_pose^-1 * r_pose and C_v^T * z0_pose.
+[shader("compute")]
+[numthreads(GP_GROUP_SIZE, 1, 1)]
+void baPcgUpdateDxRPoseStage1(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> view_intr_indices,
+    StructuredBuffer<uint> intr_schur_coupled,
+    StructuredBuffer<Sym6x6> block_U_inv,
+    StructuredBuffer<Mat6x6> view_C_pose_intr,
+    StructuredBuffer<Vec6> pcg_p,
+    StructuredBuffer<Vec6> pcg_q,
+    StructuredBuffer<float> pcg_scalars,
+    RWStructuredBuffer<Vec6> pcg_dx,
+    RWStructuredBuffer<Vec6> pcg_r,
+    RWStructuredBuffer<Vec6> pcg_z,
+    RWStructuredBuffer<Vec6> view_q_intr_part,
+    uniform BundleAdjustParams params)
+{
+    uint i = linearThreadIndex256(dtid);
+    if (i >= params.num_cam_blocks)
+        return;
+
+    float alpha = pcg_scalars[3];
+    if (alpha == 0.0f)
+        return;
+
+    Vec6 dx_new = addVec6(pcg_dx[i], scaleVec6(alpha, pcg_p[i]));
+    Vec6 r_new = subVec6(pcg_r[i], scaleVec6(alpha, pcg_q[i]));
+    pcg_dx[i] = dx_new;
+    pcg_r[i] = r_new;
+
+    if (i < params.num_views)
+    {
+        Vec6 z0 = sym6x6MulVec(block_U_inv[i], r_new);
+        pcg_z[i] = z0;
+        uint c = view_intr_indices[i];
+        if (intr_schur_coupled[c] != 0u)
+            view_q_intr_part[i] = mat6x6TransMulVec(view_C_pose_intr[i], z0);
+    }
+}
+
+// Stage 2: solve intrinsics Schur system z_intr = S_intr^-1 * (r_intr - sum C_v^T z0_pose_v).
+[shader("compute")]
+[numthreads(GP_GROUP_SIZE, 1, 1)]
+void baPcgUpdatePrecondIntrStage2(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> intr_view_offsets,
+    StructuredBuffer<uint> intr_view_indices,
+    StructuredBuffer<uint> intr_schur_coupled,
+    StructuredBuffer<Sym6x6> intr_S_inv,
+    StructuredBuffer<Vec6> pcg_r,
+    StructuredBuffer<Vec6> view_q_intr_part,
+    StructuredBuffer<float> pcg_scalars,
+    RWStructuredBuffer<Vec6> pcg_z,
+    uniform BundleAdjustParams params)
+{
+    uint c = linearThreadIndex256(dtid);
+    if (c >= params.num_intrinsics || pcg_scalars[3] == 0.0f)
+        return;
+
+    uint slot = params.num_views + c;
+    Vec6 rhs = pcg_r[slot];
+    if (intr_schur_coupled[c] != 0u)
+    {
+        uint start = intr_view_offsets[c];
+        uint end = intr_view_offsets[c + 1u];
+        NeumaierVec6 acc;
+        acc.init();
+        for (uint idx = start; idx < end; ++idx)
+            acc.add(view_q_intr_part[intr_view_indices[idx]]);
+        rhs = subVec6(rhs, acc.result());
+    }
+    pcg_z[slot] = sym6x6MulVec(intr_S_inv[c], rhs);
+}
+
+// Stage 3: back-substitute pose blocks z_pose = z0_pose - U_pose^-1 * (C_v * z_intr).
+[shader("compute")]
+[numthreads(GP_GROUP_SIZE, 1, 1)]
+void baPcgUpdatePrecondPoseStage3(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> view_intr_indices,
+    StructuredBuffer<uint> intr_schur_coupled,
+    StructuredBuffer<Sym6x6> block_U_inv,
+    StructuredBuffer<Mat6x6> view_C_pose_intr,
+    StructuredBuffer<float> pcg_scalars,
+    RWStructuredBuffer<Vec6> pcg_z,
+    uniform BundleAdjustParams params)
+{
+    uint v = linearThreadIndex256(dtid);
+    if (v >= params.num_views || pcg_scalars[3] == 0.0f)
+        return;
+
+    uint c = view_intr_indices[v];
+    if (intr_schur_coupled[c] == 0u)
+        return;
+
+    Vec6 corr = sym6x6MulVec(
+        block_U_inv[v],
+        mat6x6MulVec(view_C_pose_intr[v], pcg_z[params.num_views + c])
+    );
+    pcg_z[v] = subVec6(pcg_z[v], corr);
 }
 
 [shader("compute")]

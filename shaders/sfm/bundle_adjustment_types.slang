@@ -300,6 +300,22 @@ Sym6x6 dampSym6x6(Sym6x6 S, float lambda_val, float diag_floor)
     return dampSym6x6Active(S, lambda_val, diag_floor, 6u);
 }
 
+Sym6x6 subSym6x6Active(Sym6x6 A, Sym6x6 B, uint active_dof)
+{
+    float ma[6][6];
+    float mb[6][6];
+    unpackSym6x6(A, ma);
+    unpackSym6x6(B, mb);
+    [unroll]
+    for (uint i = 0u; i < 6u; ++i)
+    {
+        [unroll]
+        for (uint j = 0u; j < 6u; ++j)
+            ma[i][j] = (i < active_dof && j < active_dof) ? (ma[i][j] - mb[i][j]) : 0.0f;
+    }
+    return packSym6x6(ma);
+}
+
 Vec6 sym6x6MulVec(Sym6x6 S, Vec6 v)
 {
     float m[6][6];
@@ -449,6 +465,159 @@ Sym6x6 invertSym6x6Active(Sym6x6 S, uint active_dof)
 Sym6x6 invertSym6x6(Sym6x6 S)
 {
     return invertSym6x6Active(S, 6u);
+}
+
+Sym6x6 invertSym6x6ActiveChecked(Sym6x6 S, uint active_dof, float ref_scale, out bool ok)
+{
+    ok = false;
+    if (active_dof == 0u || isnan(ref_scale) || isinf(ref_scale))
+        return zeroSym6x6();
+
+    float m[6][6];
+    unpackSym6x6(S, m);
+
+    float scale = 0.0f;
+    [unroll]
+    for (uint d = 0u; d < 6u; ++d)
+    {
+        if (d < active_dof)
+        {
+            float md = m[d][d];
+            if (md <= 0.0f || isnan(md) || isinf(md))
+                return zeroSym6x6();
+            scale = max(scale, md);
+        }
+    }
+    if (scale <= max(GP_SCALE_FLOOR, 1e-5f * ref_scale) || isnan(scale) || isinf(scale))
+        return zeroSym6x6();
+
+    float inv_s = 1.0f / scale;
+    float a[6][6];
+    [unroll]
+    for (uint i = 0u; i < 6u; ++i)
+    {
+        [unroll]
+        for (uint j = 0u; j < 6u; ++j)
+            a[i][j] = (i < active_dof && j < active_dof) ? (m[i][j] * inv_s) : 0.0f;
+    }
+
+    float L[6][6];
+    float D[6];
+    float inv_D[6];
+    [unroll]
+    for (uint i = 0u; i < 6u; ++i)
+    {
+        D[i] = 0.0f;
+        inv_D[i] = 0.0f;
+        [unroll]
+        for (uint j = 0u; j < 6u; ++j)
+            L[i][j] = (i == j) ? 1.0f : 0.0f;
+    }
+
+    [unroll]
+    for (uint j = 0u; j < 6u; ++j)
+    {
+        if (j >= active_dof)
+            continue;
+        float dj = a[j][j];
+        for (uint k = 0u; k < j; ++k)
+            dj -= L[j][k] * L[j][k] * D[k];
+
+        if (dj <= BA_LDL_PIVOT_REL_FLOOR || isnan(dj) || isinf(dj))
+            return zeroSym6x6();
+
+        D[j] = dj;
+        float inv_dj = 1.0f / dj;
+        inv_D[j] = inv_dj;
+        for (uint i = j + 1u; i < 6u; ++i)
+        {
+            if (i < active_dof)
+            {
+                float s = a[i][j];
+                for (uint k = 0u; k < j; ++k)
+                    s -= L[i][k] * L[j][k] * D[k];
+                L[i][j] = s * inv_dj;
+            }
+        }
+    }
+
+    float Z[6][6];
+    [unroll]
+    for (uint i = 0u; i < 6u; ++i)
+    {
+        [unroll]
+        for (uint j = 0u; j < 6u; ++j)
+            Z[i][j] = (i == j) ? 1.0f : 0.0f;
+    }
+    [unroll]
+    for (uint j = 0u; j < 6u; ++j)
+    {
+        for (uint i = j + 1u; i < 6u; ++i)
+        {
+            float s = 0.0f;
+            for (uint k = j; k < i; ++k)
+                s -= L[i][k] * Z[k][j];
+            Z[i][j] = s;
+        }
+    }
+
+    float inv_m[6][6];
+    [unroll]
+    for (uint r = 0u; r < 6u; ++r)
+    {
+        for (uint c = r; c < 6u; ++c)
+        {
+            float acc = 0.0f;
+            for (uint k = c; k < 6u; ++k)
+                acc += Z[k][r] * Z[k][c] * inv_D[k];
+            float val = (r < active_dof && c < active_dof) ? (acc * inv_s) : 0.0f;
+            if (isnan(val) || isinf(val))
+                return zeroSym6x6();
+            inv_m[r][c] = val;
+            inv_m[c][r] = val;
+        }
+    }
+    ok = true;
+    return packSym6x6(inv_m);
+}
+
+Sym6x6 computeCtUinvC(Mat6x6 C, Sym6x6 U_inv)
+{
+    float c[6][6];
+    float u[6][6];
+    float v[6][6];
+    unpackMat6x6(C, c);
+    unpackSym6x6(U_inv, u);
+
+    [unroll]
+    for (uint i = 0u; i < 6u; ++i)
+    {
+        [unroll]
+        for (uint j = 0u; j < 6u; ++j)
+        {
+            float acc = 0.0f;
+            [unroll]
+            for (uint k = 0u; k < 6u; ++k)
+                acc += u[i][k] * c[k][j];
+            v[i][j] = acc;
+        }
+    }
+
+    float out_m[6][6];
+    [unroll]
+    for (uint a = 0u; a < 6u; ++a)
+    {
+        for (uint b = a; b < 6u; ++b)
+        {
+            float acc = 0.0f;
+            [unroll]
+            for (uint i = 0u; i < 6u; ++i)
+                acc += c[i][a] * v[i][b];
+            out_m[a][b] = acc;
+            out_m[b][a] = acc;
+        }
+    }
+    return packSym6x6(out_m);
 }
 
 Mat6x6 packMat6x6(float m[6][6])

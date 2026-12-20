@@ -471,8 +471,11 @@ class BundleAdjustmentBuffers:
     view_U: spy.NDBuffer
     intr_U: spy.NDBuffer
     block_U_inv: spy.NDBuffer
+    intr_S_inv: spy.NDBuffer
+    intr_schur_coupled: spy.NDBuffer
     block_b_schur: spy.NDBuffer
     view_C_pose_intr: spy.NDBuffer
+    view_C_t_U_inv_C: spy.NDBuffer
     view_U_intr_part: spy.NDBuffer
     view_b_intr_part: spy.NDBuffer
     view_q_intr_part: spy.NDBuffer
@@ -583,8 +586,11 @@ def allocate_bundle_adjustment_buffers(
         view_U=alloc("view_U", t.sym6_type, num_views),
         intr_U=alloc("intr_U", t.sym6_type, intr_cap),
         block_U_inv=alloc("block_U_inv", t.sym6_type, num_cam_blocks),
+        intr_S_inv=alloc("intr_S_inv", t.sym6_type, intr_cap),
+        intr_schur_coupled=alloc("intr_schur_coupled", "uint", intr_cap),
         block_b_schur=alloc("block_b_schur", t.vec6_type, num_cam_blocks),
         view_C_pose_intr=alloc("view_C_pose_intr", t.mat6_type, intr_view_cap),
+        view_C_t_U_inv_C=alloc("view_C_t_U_inv_C", t.sym6_type, intr_view_cap),
         view_U_intr_part=alloc("view_U_intr_part", t.sym6_type, intr_view_cap),
         view_b_intr_part=alloc("view_b_intr_part", t.vec6_type, intr_view_cap),
         view_q_intr_part=alloc("view_q_intr_part", t.vec6_type, intr_view_cap),
