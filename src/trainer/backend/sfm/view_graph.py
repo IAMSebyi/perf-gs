@@ -33,6 +33,10 @@ from collections import deque
 from collections.abc import Callable
 from threading import Event
 from time import perf_counter
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from trainer.backend.sfm.view_graph_gpu import ViewGraphVerifier
 
 import cv2
 import numpy as np
@@ -704,7 +708,9 @@ def calibrate_view_graph(
                 return p_idx, g_coef, g_scaled, fref, m2.T @ f_tilde @ m1
             return p_idx, g_coef, g_scaled, fref, None
 
-        for p_idx, g_coef, g_scaled, fref, f_upd in map_ordered(_calib_f_worker, pending_f_indices):
+        for p_idx, g_coef, g_scaled, fref, f_upd in map_ordered(
+            _calib_f_worker, pending_f_indices, chunk_size=64
+        ):
             if g_coef is not None:
                 pre_grams[p_idx] = (g_coef, g_scaled, fref)
                 if f_upd is not None:
@@ -940,7 +946,10 @@ def _recover_homography_pose(
 ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, bool, np.ndarray | None]:
     """Recover normal-consistent planar pose (R, t_unit) or pure-rotation (R, None) from Homography."""
     eye3 = np.eye(3, dtype=np.float64)
-    h_mat, h_mask = cv2.findHomography(pts1, pts2, cv2.RANSAC, thresh_norm)
+    try:
+        h_mat, h_mask = cv2.findHomography(pts1, pts2, cv2.USAC_DEFAULT, thresh_norm)
+    except cv2.error:
+        h_mat, h_mask = cv2.findHomography(pts1, pts2, cv2.RANSAC, thresh_norm)
     if h_mat is None or h_mat.shape != (3, 3) or h_mask is None or not np.all(np.isfinite(h_mat)):
         return None, None, None, False, None
 
@@ -1127,6 +1136,30 @@ def _essential_inliers(
     return (denom > 1e-15) & (error**2 <= threshold**2 * denom)
 
 
+def _looks_like_pure_rotation(
+    p1_inl: np.ndarray, p2_inl: np.ndarray, r_est: np.ndarray, thresh_norm: float,
+) -> bool:
+    """Fast pre-screen for zero-baseline / tiny-parallax pairs before expensive RANSAC homography."""
+    n = p1_inl.shape[0]
+    if n < 8:
+        return True
+    b1 = np.column_stack((p1_inl, np.ones(n, dtype=np.float64)))
+    b2 = np.column_stack((p2_inl, np.ones(n, dtype=np.float64)))
+    b1_u = b1 / np.linalg.norm(b1, axis=1, keepdims=True)
+    b2_u = b2 / np.linalg.norm(b2, axis=1, keepdims=True)
+    r_svd = _project_to_so3(b2_u.T @ b1_u)
+    tol = 2.0 * thresh_norm
+    for r_mat in (r_est, r_svd):
+        pred = (r_mat @ b1.T).T
+        front = pred[:, 2] > 1e-4
+        safe_z = np.where(front, pred[:, 2], 1.0)
+        err = np.linalg.norm(pred[:, :2] / safe_z[:, None] - p2_inl, axis=1)
+        if float(np.count_nonzero(front & (err <= tol))) >= 0.45 * n:
+            return True
+    cos_a = np.clip(np.einsum("ni,ni->n", b2_u, b1_u @ r_svd.T), -1.0, 1.0)
+    return float(np.degrees(np.median(np.arccos(cos_a)))) < 2.5
+
+
 def _recover_single_pair_pose(
     pair: SfMPair,
     norm_xy1: np.ndarray,
@@ -1195,8 +1228,22 @@ def _recover_single_pair_pose(
 
     source = "retry" if used_retry else "estimated"
     is_uncalibrated = pair.config == int(TwoViewConfig.UNCALIBRATED)
-    # Check homography when translation is weak, uncalibrated, or a planar model was reported.
-    if used_retry or is_planar_cfg or is_uncalibrated or e_cnt < max(8, min_inlier_num):
+    # Check homography when translation is weak, planar was flagged, or an uncalibrated
+    # pair passes the fast pure-rotation / low-parallax pre-screen.
+    check_homography = (
+        used_retry
+        or is_planar_cfg
+        or e_cnt < max(8, min_inlier_num)
+        or (
+            is_uncalibrated
+            and e_best_r is not None
+            and e_best_inl is not None
+            and _looks_like_pure_rotation(
+                norm_xy1[e_best_inl[:, 0]], norm_xy2[e_best_inl[:, 1]], e_best_r, thresh_norm
+            )
+        )
+    )
+    if check_homography:
         h_r, h_t, h_inl, h_pure_rot, h_mat = _recover_homography_pose(
             pts1, pts2, matches, thresh_norm
         )
@@ -1232,6 +1279,7 @@ def estimate_relative_poses(
     return_undistorted_xy: bool = False,
     cancel_event: Event | None = None,
     progress: Callable[[str], None] | None = None,
+    gpu_verifier: ViewGraphVerifier | None = None,
 ) -> list[np.ndarray] | tuple[list[np.ndarray], list[np.ndarray]]:
     """Undistort keypoints with forward verification, recover relative poses, and filter weak edges."""
     if max_workers is not None and max_workers < 1:
@@ -1278,8 +1326,28 @@ def estimate_relative_poses(
     reused = retried = 0
     retry_example = None
     next_report = perf_counter() + 2.0
-    results = map_ordered(worker, valid_indices, workers=max_workers)
-    for done, result in enumerate(results, 1):
+    gpu_resolved: set[int] = set()
+    if gpu_verifier is not None and valid_indices:
+        gpu_resolved = gpu_verifier.verify_stored_essential_pairs(
+            cameras,
+            images,
+            pairs,
+            valid_indices,
+            undist_xy,
+            undist_valid,
+            max_epipolar_error_px=max_epipolar_error_px,
+            min_inlier_num=min_inlier_num,
+        )
+        reused += len(gpu_resolved)
+
+    remaining_indices = (
+        [idx for idx in valid_indices if idx not in gpu_resolved]
+        if gpu_resolved
+        else valid_indices
+    )
+    results = map_ordered(worker, remaining_indices, workers=max_workers, chunk_size=64)
+    done_offset = len(gpu_resolved)
+    for done, result in enumerate(results, 1 + done_offset):
         p_idx, r_mat, t_vec, inl, is_pure_rot, e_mat, h_mat, source = result
         pair = pairs[p_idx]
         reused += source == "stored"
