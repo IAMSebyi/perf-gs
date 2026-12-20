@@ -1719,3 +1719,109 @@ def test_gpu_mapper_allow_two_view_tracks_survives_final_refit(gpu_device, tmp_p
     two_view_count = int(np.sum(lengths_two == 2))
     assert two_view_count >= 8, f"expected >= 8 two-view tracks to survive refit, got {two_view_count}"
     assert res_two.tracks.num_tracks > res_no_two.tracks.num_tracks
+
+
+def test_focal_calibration_recovers_from_doubled_initial_focal() -> None:
+    rng = np.random.default_rng(7)
+    num_imgs = 8
+    width, height = 1958, 1084
+    cx, cy = 979.0, 542.0
+    true_focals = [1120.0, 1150.0, 1180.0, 1140.0, 1160.0, 1130.0, 1170.0, 1155.0]
+    init_focal = 2350.0  # ~2x true focal (1.2 * width), typical uncalibrated DB default
+
+    cameras = [
+        SfMCamera(
+            camera_idx=i,
+            orig_camera_id=i + 1,
+            model_id=CameraModelId.SIMPLE_PINHOLE,
+            width=width,
+            height=height,
+            params=np.array([init_focal, cx, cy], dtype=np.float64),
+            has_prior_focal_length=False,
+        )
+        for i in range(num_imgs)
+    ]
+    images = [
+        SfMImage(image_idx=i, orig_image_id=i + 1, name=f"im_{i}.png", camera_idx=i)
+        for i in range(num_imgs)
+    ]
+
+    rots = []
+    trans = []
+    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    for i in range(num_imgs):
+        ang = 2.0 * np.pi * i / num_imgs
+        eye = np.array([3.6 * np.cos(ang), 0.7 * np.sin(2.0 * ang) + 0.25 * (i % 3), 3.4 * np.sin(ang)])
+        target = np.array([0.3 * np.cos(1.3 * i), 0.2 * np.sin(0.9 * i), -0.25 * np.cos(0.7 * i)])
+        fwd = target - eye
+        fwd /= np.linalg.norm(fwd)
+        right = np.cross(fwd, up)
+        right /= np.linalg.norm(right)
+        down = np.cross(fwd, right)
+        roll = _so3_exp(np.array([0.0, 0.0, 0.2 * np.sin(1.7 * i + 0.4)], dtype=np.float64))
+        r_i = roll @ np.vstack([right, down, fwd])
+        rots.append(r_i)
+        trans.append(-r_i @ eye)
+
+    true_k = [
+        np.array([[f_val, 0.0, cx], [0.0, f_val, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+        for f_val in true_focals
+    ]
+    world_pts = rng.uniform([-1.1, -0.7, -1.1], [1.1, 0.7, 1.1], size=(120, 3))
+
+    kp_lists: list[list[np.ndarray]] = [[] for _ in range(num_imgs)]
+    pairs = []
+    # Camera 7 only has 2 edges so connected-component seeding fallback is also covered.
+    edges = [(i, j) for i in range(7) for j in range(i + 1, 7)] + [(0, 7), (1, 7)]
+    for i, j in edges:
+        p1 = world_pts @ rots[i].T + trans[i]
+        p2 = world_pts @ rots[j].T + trans[j]
+        uv1 = (p1[:, :2] / p1[:, 2:3]) * true_focals[i] + np.array([cx, cy])
+        uv2 = (p2[:, :2] / p2[:, 2:3]) * true_focals[j] + np.array([cx, cy])
+        mask = (
+            (p1[:, 2] > 0.5)
+            & (p2[:, 2] > 0.5)
+            & (uv1[:, 0] > 5.0)
+            & (uv1[:, 0] < width - 5.0)
+            & (uv1[:, 1] > 5.0)
+            & (uv1[:, 1] < height - 5.0)
+            & (uv2[:, 0] > 5.0)
+            & (uv2[:, 0] < width - 5.0)
+            & (uv2[:, 1] > 5.0)
+            & (uv2[:, 1] < height - 5.0)
+        )
+        uv1 = uv1[mask]
+        uv2 = uv2[mask]
+        assert len(uv1) >= 40
+        start1 = len(kp_lists[i])
+        start2 = len(kp_lists[j])
+        kp_lists[i].extend(uv1)
+        kp_lists[j].extend(uv2)
+        idx1 = np.arange(start1, start1 + len(uv1), dtype=np.int32)
+        idx2 = np.arange(start2, start2 + len(uv2), dtype=np.int32)
+        matches = np.column_stack([idx1, idx2])
+        r_rel = rots[j] @ rots[i].T
+        t_rel = trans[j] - r_rel @ trans[i]
+        e_mat = _skew(t_rel) @ r_rel
+        f_mat = np.linalg.inv(true_k[j]).T @ e_mat @ np.linalg.inv(true_k[i])
+        f_mat /= np.linalg.norm(f_mat)
+        pairs.append(
+            SfMPair(
+                idx1=i,
+                idx2=j,
+                matches=matches,
+                inliers=matches,
+                config=int(TwoViewConfig.UNCALIBRATED),
+                F=f_mat,
+            )
+        )
+
+    keypoints = [np.asarray(kps, dtype=np.float64) for kps in kp_lists]
+    res = calibrate_view_graph(cameras, images, keypoints, pairs)
+
+    assert res["calibrated_cameras"] == num_imgs
+    assert res["pairs_to_reverify"] == 0
+    for i, cam in enumerate(cameras):
+        rel_err = abs(cam.fx - true_focals[i]) / true_focals[i]
+        assert rel_err < 0.01, f"camera {i} focal {cam.fx:.2f} vs true {true_focals[i]:.2f}"
+

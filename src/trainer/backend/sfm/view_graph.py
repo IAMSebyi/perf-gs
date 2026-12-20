@@ -468,6 +468,117 @@ def _identifiable_focals(
     return identifiable
 
 
+def _seed_free_focals(
+    cameras: list[SfMCamera],
+    init_fx: np.ndarray,
+    c1_all: np.ndarray,
+    c2_all: np.ndarray,
+    scaled_grams: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None],
+    frefs: np.ndarray,
+    *,
+    min_focal_ratio: float,
+    max_focal_ratio: float,
+) -> np.ndarray:
+    """Estimate initial focal lengths per free camera via dimensionless 1D Gram sweeps.
+
+    Whitening raw Gram matrices around an overestimated prior (such as COLMAP's default
+    1.2 * max_dim) creates a non-convex Cauchy landscape where individual cameras can get
+    trapped at multi-thousand pixel focals before converging. Sweeping in image-dimension
+    normalized coordinates gives scale-free initial seeds close to the global basin.
+    """
+    seed_fx = init_fx.copy()
+    if c1_all.size == 0:
+        return seed_fx
+
+    prior_mask = np.array([cam.has_prior_focal_length for cam in cameras], dtype=bool)
+    p1_prior = prior_mask[c1_all]
+    p2_prior = prior_mask[c2_all]
+    scaled_ok = np.array([g is not None for g in scaled_grams], dtype=bool)
+    keep = (~(p1_prior & p2_prior)) & scaled_ok
+    if not np.any(keep):
+        return seed_fx
+
+    keep_idx = np.flatnonzero(keep)
+    sa1 = np.stack([scaled_grams[i][0] for i in keep_idx], axis=0)
+    sb1 = np.stack([scaled_grams[i][1] for i in keep_idx], axis=0)
+    sa2 = np.stack([scaled_grams[i][2] for i in keep_idx], axis=0)
+    sb2 = np.stack([scaled_grams[i][3] for i in keep_idx], axis=0)
+
+    ba1, bb1, ba2, bb2 = _balance_gram_basis(
+        sa1, sb1, sa2, sb2, np.ones(keep_idx.size, dtype=np.float64)
+    )
+    k1 = c1_all[keep_idx]
+    k2 = c2_all[keep_idx]
+    fr = frefs[keep_idx]
+    f1_p = p1_prior[keep_idx]
+    f2_p = p2_prior[keep_idx]
+
+    num_grid = 64
+    s_grid = np.geomspace(0.15**2, 3.0**2, num_grid)[None, :, None]
+    s1_grid = np.where(f1_p[:, None, None], (init_fx[k1] / fr)[:, None, None] ** 2, s_grid)
+    s2_grid = np.where(f2_p[:, None, None], (init_fx[k2] / fr)[:, None, None] ** 2, s_grid)
+
+    v1 = s1_grid * ba1[:, None, :] + bb1[:, None, :]
+    v2 = s2_grid * ba2[:, None, :] + bb2[:, None, :]
+    v1 /= np.maximum(np.linalg.norm(v1, axis=2, keepdims=True), _GRAM_NORM_FLOOR)
+    v2 /= np.maximum(np.linalg.norm(v2, axis=2, keepdims=True), _GRAM_NORM_FLOOR)
+
+    errs = np.sum((v1 - v2) ** 2, axis=2)
+    best_k = np.argmin(errs, axis=1)
+    best_err = errs[np.arange(errs.shape[0]), best_k]
+    good = (
+        (best_err < 0.05**2)
+        & (np.ptp(errs, axis=1) > 1e-3)
+        & (best_k > 0)
+        & (best_k < (num_grid - 1))
+    )
+    if not np.any(good):
+        return seed_fx
+
+    f_est = fr * np.sqrt(s_grid[0, best_k, 0])
+    per_cam: list[list[float]] = [[] for _ in cameras]
+    for m_i in np.flatnonzero(good):
+        f_val = float(f_est[m_i])
+        if not f1_p[m_i]:
+            per_cam[int(k1[m_i])].append(f_val)
+        if not f2_p[m_i]:
+            per_cam[int(k2[m_i])].append(f_val)
+
+    # Group cameras by connected component of all active pairs so low-degree cameras
+    # fall back to their own camera-graph component median rather than distant sensors.
+    num_cams = len(cameras)
+    adj = csc_matrix(
+        (np.ones(c1_all.size, dtype=np.float64), (c1_all, c2_all)),
+        shape=(num_cams, num_cams),
+    )
+    _, comp_labels = connected_components(adj + adj.T, directed=False)
+    comp_vals: dict[int, list[float]] = {}
+    for m_i in np.flatnonzero(good):
+        comp_id = int(comp_labels[int(k1[m_i])])
+        comp_vals.setdefault(comp_id, []).append(float(f_est[m_i]))
+    comp_med = {cid: float(np.median(vals)) for cid, vals in comp_vals.items()}
+
+    lb_ratio = max(0.05, 0.5 * min_focal_ratio)
+    ub_ratio = min(20.0, 2.0 * max_focal_ratio)
+    for c_idx in range(num_cams):
+        if prior_mask[c_idx]:
+            continue
+        est: float | None = None
+        if len(per_cam[c_idx]) >= 3:
+            est = float(np.median(per_cam[c_idx]))
+        else:
+            cid = int(comp_labels[c_idx])
+            if cid in comp_med:
+                est = comp_med[cid]
+            elif per_cam[c_idx]:
+                est = float(np.median(per_cam[c_idx]))
+        if est is not None:
+            lo = max(1.0, init_fx[c_idx] * lb_ratio)
+            hi = init_fx[c_idx] * ub_ratio
+            seed_fx[c_idx] = float(np.clip(est, lo, hi))
+    return seed_fx
+
+
 def calibrate_view_graph(
     cameras: list[SfMCamera],
     images: list[SfMImage],
@@ -522,11 +633,13 @@ def calibrate_view_graph(
     b1_list: list[np.ndarray] = []
     a2_list: list[np.ndarray] = []
     b2_list: list[np.ndarray] = []
+    sa_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None] = []
+    fref_list: list[float] = []
     cam1_list: list[int] = []
     cam2_list: list[int] = []
 
     pending_f_indices: list[int] = []
-    pre_grams: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    pre_grams: dict[int, tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None, float]] = {}
 
     for p_idx, pair in enumerate(pairs):
         check_cancelled(cancel_event)
@@ -539,26 +652,39 @@ def calibrate_view_graph(
 
         distorted = cam1.has_nonzero_distortion or cam2.has_nonzero_distortion
         gram = None
+        gram_scaled = None
+        fref = float(max(cam1.width, cam1.height, cam2.width, cam2.height, 1))
         if (
             pair.has_verified_geometry and not distorted
             and pair.F is not None and pair.F.shape == (3, 3)
             and np.all(np.isfinite(pair.F))
         ):
             m1, m2 = _aspect_center_transform(cam1), _aspect_center_transform(cam2)
-            gram = extract_gram_coefficients(m2.T @ pair.F @ m1)
+            f_tilde = m2.T @ pair.F @ m1
+            gram = extract_gram_coefficients(f_tilde)
+            if gram is not None:
+                s_mat = np.diag([fref, fref, 1.0])
+                gram_scaled = extract_gram_coefficients(s_mat @ f_tilde @ s_mat)
 
         if gram is not None:
-            pre_grams[p_idx] = gram
+            pre_grams[p_idx] = (gram, gram_scaled, fref)
         else:
             pending_f_indices.append(p_idx)
 
     if pending_f_indices:
-        def _calib_f_worker(p_idx: int) -> tuple[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None, np.ndarray | None]:
+        def _calib_f_worker(p_idx: int) -> tuple[
+            int,
+            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+            float,
+            np.ndarray | None,
+        ]:
             check_cancelled(cancel_event)
             pair = pairs[p_idx]
             cam1 = cameras[images[pair.idx1].camera_idx]
             cam2 = cameras[images[pair.idx2].camera_idx]
             distorted = cam1.has_nonzero_distortion or cam2.has_nonzero_distortion
+            fref = float(max(cam1.width, cam1.height, cam2.width, cam2.height, 1))
             corr = pair.inliers if pair.has_verified_geometry else pair.matches
             f_tilde = _estimate_centered_fundamental(
                 centered_kps[pair.idx1],
@@ -568,23 +694,25 @@ def calibrate_view_graph(
                 corr,
             )
             if f_tilde is None:
-                return p_idx, None, None
+                return p_idx, None, None, fref, None
             g_coef = extract_gram_coefficients(f_tilde)
+            s_mat = np.diag([fref, fref, 1.0])
+            g_scaled = extract_gram_coefficients(s_mat @ f_tilde @ s_mat) if g_coef is not None else None
             if g_coef is not None and not distorted:
                 m1 = _aspect_center_transform(cam1, inverse=True)
                 m2 = _aspect_center_transform(cam2, inverse=True)
-                return p_idx, g_coef, m2.T @ f_tilde @ m1
-            return p_idx, g_coef, None
+                return p_idx, g_coef, g_scaled, fref, m2.T @ f_tilde @ m1
+            return p_idx, g_coef, g_scaled, fref, None
 
-        for p_idx, g_coef, f_upd in map_ordered(_calib_f_worker, pending_f_indices):
+        for p_idx, g_coef, g_scaled, fref, f_upd in map_ordered(_calib_f_worker, pending_f_indices):
             if g_coef is not None:
-                pre_grams[p_idx] = g_coef
+                pre_grams[p_idx] = (g_coef, g_scaled, fref)
                 if f_upd is not None:
                     pairs[p_idx].F = f_upd
 
     for p_idx in sorted(pre_grams):
         pair = pairs[p_idx]
-        gram = pre_grams[p_idx]
+        gram, gram_scaled, fref = pre_grams[p_idx]
         c1_idx = images[pair.idx1].camera_idx
         c2_idx = images[pair.idx2].camera_idx
 
@@ -593,6 +721,8 @@ def calibrate_view_graph(
         b1_list.append(gram[1])
         a2_list.append(gram[2])
         b2_list.append(gram[3])
+        sa_list.append(gram_scaled)
+        fref_list.append(fref)
         cam1_list.append(c1_idx)
         cam2_list.append(c2_idx)
 
@@ -603,26 +733,38 @@ def calibrate_view_graph(
     b1_all = np.stack(b1_list, axis=0)
     a2_all = np.stack(a2_list, axis=0)
     b2_all = np.stack(b2_list, axis=0)
+    fref_all = np.asarray(fref_list, dtype=np.float64)
     c1_all = np.asarray(cam1_list, dtype=np.int64)
     c2_all = np.asarray(cam2_list, dtype=np.int64)
 
-    a1_all, b1_all, a2_all, b2_all = _balance_gram_basis(
-        a1_all, b1_all, a2_all, b2_all, init_fx[c2_all]
+    seed_fx = _seed_free_focals(
+        cameras,
+        init_fx,
+        c1_all,
+        c2_all,
+        sa_list,
+        fref_all,
+        min_focal_ratio=min_focal_ratio,
+        max_focal_ratio=max_focal_ratio,
     )
 
-    # Gate free cameras by initial Jacobian observability so unobservable cameras
+    a1_all, b1_all, a2_all, b2_all = _balance_gram_basis(
+        a1_all, b1_all, a2_all, b2_all, seed_fx[c2_all]
+    )
+
+    # Gate free cameras by Jacobian observability at the seeded focals so unobservable cameras
     # (e.g. pure forward Z translation or isolated priors) retain their initial focals.
     _, j1_init, j2_init = gram_proportionality_residuals_and_jacobians(
-        init_fx[c1_all], init_fx[c2_all], a1_all, b1_all, a2_all, b2_all
+        seed_fx[c1_all], seed_fx[c2_all], a1_all, b1_all, a2_all, b2_all
     )
     cam_obs_energy = np.zeros(len(cameras), dtype=np.float64)
     for m_i in range(c1_all.shape[0]):
         if c1_all[m_i] == c2_all[m_i]:
             j_same = j1_init[m_i] + j2_init[m_i]
-            cam_obs_energy[c1_all[m_i]] += float(np.dot(j_same, j_same)) * (init_fx[c1_all[m_i]] ** 2)
+            cam_obs_energy[c1_all[m_i]] += float(np.dot(j_same, j_same)) * (seed_fx[c1_all[m_i]] ** 2)
         else:
-            cam_obs_energy[c1_all[m_i]] += float(np.dot(j1_init[m_i], j1_init[m_i])) * (init_fx[c1_all[m_i]] ** 2)
-            cam_obs_energy[c2_all[m_i]] += float(np.dot(j2_init[m_i], j2_init[m_i])) * (init_fx[c2_all[m_i]] ** 2)
+            cam_obs_energy[c1_all[m_i]] += float(np.dot(j1_init[m_i], j1_init[m_i])) * (seed_fx[c1_all[m_i]] ** 2)
+            cam_obs_energy[c2_all[m_i]] += float(np.dot(j2_init[m_i], j2_init[m_i])) * (seed_fx[c2_all[m_i]] ** 2)
 
     obs_free_cams = [c_idx for c_idx in free_cams if cam_obs_energy[c_idx] > _OBS_JAC_FLOOR]
     free_cam_map = np.full(len(cameras), -1, dtype=np.int64)
@@ -648,7 +790,7 @@ def calibrate_view_graph(
             use_dense = (3 * m_opt * n_vars) <= _DENSE_JAC_MAX_ELEMENTS
 
             def unpack_fx(x_free: np.ndarray) -> np.ndarray:
-                fx_vec = init_fx.copy()
+                fx_vec = seed_fx.copy()
                 fx_vec[obs_free_cams] = x_free
                 return fx_vec
 
@@ -692,15 +834,16 @@ def calibrate_view_graph(
                 )
                 return sp_jac.toarray() if use_dense else sp_jac
 
-            x0 = init_fx[obs_free_cams]
-            lb = np.maximum(1.0, x0 * max(0.05, 0.5 * min_focal_ratio))
-            ub = x0 * min(20.0, 2.0 * max_focal_ratio)
+            orig_x0 = init_fx[obs_free_cams]
+            lb = np.maximum(1.0, orig_x0 * max(0.05, 0.5 * min_focal_ratio))
+            ub = orig_x0 * min(20.0, 2.0 * max_focal_ratio)
+            x0 = np.clip(seed_fx[obs_free_cams], lb, ub)
 
             def robust_objective(r_flat: np.ndarray) -> float:
                 s2_scale = max(thres_loss_function, 1e-6) ** 2
                 return float(0.5 * s2_scale * np.sum(np.log1p((r_flat * r_flat) / s2_scale)))
 
-            cost_init = robust_objective(fun(x0))
+            cost_init = robust_objective(fun(orig_x0))
             sol = least_squares(
                 fun,
                 x0,
@@ -715,9 +858,9 @@ def calibrate_view_graph(
 
             if np.all(np.isfinite(sol.x)) and cost_final <= cost_init:
                 identifiable = _identifiable_focals(jac(sol.x), sol.x, cancel_event)
-                ratios = sol.x / x0
+                ratios = sol.x / orig_x0
                 accepted = identifiable & (ratios >= min_focal_ratio) & (ratios <= max_focal_ratio)
-                candidate = np.where(accepted, sol.x, x0)
+                candidate = np.where(accepted, sol.x, orig_x0)
                 if robust_objective(fun(candidate)) <= cost_init:
                     for local_i in np.flatnonzero(accepted):
                         cameras[obs_free_cams[local_i]].scale_focal(float(ratios[local_i]))
