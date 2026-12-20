@@ -1,0 +1,18 @@
+shaders/sfm/view_graph.slang
+  h_af746f1f05a814 1-134
+src/trainer/backend/sfm/view_graph.py
+  h_af746f1f05a814 36-39,711-713,949-952,1139-1162,1231-1246,1282,1329-1350
+src/trainer/backend/sfm/view_graph_gpu.py
+  h_af746f1f05a814 1-294
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "db080da15fdacd4d21858f75045d90d3e9885111",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
