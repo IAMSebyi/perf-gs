@@ -533,6 +533,7 @@ def _read_colmap_database(
                 if swapped:
                     idx1, idx2 = idx2, idx1
 
+                handled_pids.add(pid_int)
                 tvg_u32 = _blob_to_matrix_view(data_blob, int(rows), int(cols), _DTYPE_U4)
                 if tvg_u32 is None or int(tvg_u32.max()) > _INT32_MAX:
                     continue
@@ -558,7 +559,6 @@ def _read_colmap_database(
                     h_mat = None
 
                 raw_cnt = max(raw_counts.get(pid_int, 0), clean_tvg.shape[0])
-                handled_pids.add(pid_int)
                 pairs.append(
                     SfMPair(
                         idx1=idx1,
@@ -590,7 +590,9 @@ def _read_colmap_database(
                 invalid_tvg_pids: set[int] = set()
                 if "two_view_geometries" in tables:
                     for (pid_bad,) in con.execute(
-                        "SELECT pair_id FROM two_view_geometries WHERE config IN (0, 1, 7, 8)"
+                        "SELECT pair_id FROM two_view_geometries "
+                        "WHERE config IN (0, 1, 7, 8) OR rows IS NULL OR rows < ? OR cols != 2",
+                        (min_num_inliers,),
                     ):
                         invalid_tvg_pids.add(int(pid_bad))
                 for pid, rows, cols, data_blob in con.execute(
