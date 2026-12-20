@@ -1,0 +1,16 @@
+src/trainer/backend/sfm/colmap_io.py
+  h_af746f1f05a814 536,593-595
+src/trainer/data/parallel.py
+  h_af746f1f05a814 22-23,26-27,36-52,56-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "773fed5026bab801c6d2ef3a7392e43630bc863a",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
