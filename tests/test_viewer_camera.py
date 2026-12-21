@@ -172,7 +172,11 @@ def _sets(*, eval_=(), train=()) -> tuple[CameraSet, CameraSet]:
 
 
 def test_snapped_camera_preserves_off_center_projection_at_viewer_resolution():
-    target = _fake_camera(0)
+    target = Camera(
+        view_matrix=np.eye(4, dtype=np.float32),
+        proj_matrix=np.eye(4, dtype=np.float32),
+        image_size=(160, 90),
+    )
     target.proj_matrix[0, 2] = 0.21
     target.proj_matrix[1, 2] = -0.17
     rig = _CameraRig(fovy=45.0, render_size=(960, 540))
@@ -181,3 +185,34 @@ def test_snapped_camera_preserves_off_center_projection_at_viewer_resolution():
     camera = rig.camera(960, 540, 16 / 9)
     assert camera.image_size == (960, 540)
     np.testing.assert_array_equal(camera.proj_matrix, target.proj_matrix)
+
+
+@pytest.mark.parametrize(
+    "src_size,dst_size,fx,fy,cx,cy",
+    [
+        ((800, 600), (1280, 540), 800.0, 800.0, 440.0, 270.0),
+        ((1600, 600), (800, 600), 800.0, 800.0, 880.0, 270.0),
+    ],
+)
+def test_snapped_camera_preserves_square_pixels_on_aspect_mismatch(
+    src_size, dst_size, fx, fy, cx, cy,
+) -> None:
+    from trainer.data.colmap import _projection_matrix
+
+    src_w, src_h = src_size
+    dst_w, dst_h = dst_size
+    proj = _projection_matrix(fx, fy, cx, cy, src_w, src_h)
+    target = Camera(np.eye(4, dtype=np.float32), proj, src_size)
+    rig = _CameraRig(fovy=45.0, render_size=dst_size)
+    rig.set_camera_sets((CameraSet("train", (("cam0", target),)),), snap=True)
+
+    out = rig.camera(dst_w, dst_h, dst_w / dst_h)
+    assert out.image_size == dst_size
+    fx_out = float(out.proj_matrix[0, 0]) * dst_w / 2.0
+    fy_out = float(out.proj_matrix[1, 1]) * dst_h / 2.0
+    assert fx_out / fy_out == pytest.approx(1.0, abs=1e-5)
+    # Off-center principal-point angular offset stays invariant.
+    cx_out = (float(out.proj_matrix[0, 2]) + 1.0) * dst_w / 2.0
+    cy_out = (float(out.proj_matrix[1, 2]) + 1.0) * dst_h / 2.0
+    assert (cx_out - dst_w / 2.0) / fx_out == pytest.approx((cx - src_w / 2.0) / fx, abs=1e-5)
+    assert (cy_out - dst_h / 2.0) / fy_out == pytest.approx((cy - src_h / 2.0) / fy, abs=1e-5)

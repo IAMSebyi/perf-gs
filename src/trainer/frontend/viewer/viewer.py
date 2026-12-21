@@ -337,9 +337,23 @@ class _CameraRig:
         if fovy is not None:
             self.fovy = fovy
         self.index = index
-        # The projection is already in normalized clip coordinates. Resizing
-        # the raster preserves the source framing and principal point.
-        self.exact = Camera(target.view_matrix, target.proj_matrix, self._render_size)
+        # Fit the source projection into the viewer raster without stretching
+        # pixels when source and render aspect ratios differ.
+        proj = np.asarray(target.proj_matrix, dtype=np.float32).copy()
+        src_w, src_h = (float(v) for v in target.image_size)
+        dst_w, dst_h = (float(v) for v in self._render_size)
+        if src_w > 0.0 and src_h > 0.0 and dst_w > 0.0 and dst_h > 0.0:
+            src_aspect = src_w / src_h
+            dst_aspect = dst_w / dst_h
+            if dst_aspect > src_aspect * (1.0 + 1e-6):
+                scale_x = src_aspect / dst_aspect
+                proj[0, 0] *= scale_x
+                proj[0, 2] *= scale_x
+            elif dst_aspect < src_aspect * (1.0 - 1e-6):
+                scale_y = dst_aspect / src_aspect
+                proj[1, 1] *= scale_y
+                proj[1, 2] *= scale_y
+        self.exact = Camera(target.view_matrix, proj, self._render_size)
         self._on_change()
         print(f"[Viewer] snapped to {self.set_label} cam {index + 1}/{len(self.cameras)} "
               f"({name}), fovy={self.fovy:.1f} deg")
