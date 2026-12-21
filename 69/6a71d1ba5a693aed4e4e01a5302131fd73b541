@@ -1,0 +1,14 @@
+src/trainer/frontend/reconstruction/tools.py
+  h_af746f1f05a814 246
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "696a71d1ba5a693aed4e4e01a5302131fd73b541",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
