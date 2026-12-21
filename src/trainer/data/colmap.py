@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -353,6 +354,7 @@ def _undistort_points(
 def _parse_images_bin(path: Path, track_names: set[str] | None = None) -> list[dict]:
     entries: list[dict] = []
     with path.open("rb") as f:
+        file_size = os.fstat(f.fileno()).st_size
         num_images = struct.unpack("<Q", _read_exact_bin(f, 8, path))[0]
         for _ in range(num_images):
             image_id = struct.unpack("<i", _read_exact_bin(f, 4, path))[0]
@@ -369,6 +371,11 @@ def _parse_images_bin(path: Path, track_names: set[str] | None = None) -> list[d
                 name_bytes.extend(c)
             name = name_bytes.decode("utf-8")
             num_points2d = struct.unpack("<Q", _read_exact_bin(f, 8, path))[0]
+            remaining = file_size - f.tell()
+            if num_points2d > remaining // 24:
+                raise ValueError(
+                    f"truncated COLMAP binary file {path}: expected {int(num_points2d) * 24} bytes, got {remaining}"
+                )
             byte_count = int(num_points2d) * 24
             tracks = {}
             if track_names is not None and name in track_names:
@@ -376,7 +383,7 @@ def _parse_images_bin(path: Path, track_names: set[str] | None = None) -> list[d
                 features = np.frombuffer(_read_exact_bin(f, byte_count, path), dtype).copy()
                 tracks["tracks"] = features[features["id"] >= 0]
             elif byte_count > 0:
-                _read_exact_bin(f, byte_count, path)
+                f.seek(byte_count, 1)
             entries.append({
                 "image_id": image_id,
                 "qw": qw, "qx": qx, "qy": qy, "qz": qz,
@@ -393,13 +400,19 @@ def _parse_points3d_bin(path: Path) -> tuple[np.ndarray, np.ndarray]:
     pts: list[list[float]] = []
     colors: list[list[float]] = []
     with path.open("rb") as f:
+        file_size = os.fstat(f.fileno()).st_size
         num_points = struct.unpack("<Q", _read_exact_bin(f, 8, path))[0]
         for _ in range(num_points):
             x, y, z, r, g, b, track_length = header.unpack(
                 _read_exact_bin(f, header.size, path)
             )
+            remaining = file_size - f.tell()
+            if track_length > remaining // 8:
+                raise ValueError(
+                    f"truncated COLMAP binary file {path}: expected {int(track_length) * 8} bytes, got {remaining}"
+                )
             if track_length > 0:
-                _read_exact_bin(f, int(track_length) * 8, path)
+                f.seek(int(track_length) * 8, 1)
             pts.append([x, y, z])
             colors.append([r / 255.0, g / 255.0, b / 255.0])
     positions = np.array(pts, dtype=np.float32) if pts else np.zeros((0, 3), dtype=np.float32)
