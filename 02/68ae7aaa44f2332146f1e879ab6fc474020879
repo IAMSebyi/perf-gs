@@ -1,0 +1,14 @@
+tests/test_sfm_mapper.py
+  h_af746f1f05a814 2001-2237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0268ae7aaa44f2332146f1e879ab6fc474020879",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
