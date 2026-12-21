@@ -973,3 +973,52 @@ def test_posix_file_locks_enforce_timeout_and_unlock(tmp_path: Path, monkeypatch
     with pytest.raises(TimeoutError):
         with pipeline._publication_lock(out_path, timeout_s=0.05):
             pass
+
+
+def test_record_provenance_hardlink_vs_fallback_race(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import threading
+    from trainer.frontend.reconstruction import database as db
+
+    prov = tmp_path / ".mixed.db.images.json"
+    real_link = os.link
+    real_replace = os.replace
+    in_replace = threading.Event()
+    release_replace = threading.Event()
+
+    def selective_link(src, dst) -> None:
+        if threading.current_thread().name == "fallback":
+            raise PermissionError("no hardlink for fallback")
+        real_link(src, dst)
+
+    def gated_replace(src, dst) -> None:
+        in_replace.set()
+        assert release_replace.wait(5.0)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "link", selective_link)
+    monkeypatch.setattr(os, "replace", gated_replace)
+    results: list[tuple[str, object]] = []
+
+    def writer(digest: str) -> None:
+        try:
+            results.append((digest, db._record_provenance(prov, digest)))
+        except Exception as exc:  # noqa: BLE001
+            results.append((digest, exc))
+
+    t_fb = threading.Thread(name="fallback", target=writer, args=("fallback",))
+    t_hl = threading.Thread(name="hardlink", target=writer, args=("hardlink",))
+    t_fb.start()
+    assert in_replace.wait(2.0)
+    t_hl.start()
+    release_replace.set()
+    t_fb.join(timeout=5.0)
+    t_hl.join(timeout=5.0)
+
+    assert len(results) == 2
+    assert any(digest == "fallback" and outcome is True for digest, outcome in results)
+    assert any(
+        digest == "hardlink" and isinstance(outcome, ValueError) and "provenance" in str(outcome)
+        for digest, outcome in results
+    )
+    assert json.loads(prov.read_text(encoding="ascii"))["images_sha256"] == "fallback"

@@ -133,28 +133,26 @@ def _record_provenance(path: Path, digest: str) -> bool:
             return False
         raise
     try:
-        # Publish only once, including when another preflight runs concurrently.
+        # Serialize all publication attempts (hardlink or fallback) so conflicting
+        # writers cannot race and overwrite an already-published digest.
         try:
-            os.link(temporary, path)
-        except FileExistsError:
-            _verify_provenance_digest(path, digest)
-        except OSError as exc:
-            if exc.errno == errno.EROFS:
-                return False
-            if not _is_readonly_or_permission_error(exc):
-                raise
-            # Hardlinks may be disallowed on restricted Windows / non-NTFS mounts.
-            # Swap the already-written temp file under a lock so readers never see empty JSON.
-            try:
-                with _provenance_lock(path):
-                    if path.exists():
-                        _verify_provenance_digest(path, digest)
-                    else:
+            with _provenance_lock(path):
+                if path.exists():
+                    _verify_provenance_digest(path, digest)
+                else:
+                    try:
+                        os.link(temporary, path)
+                    except OSError as exc:
+                        if exc.errno == errno.EROFS:
+                            return False
+                        if not _is_readonly_or_permission_error(exc):
+                            raise
+                        # Hardlinks may be disallowed on restricted Windows / non-NTFS mounts.
                         os.replace(temporary, path)
-            except OSError as fallback_exc:
-                if _is_readonly_or_permission_error(fallback_exc):
-                    return False
-                raise
+        except OSError as lock_exc:
+            if _is_readonly_or_permission_error(lock_exc):
+                return False
+            raise
     finally:
         temporary.unlink(missing_ok=True)
     return True
