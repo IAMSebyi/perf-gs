@@ -281,7 +281,7 @@ class _CameraRig:
         self.sets: tuple[CameraSet, ...] = tuple(camera_sets)
         self.set_index = 0              # the set the dropdown and C/V cycle through
         self.index = -1                 # -1 == free-fly
-        self.exact: Camera | None = None  # rendered verbatim while parked
+        self.exact: Camera | None = None  # source camera fitted to display aspect while parked
         # Parked + training re-renders only on demand, so an unannounced snap would leave the old camera up.
         self._on_change = on_change or (lambda: None)
 
@@ -337,23 +337,7 @@ class _CameraRig:
         if fovy is not None:
             self.fovy = fovy
         self.index = index
-        # Fit the source projection into the viewer raster without stretching
-        # pixels when source and render aspect ratios differ.
-        proj = np.asarray(target.proj_matrix, dtype=np.float32).copy()
-        src_w, src_h = (float(v) for v in target.image_size)
-        dst_w, dst_h = (float(v) for v in self._render_size)
-        if src_w > 0.0 and src_h > 0.0 and dst_w > 0.0 and dst_h > 0.0:
-            src_aspect = src_w / src_h
-            dst_aspect = dst_w / dst_h
-            if dst_aspect > src_aspect * (1.0 + 1e-6):
-                scale_x = src_aspect / dst_aspect
-                proj[0, 0] *= scale_x
-                proj[0, 2] *= scale_x
-            elif dst_aspect < src_aspect * (1.0 - 1e-6):
-                scale_y = dst_aspect / src_aspect
-                proj[1, 1] *= scale_y
-                proj[1, 2] *= scale_y
-        self.exact = Camera(target.view_matrix, proj, self._render_size)
+        self.exact = target
         self._on_change()
         print(f"[Viewer] snapped to {self.set_label} cam {index + 1}/{len(self.cameras)} "
               f"({name}), fovy={self.fovy:.1f} deg")
@@ -380,9 +364,30 @@ class _CameraRig:
             self.leave()
 
     def camera(self, width: int, height: int, aspect: float) -> Camera:
-        if self.exact is not None:
-            return self.exact
-        return self.cam.get_camera(width, height, self.fovy, aspect=aspect)
+        if self.exact is None:
+            return self.cam.get_camera(width, height, self.fovy, aspect=aspect)
+        target = self.exact
+        # Fit the source projection to the live surface aspect so resizing the
+        # window while snapped keeps displayed pixels square and uncropped.
+        proj = np.asarray(target.proj_matrix, dtype=np.float32).copy()
+        src_w, src_h = (float(v) for v in target.image_size)
+        dst_w, dst_h = float(width), float(height)
+        dst_aspect = (
+            float(aspect)
+            if aspect > 0.0 and np.isfinite(aspect)
+            else (dst_w / dst_h if dst_h > 0.0 else 0.0)
+        )
+        if src_w > 0.0 and src_h > 0.0 and dst_aspect > 0.0:
+            src_aspect = src_w / src_h
+            if dst_aspect > src_aspect * (1.0 + 1e-6):
+                scale_x = src_aspect / dst_aspect
+                proj[0, 0] *= scale_x
+                proj[0, 2] *= scale_x
+            elif dst_aspect < src_aspect * (1.0 - 1e-6):
+                scale_y = dst_aspect / src_aspect
+                proj[1, 1] *= scale_y
+                proj[1, 2] *= scale_y
+        return Camera(target.view_matrix, proj, (width, height))
 
     def current_name(self) -> str:
         if self.index < 0 or not self.cameras:

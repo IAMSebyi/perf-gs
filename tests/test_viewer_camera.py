@@ -216,3 +216,24 @@ def test_snapped_camera_preserves_square_pixels_on_aspect_mismatch(
     cy_out = (float(out.proj_matrix[1, 2]) + 1.0) * dst_h / 2.0
     assert (cx_out - dst_w / 2.0) / fx_out == pytest.approx((cx - src_w / 2.0) / fx, abs=1e-5)
     assert (cy_out - dst_h / 2.0) / fy_out == pytest.approx((cy - src_h / 2.0) / fy, abs=1e-5)
+
+
+def test_snapped_camera_preserves_square_pixels_after_window_resize() -> None:
+    from trainer.data.colmap import _projection_matrix
+
+    src_w, src_h, fx, fy, cx, cy = 800, 600, 800.0, 800.0, 440.0, 270.0
+    proj = _projection_matrix(fx, fy, cx, cy, src_w, src_h)
+    target = Camera(np.eye(4, dtype=np.float32), proj, (src_w, src_h))
+    rig = _CameraRig(fovy=45.0, render_size=(960, 540))
+    rig.set_camera_sets((CameraSet("train", (("cam0", target),)),), snap=True)
+
+    for surf_w, surf_h in ((960, 540), (1280, 540), (400, 900)):
+        out = rig.camera(960, 540, surf_w / surf_h)
+        assert out.image_size == (960, 540)
+        fx_disp = float(out.proj_matrix[0, 0]) * surf_w / 2.0
+        fy_disp = float(out.proj_matrix[1, 1]) * surf_h / 2.0
+        assert fx_disp / fy_disp == pytest.approx(1.0, abs=1e-5)
+        cx_disp = (float(out.proj_matrix[0, 2]) + 1.0) * surf_w / 2.0
+        cy_disp = (float(out.proj_matrix[1, 2]) + 1.0) * surf_h / 2.0
+        assert (cx_disp - surf_w / 2.0) / fx_disp == pytest.approx((cx - src_w / 2.0) / fx, abs=1e-5)
+        assert (cy_disp - surf_h / 2.0) / fy_disp == pytest.approx((cy - src_h / 2.0) / fy, abs=1e-5)
