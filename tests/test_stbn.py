@@ -572,3 +572,27 @@ def test_concurrent_stbn_downloads_share_complete_cache(tmp_path, monkeypatch) -
     assert paths[0] == paths[1]
     assert stbn_download.is_valid_nvidia_volume(paths[0])
     assert len(fetches) == 2
+
+
+def test_stbn_cache_lock_reraises_non_contention_oserror(tmp_path, monkeypatch) -> None:
+    import errno
+    import os
+    from trainer.frontend import stbn_download
+
+    if os.name != "nt":
+        pytest.skip("Windows msvcrt.locking-specific regression test")
+    import msvcrt
+
+    attempts = 0
+
+    def fail_einval(*_args):
+        nonlocal attempts
+        attempts += 1
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(msvcrt, "locking", fail_einval)
+    with pytest.raises(OSError) as exc_info:
+        with stbn_download._cache_lock(tmp_path):
+            pass
+    assert exc_info.value.errno == errno.EINVAL
+    assert attempts == 1

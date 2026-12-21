@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
+import errno
 import http.client
 import io
 import os
@@ -183,22 +184,38 @@ def is_valid_nvidia_volume(path: Path) -> bool:
 
 
 @contextmanager
-def _cache_lock(cache_dir: Path):
+def _cache_lock(cache_dir: Path, *, timeout_s: float = 120.0):
     cache_dir.mkdir(parents=True, exist_ok=True)
     with (cache_dir / ".download.lock").open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-            while True:
+        locked = False
+        try:
+            if os.name == "nt":
+                import msvcrt
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    lock.seek(0)
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLOCK):
+                            raise
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"timed out acquiring STBN cache lock: {cache_dir}"
+                            ) from exc
+                        time.sleep(0.1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                locked = True
+            yield
+        finally:
+            if locked and os.name == "nt":
+                import msvcrt
                 lock.seek(0)
-                try:
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def download(cache_dir: Path | None = None, *, force: bool = False, keep_zip: bool = False,
