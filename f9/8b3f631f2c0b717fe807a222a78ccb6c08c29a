@@ -1,0 +1,14 @@
+src/trainer/backend/compute/gpu.py
+  h_af746f1f05a814 25-29,48,57,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f98b3f631f2c0b717fe807a222a78ccb6c08c29a",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
