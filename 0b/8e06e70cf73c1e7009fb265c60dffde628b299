@@ -1,0 +1,14 @@
+src/trainer/backend/sfm/tracks.py
+  h_af746f1f05a814 32,353-378,513-531,698-713,826-842,904-916,1163-1201,1204-1211,1296-1307
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0b8e06e70cf73c1e7009fb265c60dffde628b299",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
