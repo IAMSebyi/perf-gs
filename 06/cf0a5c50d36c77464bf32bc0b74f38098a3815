@@ -1,0 +1,14 @@
+src/trainer/data/parallel.py
+  h_af746f1f05a814 50-58,63,67-71,73-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "06cf0a5c50d36c77464bf32bc0b74f38098a3815",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
