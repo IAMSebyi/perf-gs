@@ -1,0 +1,14 @@
+src/trainer/frontend/reconstruction/provenance.py
+  h_af746f1f05a814 66,71-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3c6ce4a2b14296e7d9ffc459b35c9093229bcb99",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
