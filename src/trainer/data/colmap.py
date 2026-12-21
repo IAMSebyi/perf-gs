@@ -142,8 +142,8 @@ def _srgb_colors_to_sh0(srgb: np.ndarray) -> np.ndarray:
     return ((srgb - 0.5) / _SH_C0).astype(np.float32)
 
 
-def _has_complete_sparse_files(directory: Path, ext: str, min_size: int = 1) -> bool:
-    names = ("cameras", "images", "points3D")
+def _has_complete_sparse_files(directory: Path, ext: str, min_size: int = 1, *, require_points3d: bool = True) -> bool:
+    names = ("cameras", "images", "points3D") if require_points3d else ("cameras", "images")
     return all(
         (directory / f"{stem}.{ext}").is_file()
         and (directory / f"{stem}.{ext}").stat().st_size >= min_size
@@ -151,15 +151,15 @@ def _has_complete_sparse_files(directory: Path, ext: str, min_size: int = 1) -> 
     )
 
 
-def _find_sparse_dir(scene_dir: Path) -> tuple[Path | None, str]:
+def _find_sparse_dir(scene_dir: Path, *, require_points3d: bool = True) -> tuple[Path | None, str]:
     """Tries complete sparse/0/text/*.txt, then sparse/0/*.txt, then sparse/0/*.bin."""
     d = scene_dir / "sparse" / "0" / "text"
-    if _has_complete_sparse_files(d, "txt", min_size=1):
+    if _has_complete_sparse_files(d, "txt", min_size=1, require_points3d=require_points3d):
         return d, "text"
     d = scene_dir / "sparse" / "0"
-    if _has_complete_sparse_files(d, "txt", min_size=1):
+    if _has_complete_sparse_files(d, "txt", min_size=1, require_points3d=require_points3d):
         return d, "text"
-    if _has_complete_sparse_files(d, "bin", min_size=8):
+    if _has_complete_sparse_files(d, "bin", min_size=8, require_points3d=require_points3d):
         return d, "bin"
     return None, ""
 
