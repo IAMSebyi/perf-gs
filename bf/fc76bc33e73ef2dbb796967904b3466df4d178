@@ -1,0 +1,14 @@
+src/trainer/backend/sfm/global_positioning.py
+  h_af746f1f05a814 37,193-201,286-315
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bffc76bc33e73ef2dbb796967904b3466df4d178",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
