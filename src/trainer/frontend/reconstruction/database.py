@@ -7,11 +7,13 @@ import errno
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event
+from time import monotonic, sleep
 from typing import Literal
 
 from PIL import Image
@@ -47,11 +49,79 @@ def _is_readonly_or_permission_error(exc: OSError) -> bool:
     )
 
 
+@contextmanager
+def _provenance_lock(path: Path, *, timeout_s: float = 30.0) -> Iterator[None]:
+    lock_path = path.with_name(f".{path.name}.lock")
+    with lock_path.open("a+b") as lock:
+        locked = False
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                deadline = monotonic() + timeout_s
+                while True:
+                    lock.seek(0)
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLOCK):
+                            raise
+                        if monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"timed out acquiring provenance lock: {path}"
+                            ) from exc
+                        sleep(0.02)
+            else:
+                import fcntl
+
+                deadline = monotonic() + timeout_s
+                while True:
+                    try:
+                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                            raise
+                        if monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"timed out acquiring provenance lock: {path}"
+                            ) from exc
+                        sleep(0.02)
+            yield
+        finally:
+            if locked:
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _verify_provenance_digest(path: Path, digest: str) -> None:
+    """Read provenance JSON (retrying brief Windows rename/AV sharing locks) and verify digest."""
+    for attempt in range(10):
+        try:
+            text = path.read_text(encoding="ascii")
+            break
+        except PermissionError:
+            if attempt == 9:
+                raise
+            sleep(0.005)
+    recorded = json.loads(text)
+    if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
+        raise ValueError("source image content differs from database provenance")
+
+
 def _record_provenance(path: Path, digest: str) -> bool:
     if path.exists():
-        recorded = json.loads(path.read_text(encoding="ascii"))
-        if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
-            raise ValueError("source image content differs from database provenance")
+        _verify_provenance_digest(path, digest)
         return True
     payload = json.dumps({"images_sha256": digest}).encode("ascii")
     try:
@@ -67,28 +137,22 @@ def _record_provenance(path: Path, digest: str) -> bool:
         try:
             os.link(temporary, path)
         except FileExistsError:
-            recorded = json.loads(path.read_text(encoding="ascii"))
-            if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
-                raise ValueError("source image content differs from database provenance")
+            _verify_provenance_digest(path, digest)
         except OSError as exc:
             if exc.errno == errno.EROFS:
                 return False
             if not _is_readonly_or_permission_error(exc):
                 raise
             # Hardlinks may be disallowed on restricted Windows / non-NTFS mounts.
-            # Use exclusive creation (O_CREAT | O_EXCL) so concurrent writers cannot overwrite.
+            # Swap the already-written temp file under a lock so readers never see empty JSON.
             try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-                try:
-                    os.write(fd, payload)
-                finally:
-                    os.close(fd)
-            except FileExistsError:
-                recorded = json.loads(path.read_text(encoding="ascii"))
-                if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
-                    raise ValueError("source image content differs from database provenance")
-            except OSError as create_exc:
-                if _is_readonly_or_permission_error(create_exc):
+                with _provenance_lock(path):
+                    if path.exists():
+                        _verify_provenance_digest(path, digest)
+                    else:
+                        os.replace(temporary, path)
+            except OSError as fallback_exc:
+                if _is_readonly_or_permission_error(fallback_exc):
                     return False
                 raise
     finally:
@@ -168,9 +232,7 @@ def reusable_database(
             provenance = source.with_name(f".{source.name}.images.json")
             unverified = not provenance.exists()
             if not unverified:
-                recorded = json.loads(provenance.read_text(encoding="ascii"))
-                if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
-                    raise ValueError("source image content differs from database provenance")
+                _verify_provenance_digest(provenance, digest)
 
             matched = has_usable_colmap_pairs(database, cancel_event=cancel_event)
             if not matched:

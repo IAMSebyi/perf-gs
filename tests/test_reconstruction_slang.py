@@ -867,3 +867,109 @@ def test_safe_image_path_rejects_empty_dot_and_dir(tmp_path: Path) -> None:
     for bad in ("", "   ", ".", "nested", "sub/.."):
         with pytest.raises(ValueError):
             safe_image_path(root, bad)
+
+
+def test_record_provenance_concurrent_hardlink_fallback(tmp_path: Path, monkeypatch) -> None:
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from trainer.frontend.reconstruction import database as db
+
+    prov = tmp_path / ".database.db.images.json"
+    monkeypatch.setattr(os, "link", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("no link")))
+
+    stop_reader = Event()
+    read_errors: list[Exception] = []
+
+    def reader() -> None:
+        while not stop_reader.is_set():
+            if prov.exists():
+                try:
+                    db._verify_provenance_digest(prov, "abc")
+                except Exception as exc:  # noqa: BLE001
+                    read_errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        r_fut = pool.submit(reader)
+        w1 = pool.submit(db._record_provenance, prov, "abc")
+        w2 = pool.submit(db._record_provenance, prov, "abc")
+        assert w1.result() is True and w2.result() is True
+        stop_reader.set()
+        r_fut.result()
+    assert not read_errors
+
+    prov_conflict = tmp_path / ".conflict.db.images.json"
+    orig_replace = os.replace
+    replacing = Event()
+    release_replace = Event()
+
+    def pause_first_replace(src, dst) -> None:
+        if not replacing.is_set():
+            replacing.set()
+            release_replace.wait(2.0)
+        orig_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", pause_first_replace)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_a = pool.submit(db._record_provenance, prov_conflict, "digest_a")
+        assert replacing.wait(2.0)
+        f_b = pool.submit(db._record_provenance, prov_conflict, "digest_b")
+        release_replace.set()
+        outcomes = []
+        for fut in (f_a, f_b):
+            try:
+                outcomes.append(("ok", fut.result()))
+            except ValueError as exc:
+                outcomes.append(("err", str(exc)))
+    assert ("ok", True) in outcomes
+    assert any(kind == "err" and "provenance" in msg for kind, msg in outcomes)
+
+
+def test_posix_file_locks_enforce_timeout_and_unlock(tmp_path: Path, monkeypatch) -> None:
+    import errno
+    import os
+    import sys
+    import types
+    from trainer.frontend import stbn_download
+    from trainer.frontend.reconstruction import pipeline
+
+    calls: list[int] = []
+    held = False
+
+    def fake_flock(_fd: int, op: int) -> None:
+        nonlocal held
+        calls.append(op)
+        if op & 4:  # LOCK_NB (non-blocking)
+            if held:
+                raise OSError(errno.EAGAIN, "busy")
+            held = True
+        elif op == 8:  # LOCK_UN
+            held = False
+
+    fake_fcntl = types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=fake_flock)
+    monkeypatch.setitem(sys.modules, "fcntl", fake_fcntl)
+    monkeypatch.setattr(os, "name", "posix")
+
+    held = False
+    with stbn_download._cache_lock(tmp_path / "stbn", timeout_s=0.1):
+        assert held is True
+    assert held is False
+    assert calls[-1] == 8
+
+    held = True
+    with pytest.raises(TimeoutError):
+        with stbn_download._cache_lock(tmp_path / "stbn", timeout_s=0.05):
+            pass
+
+    held = False
+    calls.clear()
+    out_path = tmp_path / "out"
+    with pipeline._publication_lock(out_path, timeout_s=0.1):
+        assert held is True
+    assert held is False
+    assert calls[-1] == 8
+
+    held = True
+    with pytest.raises(TimeoutError):
+        with pipeline._publication_lock(out_path, timeout_s=0.05):
+            pass
