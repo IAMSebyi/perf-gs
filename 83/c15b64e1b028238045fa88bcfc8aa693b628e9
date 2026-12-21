@@ -1,0 +1,18 @@
+src/trainer/backend/sfm/colmap_io.py
+  h_af746f1f05a814 682-683,686-694,700-701,703-704
+src/trainer/frontend/reconstruction/database.py
+  h_af746f1f05a814 6,42-49,56,58,60-64,73-86,90-93,176-196,199-203,208-211
+tests/test_reconstruction_slang.py
+  h_af746f1f05a814 765-869
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "83c15b64e1b028238045fa88bcfc8aa693b628e9",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
