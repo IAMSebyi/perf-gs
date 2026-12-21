@@ -1066,7 +1066,7 @@ class GlobalPositioner(ComputePass):
                 termination_reason = "converged" if accepted_steps else "no_op_already_optimal"
                 break
 
-            if np.isfinite(trial_cost) and actual_reduction > 0.0:
+            if np.isfinite([trial_cost, current_cost, pred_reduction]).all() and actual_reduction > 0.0:
                 prev_cost = current_cost
                 buffers.swap_trial()
                 current_cost = trial_cost

@@ -60,8 +60,17 @@ void updatePcgScalarState(
         {
             if (total > GP_SCALE_FLOOR)
             {
-                pcg_scalars[3] = rz / total;
-                pcg_scalars[6] += 1.0f;
+                float alpha = rz / total;
+                if (isfinite(alpha))
+                {
+                    pcg_scalars[3] = alpha;
+                    pcg_scalars[6] += 1.0f;
+                }
+                else
+                {
+                    pcg_scalars[3] = 0.0f;
+                    pcg_scalars[5] = 2.0f;
+                }
             }
             else if (total >= 0.0f && rz <= GP_PCG_NOISE_RZ_FLOOR)
             {
@@ -107,7 +116,10 @@ void updatePcgScalarState(
             {
                 pcg_scalars[0] = total;
                 bool active = (total > tol_sq * rz0) && (total > GP_SCALE_FLOOR);
-                pcg_scalars[4] = active ? (total / rz_old) : 0.0f;
+                float beta = active ? (total / rz_old) : 0.0f;
+                pcg_scalars[4] = isfinite(beta) ? beta : 0.0f;
+                if (!isfinite(beta))
+                    pcg_scalars[5] = 2.0f;
             }
         }
         else

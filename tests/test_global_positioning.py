@@ -1174,3 +1174,33 @@ def test_gpu_saturated_scale_bounds_converge_without_stalling(gpu_device) -> Non
     assert res.final_cost < 1e-4
     s, rot, t = _umeyama_align(res.cam_centers, scene["cam_centers"])
     assert _rmse(_apply_transform(res.cam_centers, s, rot, t), scene["cam_centers"]) < 2e-3
+
+
+def test_gp_rejects_nonfinite_predicted_reduction(gpu_device, monkeypatch) -> None:
+    solver = GlobalPositioner.create(gpu_device, config=GlobalPositioningConfig(max_iterations=2))
+    centers = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    points = np.array([[0.0, 0.0, 4.0], [1.0, 1.0, 5.0]])
+    ci = np.array([0, 1, 0, 1], dtype=np.int32)
+    pi = np.array([0, 0, 1, 1], dtype=np.int32)
+    rays = points[pi] - centers[ci]
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    original = solver._read_cost_pair
+    calls = 0
+
+    def read_cost(buffers):
+        nonlocal calls
+        cost, pred = original(buffers)
+        calls += 1
+        return cost, pred if calls == 1 else float("inf")
+
+    monkeypatch.setattr(solver, "_read_cost_pair", read_cost)
+    result = solver.solve(
+        cam_rotations=np.repeat(np.eye(3)[None], 2, axis=0),
+        cam_indices=ci,
+        pt_indices=pi,
+        init_cam_centers=centers,
+        init_pt_positions=points + 0.1,
+        world_rays=rays,
+    )
+    assert calls >= 2 and result.accepted_steps == 0
+    assert result.final_cost == result.initial_cost

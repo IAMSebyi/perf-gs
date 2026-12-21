@@ -134,3 +134,10 @@ def test_pcg_scalar_noise_floor_avoids_false_breakdown_and_keeps_real_breakdown(
         assert s_zero_curv[5] == 1.0 and s_zero_curv[3] == 0.0, f"{name} missed zero-curvature breakdown"
         s_neg_curv = run_scalar(solver, kernel, count_key, s_macro, -0.5, mode=1, tol_sq=tol_sq)
         assert s_neg_curv[5] == 1.0 and s_neg_curv[3] == 0.0, f"{name} missed negative-curvature breakdown"
+
+        # Both inputs are finite, yet their quotient exceeds float32 range.
+        for mode, rz, partial, slot in ((1, 1e20, 1e-20, 3), (2, 1e-20, 1e20, 4)):
+            state = np.array([rz, rz, 0, 0, 0, 0, 0, 0], np.float32)
+            result = run_scalar(solver, kernel, count_key, state, partial, mode, tol_sq)
+            assert result[5] == 2 and result[slot] == 0
+            assert np.all(np.isfinite(result))
