@@ -34,6 +34,7 @@ import slangpy as spy
 from trainer.backend.compute.gpu import CommandRecorder, GpuRuntime
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.compute.passes import ComputePass
+from trainer.backend.sfm._native import get_sfm_accel
 from trainer.backend.sfm.buffers import (
     MAX_CSR_ELEMENTS,
     GlobalPositioningBuffers,
@@ -189,6 +190,15 @@ def find_observation_components(
     """
     cam_indices = np.asarray(cam_indices, dtype=np.int64)
     pt_indices = np.asarray(pt_indices, dtype=np.int64)
+    accel = get_sfm_accel()
+    if accel is not None:
+        n_comp, cam_comp, pt_comp, anchors_arr = accel.find_observation_components(
+            int(num_cameras),
+            int(num_points),
+            np.ascontiguousarray(cam_indices, dtype=np.int64),
+            np.ascontiguousarray(pt_indices, dtype=np.int64),
+        )
+        return int(n_comp), cam_comp, pt_comp, anchors_arr.tolist()
     cam_deg = np.bincount(cam_indices, minlength=num_cameras)
     pt_deg = np.bincount(pt_indices, minlength=num_points)
     _, cam_labels, pt_labels = bipartite_components(
@@ -273,6 +283,36 @@ def build_observation_csr(
     num_obs = int(cam_idx.shape[0])
     if num_obs >= MAX_CSR_ELEMENTS:
         raise ValueError(f"num_observations ({num_obs}) exceeds uint32 CSR capacity {MAX_CSR_ELEMENTS}")
+    accel = get_sfm_accel()
+    if accel is not None:
+        (
+            anchor_cam,
+            perm,
+            inv_perm,
+            sorted_cam,
+            sorted_pt,
+            pt_offsets,
+            cam_offsets,
+            cam_obs_indices,
+        ) = accel.build_observation_csr(
+            int(num_cameras),
+            int(num_points),
+            np.ascontiguousarray(cam_idx, dtype=np.int64),
+            np.ascontiguousarray(pt_idx, dtype=np.int64),
+        )
+        return ObservationCSR(
+            num_cameras=num_cameras,
+            num_points=num_points,
+            num_observations=num_obs,
+            anchor_cam=int(anchor_cam),
+            perm=perm,
+            inv_perm=inv_perm,
+            cam_indices=sorted_cam,
+            pt_indices=sorted_pt,
+            pt_offsets=pt_offsets,
+            cam_offsets=cam_offsets,
+            cam_obs_indices=cam_obs_indices,
+        )
     orig_order = np.arange(num_obs, dtype=np.int64)
     perm = np.lexsort((orig_order, cam_idx, pt_idx))
     inv_perm = np.empty_like(perm)
