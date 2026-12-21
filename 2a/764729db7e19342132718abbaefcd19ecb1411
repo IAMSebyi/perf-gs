@@ -1,0 +1,20 @@
+src/trainer/backend/sfm/bundle_adjustment.py
+  h_af746f1f05a814 1437,1632
+src/trainer/backend/sfm/global_positioning.py
+  h_af746f1f05a814 998,1136
+tests/test_bundle_adjustment.py
+  h_af746f1f05a814 1571-1599
+tests/test_global_positioning.py
+  h_af746f1f05a814 1207-1238
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2a764729db7e19342132718abbaefcd19ecb1411",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
