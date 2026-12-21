@@ -1,0 +1,26 @@
+tests/test_global_positioning.py
+  s_09d093ce3cd3e7::t_cb71bfef5b9430 1177-1202
+  s_09d093ce3cd3e7::t_2d8f9eae440458 1203-1205
+tests/test_sfm_pcg_reductions.py
+  s_09d093ce3cd3e7::t_7eb990d542324c 137-143
+shaders/sfm/global_positioning_types.slang
+  s_09d093ce3cd3e7::t_159322caae694d 63-73,119-122
+src/trainer/backend/sfm/global_positioning.py
+  s_09d093ce3cd3e7::t_d178c0df69b6c5 1069
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b9baa5bb4977440b2af9c4a9b91f0899c42828fe",
+  "prompts": {},
+  "sessions": {
+    "s_09d093ce3cd3e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2985e-bece-7463-bc2c-a5ca564c426e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
