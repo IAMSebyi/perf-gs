@@ -679,16 +679,29 @@ def _gather_keypoints_2d(
 
 
 def safe_image_path(root: Path | None, name: str) -> Path:
+    if not name or not name.strip():
+        raise ValueError(f"image path must be a relative file path: {name!r}")
     relative = Path(name)
     windows = PureWindowsPath(name)
-    if relative.is_absolute() or windows.drive or windows.root or ".." in windows.parts or ".." in relative.parts:
+    if (
+        not relative.parts
+        or not windows.parts
+        or relative.is_absolute()
+        or windows.drive
+        or windows.root
+        or ".." in windows.parts
+        or ".." in relative.parts
+    ):
         raise ValueError(f"image path escapes image root: {name}")
     if root is None:
         return relative
     root = root.resolve()
     path = root / relative
-    if not path.resolve().is_relative_to(root):
+    resolved = path.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
         raise ValueError(f"image path escapes image root: {name}")
+    if resolved.is_dir():
+        raise ValueError(f"image path must refer to a file, not a directory: {name}")
     return path
 
 

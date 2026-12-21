@@ -3,6 +3,7 @@
 """Check and snapshot image features from an existing COLMAP database."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sqlite3
@@ -38,18 +39,29 @@ def source_images(root: Path, *, excluded: Path | None = None) -> set[str]:
     return names
 
 
+def _is_readonly_or_permission_error(exc: OSError) -> bool:
+    return (
+        isinstance(exc, PermissionError)
+        or exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+        or getattr(exc, "winerror", None) in (5, 19)
+    )
+
+
 def _record_provenance(path: Path, digest: str) -> bool:
     if path.exists():
         recorded = json.loads(path.read_text(encoding="ascii"))
         if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
             raise ValueError("source image content differs from database provenance")
         return True
+    payload = json.dumps({"images_sha256": digest}).encode("ascii")
     try:
-        with NamedTemporaryFile(mode="w", encoding="ascii", dir=path.parent, delete=False) as stream:
+        with NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({"images_sha256": digest}, stream)
-    except PermissionError:
-        return False
+            stream.write(payload)
+    except OSError as exc:
+        if _is_readonly_or_permission_error(exc):
+            return False
+        raise
     try:
         # Publish only once, including when another preflight runs concurrently.
         try:
@@ -58,16 +70,27 @@ def _record_provenance(path: Path, digest: str) -> bool:
             recorded = json.loads(path.read_text(encoding="ascii"))
             if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
                 raise ValueError("source image content differs from database provenance")
-        except PermissionError:
-            # Hardlinks may be disallowed on restricted Windows / non-NTFS mounts; replace atomically.
-            if not path.exists():
-                os.replace(temporary, path)
-            else:
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                return False
+            if not _is_readonly_or_permission_error(exc):
+                raise
+            # Hardlinks may be disallowed on restricted Windows / non-NTFS mounts.
+            # Use exclusive creation (O_CREAT | O_EXCL) so concurrent writers cannot overwrite.
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                try:
+                    os.write(fd, payload)
+                finally:
+                    os.close(fd)
+            except FileExistsError:
                 recorded = json.loads(path.read_text(encoding="ascii"))
                 if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
                     raise ValueError("source image content differs from database provenance")
-    except PermissionError:
-        return False
+            except OSError as create_exc:
+                if _is_readonly_or_permission_error(create_exc):
+                    return False
+                raise
     finally:
         temporary.unlink(missing_ok=True)
     return True
@@ -150,33 +173,39 @@ def reusable_database(
                     raise ValueError("source image content differs from database provenance")
 
             matched = has_usable_colmap_pairs(database, cancel_event=cancel_event)
-            if matched:
-                if snapshot is not None and not include_descriptors:
-                    with closing(sqlite3.connect(snapshot)) as dst:
-                        has_desc_table = dst.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='descriptors'"
-                        ).fetchone()
-                        if has_desc_table and dst.execute("SELECT 1 FROM descriptors LIMIT 1").fetchone():
-                            dst.execute("DELETE FROM descriptors")
-                            dst.commit()
-                            dst.execute("VACUUM")
-                persisted = _record_provenance(provenance, digest)
-                note = "external database provenance established on first use" if (unverified and persisted) else ""
-                return "matched", note
+            if not matched:
+                missing_descriptors = con.execute(
+                    "SELECT 1 FROM keypoints AS k "
+                    "LEFT JOIN descriptors AS d USING (image_id) "
+                    "WHERE k.rows > 0 AND (d.rows IS NULL OR d.rows != k.rows "
+                    "OR d.cols <= 0 OR d.data IS NULL OR length(d.data) != d.rows * d.cols) "
+                    "LIMIT 1"
+                ).fetchone()
+                if missing_descriptors is not None:
+                    raise ValueError("features have missing or invalid descriptors")
 
-            missing_descriptors = con.execute(
-                "SELECT 1 FROM keypoints AS k "
-                "LEFT JOIN descriptors AS d USING (image_id) "
-                "WHERE k.rows > 0 AND (d.rows IS NULL OR d.rows != k.rows "
-                "OR d.cols <= 0 OR d.data IS NULL OR length(d.data) != d.rows * d.cols) "
-                "LIMIT 1"
-            ).fetchone()
-            if missing_descriptors is not None:
-                raise ValueError("features have missing or invalid descriptors")
+        if matched:
+            if snapshot is not None and not include_descriptors:
+                with closing(sqlite3.connect(snapshot)) as dst:
+                    has_desc_table = dst.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='descriptors'"
+                    ).fetchone()
+                    if has_desc_table and dst.execute("SELECT 1 FROM descriptors LIMIT 1").fetchone():
+                        dst.execute("DELETE FROM descriptors")
+                        dst.commit()
+                        dst.execute("VACUUM")
             persisted = _record_provenance(provenance, digest)
             note = "external database provenance established on first use" if (unverified and persisted) else ""
-            return "features", note
+            return "matched", note
+
+        persisted = _record_provenance(provenance, digest)
+        note = "external database provenance established on first use" if (unverified and persisted) else ""
+        return "features", note
     except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError) as exc:
         if snapshot is not None:
             snapshot.unlink(missing_ok=True)
         return "missing", str(exc)
+    except BaseException:
+        if snapshot is not None:
+            snapshot.unlink(missing_ok=True)
+        raise

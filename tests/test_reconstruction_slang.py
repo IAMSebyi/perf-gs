@@ -762,3 +762,108 @@ def test_streaming_undistortion_releases_decodes_with_nonreentrant_lock(
     )
     assert len(refs) == 24 and len(counts) == 24
     assert max(counts) <= 4 and counts[-1] == 0
+
+
+def test_recompute_and_prune_points3d_empty_points2d() -> None:
+    from trainer.backend.sfm.colmap_io import SparsePoint3DRecord
+    from trainer.backend.sfm.undistort import _recompute_and_prune_points3d
+
+    cams = {1: SparseCameraRecord(1, CameraModelId.PINHOLE, 64, 48, np.array([50.0, 50.0, 32.0, 24.0]))}
+    imgs = [
+        SparseImageRecord(
+            1, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), 1, "a.png",
+            np.zeros((0, 2), dtype=np.float64), np.zeros(0, dtype=np.int64),
+        ),
+    ]
+    pts3d = [
+        SparsePoint3DRecord(
+            1, np.array([0.0, 0.0, 5.0]), np.array([128, 128, 128], dtype=np.uint8),
+            0.0, np.array([1], dtype=np.int32), np.array([0], dtype=np.int32),
+        ),
+    ]
+    assert _recompute_and_prune_points3d(cams, imgs, pts3d, {}) == []
+
+
+def test_reusable_database_erofs_and_cancel_cleanup(tmp_path: Path, monkeypatch) -> None:
+    import errno
+    import os
+    import sqlite3
+    from contextlib import closing
+    from threading import Event
+    from PIL import Image
+    from test_sfm_mapper import _create_colmap_schema
+    from trainer.backend.sfm import ReconstructionCancelledError, encode_pair_id
+    from trainer.frontend.reconstruction import database as db
+
+    images = tmp_path / "images"
+    images.mkdir()
+    for name in ("a.png", "b.png"):
+        Image.new("RGB", (16, 16)).save(images / name)
+    source = tmp_path / "database.db"
+    with closing(sqlite3.connect(source)) as conn:
+        _create_colmap_schema(conn)
+        conn.execute("CREATE TABLE descriptors (image_id, rows, cols, data)")
+        conn.execute(
+            "INSERT INTO cameras VALUES (1, 0, 16, 16, ?, 1)",
+            (np.array([16.0, 8.0, 8.0], dtype="<f8").tobytes(),),
+        )
+        for i, name in enumerate(("a.png", "b.png"), 1):
+            conn.execute("INSERT INTO images VALUES (?, ?, 1)", (i, name))
+            conn.execute("INSERT INTO keypoints VALUES (?, 30, 2, ?)", (i, np.ones((30, 2), dtype="<f4").tobytes()))
+            conn.execute("INSERT INTO descriptors VALUES (?, 30, 128, ?)", (i, bytes(30 * 128)))
+        ids = np.arange(30, dtype="<u4")
+        conn.execute(
+            "INSERT INTO matches VALUES (?, 30, 2, ?)",
+            (encode_pair_id(1, 2), np.column_stack((ids, ids)).astype("<u4").tobytes()),
+        )
+        conn.commit()
+
+    # Read-only filesystem (EROFS) on provenance write must still reuse valid DB.
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "link", lambda *_a, **_k: (_ for _ in ()).throw(OSError(errno.EROFS, "ro fs")))
+        state, note = db.reusable_database(source, images)
+        assert state == "matched" and note == ""
+    with monkeypatch.context() as mp:
+        mp.setattr(db, "NamedTemporaryFile", lambda *_a, **_k: (_ for _ in ()).throw(OSError(errno.EROFS, "ro fs")))
+        state, note = db.reusable_database(source, images)
+        assert state == "matched" and note == ""
+
+    # Non-hardlink fallback must not overwrite an existing differing provenance file.
+    prov = source.with_name(f".{source.name}.images.json")
+    prov.write_text(json.dumps({"images_sha256": "other"}), encoding="ascii")
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "link", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("no link")))
+        with pytest.raises(ValueError, match="provenance"):
+            db._record_provenance(prov, "newdigest")
+    assert json.loads(prov.read_text(encoding="ascii"))["images_sha256"] == "other"
+    prov.unlink()
+
+    # Cancellation during backup must unlink partial snapshot.
+    snapshot = tmp_path / "cancelled.db"
+    cancel_ev = Event()
+    orig_check = db.check_cancelled
+    calls = 0
+
+    def cancel_in_backup(ev) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            ev.set()
+        orig_check(ev)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(db, "check_cancelled", cancel_in_backup)
+        with pytest.raises(ReconstructionCancelledError):
+            db.reusable_database(source, images, snapshot=snapshot, cancel_event=cancel_ev)
+    assert not snapshot.exists()
+
+
+def test_safe_image_path_rejects_empty_dot_and_dir(tmp_path: Path) -> None:
+    from trainer.backend.sfm.colmap_io import safe_image_path
+
+    root = tmp_path / "imgs"
+    root.mkdir()
+    (root / "nested").mkdir()
+    for bad in ("", "   ", ".", "nested", "sub/.."):
+        with pytest.raises(ValueError):
+            safe_image_path(root, bad)
