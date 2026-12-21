@@ -1,0 +1,24 @@
+tests/test_reconstruction.py
+  s_09d093ce3cd3e7::t_7eb990d542324c 532-533,536-545,547-551
+  s_09d093ce3cd3e7::t_7223b627a10234 534-535,546
+  s_09d093ce3cd3e7::t_f3c7054bfaa5fd 552-554
+src/trainer/frontend/reconstruction/tools.py
+  s_09d093ce3cd3e7::t_cb71bfef5b9430 288,293,296
+  s_09d093ce3cd3e7::t_58d167ce2c58fd 8,209-255,264-265,269,281,297,300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3d2fc98fdaadcbada2c2f7cbc69f1fe3e283dc38",
+  "prompts": {},
+  "sessions": {
+    "s_09d093ce3cd3e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2985e-bece-7463-bc2c-a5ca564c426e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
