@@ -190,15 +190,32 @@ def _publication_lock(out: Path, *, timeout_s: float = 60.0) -> Iterator[None]:
             else:
                 import fcntl
 
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                locked = True
+                deadline = monotonic() + timeout_s
+                while True:
+                    try:
+                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                            raise
+                        if monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"timed out acquiring publication lock: {out}"
+                            ) from exc
+                        sleep(0.05)
             yield
         finally:
-            if locked and os.name == "nt":
-                import msvcrt
+            if locked:
+                if os.name == "nt":
+                    import msvcrt
 
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def _output_identity(out: Path) -> tuple[int, int, int] | None:

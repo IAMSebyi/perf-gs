@@ -208,14 +208,30 @@ def _cache_lock(cache_dir: Path, *, timeout_s: float = 120.0):
                         time.sleep(0.1)
             else:
                 import fcntl
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                locked = True
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    try:
+                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                            raise
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"timed out acquiring STBN cache lock: {cache_dir}"
+                            ) from exc
+                        time.sleep(0.1)
             yield
         finally:
-            if locked and os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            if locked:
+                if os.name == "nt":
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def download(cache_dir: Path | None = None, *, force: bool = False, keep_zip: bool = False,
