@@ -1,0 +1,14 @@
+src/trainer/backend/sfm/colmap_io.py
+  h_af746f1f05a814 24,453-461,463-470,472-480,482-539,541-583,585-598,601-605,607-618,631-633,636,640-643,645,648-656,661-666,670-672,674,680-755
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "72493340ca69caad99e3852a9fb3cdeac72d1286",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
