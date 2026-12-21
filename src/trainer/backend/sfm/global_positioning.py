@@ -995,6 +995,7 @@ class GlobalPositioner(ComputePass):
             "gp_initial_cost",
             lambda: self.record_evaluate_cost(buffers, params, obs_blocks),
         )
+        check_cancelled(cancel_event)
         initial_cost, _ = self._read_cost_pair(buffers)
         current_cost = initial_cost
 
@@ -1132,6 +1133,7 @@ class GlobalPositioner(ComputePass):
         cheiral_dots = np.sum(unit_world_rays * chord, axis=1)
         num_cheiral = int(np.sum(cheiral_dots > 0.0))
 
+        check_cancelled(cancel_event)
         w2c_t = world2cam_translations(rot, out_cams)
         w2c_mats = world2cam_matrices(rot, out_cams)
 

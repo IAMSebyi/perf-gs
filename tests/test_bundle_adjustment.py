@@ -1568,3 +1568,32 @@ def test_ba_rejects_nonfinite_predicted_reduction(gpu_device, monkeypatch) -> No
     )
     assert calls >= 2 and res.accepted_steps == 0
     assert res.final_cost == res.initial_cost
+
+
+def test_ba_cancel_after_initial_cost_when_already_optimal(gpu_device) -> None:
+    from threading import Event
+    from trainer.backend.sfm.cancellation import ReconstructionCancelledError
+
+    scene = _make_synthetic_ba_scene(num_views=4, num_points=10, seed=8)
+    ba = BundleAdjuster.create(gpu_device)
+    event = Event()
+    original_wait = ba._commands.runtime.wait_for_submit
+
+    def cancel_on_wait(*args, **kwargs):
+        res = original_wait(*args, **kwargs)
+        event.set()
+        return res
+
+    ba._commands.runtime.wait_for_submit = cancel_on_wait
+    with pytest.raises(ReconstructionCancelledError):
+        ba.solve(
+            view_indices=scene["view_indices"],
+            pt_indices=scene["pt_indices"],
+            points_2d=scene["points_2d"],
+            init_cam_rotations=scene["cam_rotations"],
+            init_cam_translations=scene["cam_translations"],
+            init_pt_positions=scene["pt_positions"],
+            camera_models=scene["camera_models"],
+            camera_params=scene["camera_params"],
+            cancel_event=event,
+        )

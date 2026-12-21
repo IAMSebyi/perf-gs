@@ -1204,3 +1204,35 @@ def test_gp_rejects_nonfinite_predicted_reduction(gpu_device, monkeypatch) -> No
     )
     assert calls >= 2 and result.accepted_steps == 0
     assert result.final_cost == result.initial_cost
+
+
+def test_gp_cancel_after_initial_cost_when_already_optimal(gpu_device) -> None:
+    from threading import Event
+    from trainer.backend.sfm.cancellation import ReconstructionCancelledError
+
+    centers = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    points = np.array([[0.0, 0.0, 4.0], [1.0, 1.0, 5.0]])
+    ci = np.array([0, 1, 0, 1], dtype=np.int32)
+    pi = np.array([0, 0, 1, 1], dtype=np.int32)
+    rays = points[pi] - centers[ci]
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    solver = GlobalPositioner.create(gpu_device)
+    event = Event()
+    original_wait = solver._commands.runtime.wait_for_submit
+
+    def cancel_on_wait(*args, **kwargs):
+        res = original_wait(*args, **kwargs)
+        event.set()
+        return res
+
+    solver._commands.runtime.wait_for_submit = cancel_on_wait
+    with pytest.raises(ReconstructionCancelledError):
+        solver.solve(
+            cam_rotations=np.repeat(np.eye(3)[None], 2, axis=0),
+            cam_indices=ci,
+            pt_indices=pi,
+            init_cam_centers=centers,
+            init_pt_positions=points,
+            world_rays=rays,
+            cancel_event=event,
+        )

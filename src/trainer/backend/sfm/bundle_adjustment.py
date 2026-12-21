@@ -1434,6 +1434,7 @@ class BundleAdjuster(ComputePass):
                 )
             self.record_evaluate_cost(buffers, params, obs_blocks)
         self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
+        check_cancelled(cancel_event)
         initial_cost_norm, _ = self._read_cost_pair(buffers)
         current_cost_norm = initial_cost_norm
 
@@ -1628,6 +1629,7 @@ class BundleAdjuster(ComputePass):
         else:
             out_params = out_param_list
 
+        check_cancelled(cancel_event)
         cost_scale = float(norm.focal_scale * norm.focal_scale)
         return BundleAdjustmentResult(
             cam_rotations=out_rots,
