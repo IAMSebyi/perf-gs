@@ -243,7 +243,7 @@ class _ProcessTree:
         else:
             try:
                 os.killpg(self.proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
         _stop_process(self.proc)
 
