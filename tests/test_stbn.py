@@ -553,3 +553,22 @@ def test_fetch_retries_transient_network_errors(tmp_path, monkeypatch) -> None:
     assert calls == 2
     assert dest.read_bytes() == payload
 
+
+def test_concurrent_stbn_downloads_share_complete_cache(tmp_path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from trainer.frontend import stbn_download
+
+    zip_bytes = _make_fake_stbn_zip_bytes()
+    fetches: list[str] = []
+
+    def fetch(url: str, dest, log, **kwargs) -> None:
+        fetches.append(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(zip_bytes if url == stbn_download.ASSET_ZIP_URL else b"license")
+
+    monkeypatch.setattr(stbn_download, "_fetch", fetch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        paths = list(pool.map(lambda _: stbn_download.download(tmp_path, log=lambda _m: None), range(2)))
+    assert paths[0] == paths[1]
+    assert stbn_download.is_valid_nvidia_volume(paths[0])
+    assert len(fetches) == 2
