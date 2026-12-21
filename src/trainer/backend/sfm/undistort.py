@@ -431,12 +431,10 @@ def _recompute_and_prune_points3d(
     img_p2d_offsets = np.zeros(n_imgs + 1, dtype=np.int64)
     np.cumsum(img_p2d_counts, out=img_p2d_offsets[1:])
     total_p2d = int(img_p2d_offsets[-1])
-    if total_p2d > 0:
-        flat_p2d_xy = np.concatenate([im.points2d_xy for im in sorted_imgs], axis=0)
-        flat_p3d_ids = np.concatenate([im.point3d_ids for im in sorted_imgs], axis=0)
-    else:
-        flat_p2d_xy = np.zeros((0, 2), dtype=np.float64)
-        flat_p3d_ids = np.zeros(0, dtype=np.int64)
+    if total_p2d == 0:
+        return []
+    flat_p2d_xy = np.concatenate([im.points2d_xy for im in sorted_imgs], axis=0)
+    flat_p3d_ids = np.concatenate([im.point3d_ids for im in sorted_imgs], axis=0)
 
     track_lens = np.array([int(pt.track_image_ids.shape[0]) for pt in points3d], dtype=np.int64)
     total_obs = int(np.sum(track_lens))
