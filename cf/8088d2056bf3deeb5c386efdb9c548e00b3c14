@@ -1,0 +1,20 @@
+tests/test_cli_defaults.py
+  h_af746f1f05a814 150
+tests/test_config_validation.py
+  h_af746f1f05a814 71-76
+tests/test_evaluation_toggle.py
+  h_af746f1f05a814 20-21,63-69
+tests/test_ppisp.py
+  h_af746f1f05a814 20,195-339
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cf8088d2056bf3deeb5c386efdb9c548e00b3c14",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
