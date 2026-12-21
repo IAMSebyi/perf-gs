@@ -4,6 +4,7 @@
 (glomap, built-in Slang global SfM, or colmap) and undistort to pinhole. Source images are never modified."""
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -15,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
-from time import perf_counter
+from time import monotonic, perf_counter, sleep
 
 import cv2
 from PIL import Image
@@ -163,19 +164,41 @@ def _complete_output(out: Path) -> bool:
 
 
 @contextmanager
-def _publication_lock(out: Path) -> Iterator[None]:
+def _publication_lock(out: Path, *, timeout_s: float = 60.0) -> Iterator[None]:
     # Keep the lock file stable so concurrent processes lock the same inode.
     with out.with_name(f".{out.name}.lock").open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
+        locked = False
+        try:
+            if os.name == "nt":
+                import msvcrt
 
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
+                deadline = monotonic() + timeout_s
+                while True:
+                    lock.seek(0)
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLOCK):
+                            raise
+                        if monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"timed out acquiring publication lock: {out}"
+                            ) from exc
+                        sleep(0.05)
+            else:
+                import fcntl
 
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                locked = True
+            yield
+        finally:
+            if locked and os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _output_identity(out: Path) -> tuple[int, int, int] | None:
@@ -402,9 +425,11 @@ def reconstruct(
             "glomap": executable_identity(glomap, cancel_event) if primary == "glomap" else None,
             "implementation_sha256": implementation_digest(cancel_event),
         }
+        identity_before = _output_identity(out)
+        matched_before = identity_before is not None and reuse_output and _matches_output(out, request)
         with _publication_lock(out):
             previous_identity = _output_identity(out)
-            cached = previous_identity is not None and reuse_output and _matches_output(out, request)
+            cached = matched_before and previous_identity == identity_before
             check_cancelled(cancel_event)
         if cached:
             progress(f"[recon] output cache hit: {out} (mapper={primary})")
