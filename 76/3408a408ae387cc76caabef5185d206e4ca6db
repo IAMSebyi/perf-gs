@@ -1,0 +1,27 @@
+src/trainer/backend/sfm/undistort.py
+  s_09d093ce3cd3e7::t_84941e25f1ec1d 13,857-861
+  s_09d093ce3cd3e7::t_7223b627a10234 696-700
+  s_09d093ce3cd3e7::t_123de2225710ae 15,38,124-132,856
+  s_09d093ce3cd3e7::t_692f70f5e9677c 133-134
+  s_09d093ce3cd3e7::t_5206e6ff8b1c6c 701-702
+  s_09d093ce3cd3e7::t_13e9086788d12b 862-864
+src/trainer/backend/sfm/colmap_io.py
+  s_09d093ce3cd3e7::t_f921e45303a2bb 17,681,683-688,690
+  s_09d093ce3cd3e7::t_84941e25f1ec1d 682,689,691-694,723,872-884,904
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "763408a408ae387cc76caabef5185d206e4ca6db",
+  "prompts": {},
+  "sessions": {
+    "s_09d093ce3cd3e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2985e-bece-7463-bc2c-a5ca564c426e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
