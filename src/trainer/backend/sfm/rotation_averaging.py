@@ -182,6 +182,16 @@ def allocate_rotation_averaging_buffers(
     )
 
 
+def _validate_edge_indices(indices, name: str, num_views: int) -> np.ndarray:
+    if num_views == 1:
+        raw = np.asarray(indices)
+        if raw.ndim == 1 and raw.size == 0:
+            if not np.issubdtype(raw.dtype, np.integer):
+                raise ValueError(f"{name} must have an integer dtype, got {raw.dtype}")
+            return raw.astype(np.int64, copy=False)
+    return _validate_index_array(indices, name, num_views)
+
+
 def maximum_spanning_tree_rotations(
     num_views: int,
     pair_i1: np.ndarray,
@@ -192,11 +202,21 @@ def maximum_spanning_tree_rotations(
     """Initialize world2cam rotations via Kruskal Maximum Spanning Tree from highest-degree root."""
     if num_views < 1:
         raise ValueError("num_views must be >= 1")
-    i1 = _validate_index_array(pair_i1, "pair_i1", num_views)
-    i2 = _validate_index_array(pair_i2, "pair_i2", num_views)
+    i1 = _validate_edge_indices(pair_i1, "pair_i1", num_views)
+    i2 = _validate_edge_indices(pair_i2, "pair_i2", num_views)
     if i1.shape != i2.shape:
         raise ValueError("pair_i1 and pair_i2 must have matching shape")
     num_edges = int(i1.shape[0])
+    if num_edges == 0:
+        rots_empty = np.asarray(rel_rotations, dtype=np.float64)
+        if rots_empty.shape != (0, 3, 3):
+            raise ValueError(f"rel_rotations shape {rots_empty.shape} != (0, 3, 3)")
+        if weights is not None:
+            w_empty = np.asarray(weights, dtype=np.float64)
+            if w_empty.shape != (0,):
+                raise ValueError(f"weights shape {w_empty.shape} != (0,)")
+        return np.eye(3, dtype=np.float64)[None, :, :], np.ones(num_views, dtype=bool), 0
+
     rots = _require_finite_array(rel_rotations, "rel_rotations", np.float64)
     if rots.shape != (num_edges, 3, 3):
         raise ValueError(f"rel_rotations shape {rots.shape} != ({num_edges}, 3, 3)")
@@ -559,8 +579,8 @@ class RotationAverager(ComputePass):
         check_cancelled(cancel_event)
         if num_views < 1:
             raise ValueError("num_views must be >= 1")
-        i1 = _validate_index_array(pair_i1, "pair_i1", num_views)
-        i2 = _validate_index_array(pair_i2, "pair_i2", num_views)
+        i1 = _validate_edge_indices(pair_i1, "pair_i1", num_views)
+        i2 = _validate_edge_indices(pair_i2, "pair_i2", num_views)
         if i1.shape != i2.shape:
             raise ValueError("pair_i1 and pair_i2 must have matching shape")
 
