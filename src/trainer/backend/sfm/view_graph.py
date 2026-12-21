@@ -45,6 +45,7 @@ from scipy.sparse import csc_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import splu
 
+from trainer.backend.sfm._native import get_sfm_accel
 from trainer.backend.sfm.bundle_adjustment import CameraModelId, colmap_project_points
 from trainer.backend.sfm.cancellation import check_cancelled
 from trainer.backend.sfm.colmap_io import SfMCamera, SfMImage, SfMPair, TwoViewConfig
@@ -58,6 +59,8 @@ _MAX_RANK3_RATIO = 2e-2
 _OBS_JAC_FLOOR = 1e-10
 _DENSE_JAC_MAX_ELEMENTS = 200_000
 _RECOVER_POSE_NO_DISTANCE_CUTOFF = 1e12
+_ORIG_FIND_ESSENTIAL_MAT = cv2.findEssentialMat
+_ORIG_FIND_FUNDAMENTAL_MAT = cv2.findFundamentalMat
 
 
 def undistort_keypoints_with_validity(
@@ -642,8 +645,11 @@ def calibrate_view_graph(
     cam1_list: list[int] = []
     cam2_list: list[int] = []
 
+    accel = get_sfm_accel()
     pending_f_indices: list[int] = []
     pre_grams: dict[int, tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None, float]] = {}
+    stored_jobs: list[tuple] = []
+    stored_pair_indices: list[int] = []
 
     for p_idx, pair in enumerate(pairs):
         check_cancelled(cancel_event)
@@ -655,66 +661,122 @@ def calibrate_view_graph(
         cam2 = cameras[c2_idx]
 
         distorted = cam1.has_nonzero_distortion or cam2.has_nonzero_distortion
-        gram = None
-        gram_scaled = None
         fref = float(max(cam1.width, cam1.height, cam2.width, cam2.height, 1))
         if (
             pair.has_verified_geometry and not distorted
             and pair.F is not None and pair.F.shape == (3, 3)
             and np.all(np.isfinite(pair.F))
         ):
+            if accel is not None:
+                cx1, cy1 = cam1.principal_point
+                cx2, cy2 = cam2.principal_point
+                stored_jobs.append((
+                    p_idx,
+                    np.ascontiguousarray(pair.F, dtype=np.float64),
+                    cx1, cy1, max(cam1.aspect_ratio, 1e-12),
+                    cx2, cy2, max(cam2.aspect_ratio, 1e-12),
+                    fref,
+                ))
+                stored_pair_indices.append(p_idx)
+                continue
             m1, m2 = _aspect_center_transform(cam1), _aspect_center_transform(cam2)
             f_tilde = m2.T @ pair.F @ m1
             gram = extract_gram_coefficients(f_tilde)
             if gram is not None:
                 s_mat = np.diag([fref, fref, 1.0])
                 gram_scaled = extract_gram_coefficients(s_mat @ f_tilde @ s_mat)
+                pre_grams[p_idx] = (gram, gram_scaled, fref)
+                continue
 
-        if gram is not None:
-            pre_grams[p_idx] = (gram, gram_scaled, fref)
-        else:
-            pending_f_indices.append(p_idx)
+        pending_f_indices.append(p_idx)
+
+    if accel is not None and stored_jobs:
+        check_cancelled(cancel_event)
+        for p_idx_r, gram, gram_scaled, fref in accel.extract_gram_batch(stored_jobs):
+            pre_grams[int(p_idx_r)] = (gram, gram_scaled, float(fref))
+        for p_idx in stored_pair_indices:
+            if p_idx not in pre_grams:
+                pending_f_indices.append(p_idx)
 
     if pending_f_indices:
-        def _calib_f_worker(p_idx: int) -> tuple[
-            int,
-            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
-            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
-            float,
-            np.ndarray | None,
-        ]:
+        if accel is not None and cv2.findFundamentalMat is _ORIG_FIND_FUNDAMENTAL_MAT:
             check_cancelled(cancel_event)
-            pair = pairs[p_idx]
-            cam1 = cameras[images[pair.idx1].camera_idx]
-            cam2 = cameras[images[pair.idx2].camera_idx]
-            distorted = cam1.has_nonzero_distortion or cam2.has_nonzero_distortion
-            fref = float(max(cam1.width, cam1.height, cam2.width, cam2.height, 1))
-            corr = pair.inliers if pair.has_verified_geometry else pair.matches
-            f_tilde = _estimate_centered_fundamental(
-                centered_kps[pair.idx1],
-                centered_valid[pair.idx1],
-                centered_kps[pair.idx2],
-                centered_valid[pair.idx2],
-                corr,
+            f_jobs = [
+                (
+                    p_idx,
+                    pairs[p_idx].idx1,
+                    pairs[p_idx].idx2,
+                    np.asarray(
+                        pairs[p_idx].inliers if pairs[p_idx].has_verified_geometry else pairs[p_idx].matches,
+                        dtype=np.int32,
+                    ),
+                )
+                for p_idx in pending_f_indices
+            ]
+            f_results = accel.estimate_fundamental_batch(
+                [np.asarray(xy, dtype=np.float64) for xy in centered_kps],
+                [np.asarray(v, dtype=np.uint8) for v in centered_valid],
+                f_jobs,
+                3.0,
             )
-            if f_tilde is None:
-                return p_idx, None, None, fref, None
-            g_coef = extract_gram_coefficients(f_tilde)
-            s_mat = np.diag([fref, fref, 1.0])
-            g_scaled = extract_gram_coefficients(s_mat @ f_tilde @ s_mat) if g_coef is not None else None
-            if g_coef is not None and not distorted:
-                m1 = _aspect_center_transform(cam1, inverse=True)
-                m2 = _aspect_center_transform(cam2, inverse=True)
-                return p_idx, g_coef, g_scaled, fref, m2.T @ f_tilde @ m1
-            return p_idx, g_coef, g_scaled, fref, None
+            for item in f_results:
+                if item is None:
+                    continue
+                p_idx, f_tilde = item
+                pair = pairs[int(p_idx)]
+                cam1 = cameras[images[pair.idx1].camera_idx]
+                cam2 = cameras[images[pair.idx2].camera_idx]
+                fref = float(max(cam1.width, cam1.height, cam2.width, cam2.height, 1))
+                g_coef = extract_gram_coefficients(f_tilde)
+                if g_coef is None:
+                    continue
+                s_mat = np.diag([fref, fref, 1.0])
+                g_scaled = extract_gram_coefficients(s_mat @ f_tilde @ s_mat)
+                pre_grams[int(p_idx)] = (g_coef, g_scaled, fref)
+                if not (cam1.has_nonzero_distortion or cam2.has_nonzero_distortion):
+                    m1 = _aspect_center_transform(cam1, inverse=True)
+                    m2 = _aspect_center_transform(cam2, inverse=True)
+                    pair.F = m2.T @ f_tilde @ m1
+        else:
+            def _calib_f_worker(p_idx: int) -> tuple[
+                int,
+                tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+                tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+                float,
+                np.ndarray | None,
+            ]:
+                check_cancelled(cancel_event)
+                pair = pairs[p_idx]
+                cam1 = cameras[images[pair.idx1].camera_idx]
+                cam2 = cameras[images[pair.idx2].camera_idx]
+                distorted = cam1.has_nonzero_distortion or cam2.has_nonzero_distortion
+                fref = float(max(cam1.width, cam1.height, cam2.width, cam2.height, 1))
+                corr = pair.inliers if pair.has_verified_geometry else pair.matches
+                f_tilde = _estimate_centered_fundamental(
+                    centered_kps[pair.idx1],
+                    centered_valid[pair.idx1],
+                    centered_kps[pair.idx2],
+                    centered_valid[pair.idx2],
+                    corr,
+                )
+                if f_tilde is None:
+                    return p_idx, None, None, fref, None
+                g_coef = extract_gram_coefficients(f_tilde)
+                s_mat = np.diag([fref, fref, 1.0])
+                g_scaled = extract_gram_coefficients(s_mat @ f_tilde @ s_mat) if g_coef is not None else None
+                if g_coef is not None and not distorted:
+                    m1 = _aspect_center_transform(cam1, inverse=True)
+                    m2 = _aspect_center_transform(cam2, inverse=True)
+                    return p_idx, g_coef, g_scaled, fref, m2.T @ f_tilde @ m1
+                return p_idx, g_coef, g_scaled, fref, None
 
-        for p_idx, g_coef, g_scaled, fref, f_upd in map_ordered(
-            _calib_f_worker, pending_f_indices, chunk_size=64
-        ):
-            if g_coef is not None:
-                pre_grams[p_idx] = (g_coef, g_scaled, fref)
-                if f_upd is not None:
-                    pairs[p_idx].F = f_upd
+            for p_idx, g_coef, g_scaled, fref, f_upd in map_ordered(
+                _calib_f_worker, pending_f_indices, chunk_size=64
+            ):
+                if g_coef is not None:
+                    pre_grams[p_idx] = (g_coef, g_scaled, fref)
+                    if f_upd is not None:
+                        pairs[p_idx].F = f_upd
 
     for p_idx in sorted(pre_grams):
         pair = pairs[p_idx]
@@ -795,50 +857,80 @@ def calibrate_view_graph(
             n_vars = len(obs_free_cams)
             use_dense = (3 * m_opt * n_vars) <= _DENSE_JAC_MAX_ELEMENTS
 
-            def unpack_fx(x_free: np.ndarray) -> np.ndarray:
-                fx_vec = seed_fx.copy()
-                fx_vec[obs_free_cams] = x_free
-                return fx_vec
+            if accel is not None:
+                seed_f64 = np.ascontiguousarray(seed_fx, dtype=np.float64)
+                free_c_i64 = np.asarray(obs_free_cams, dtype=np.int64)
+                c1_i64 = np.ascontiguousarray(c1_opt, dtype=np.int64)
+                c2_i64 = np.ascontiguousarray(c2_opt, dtype=np.int64)
+                v1_i64 = np.ascontiguousarray(v1_opt, dtype=np.int64)
+                v2_i64 = np.ascontiguousarray(v2_opt, dtype=np.int64)
+                a1_f64 = np.ascontiguousarray(a1_opt, dtype=np.float64)
+                b1_f64 = np.ascontiguousarray(b1_opt, dtype=np.float64)
+                a2_f64 = np.ascontiguousarray(a2_opt, dtype=np.float64)
+                b2_f64 = np.ascontiguousarray(b2_opt, dtype=np.float64)
 
-            def fun(x_free: np.ndarray) -> np.ndarray:
-                check_cancelled(cancel_event)
-                fx_vec = unpack_fx(x_free)
-                res, _, _ = gram_proportionality_residuals_and_jacobians(
-                    fx_vec[c1_opt], fx_vec[c2_opt], a1_opt, b1_opt, a2_opt, b2_opt
-                )
-                return res.reshape(-1)
+                def fun(x_free: np.ndarray) -> np.ndarray:
+                    check_cancelled(cancel_event)
+                    return accel.eval_gram_fun(
+                        np.ascontiguousarray(x_free, dtype=np.float64),
+                        seed_f64, free_c_i64, c1_i64, c2_i64,
+                        a1_f64, b1_f64, a2_f64, b2_f64,
+                    )
 
-            def jac(x_free: np.ndarray) -> csc_matrix | np.ndarray:
-                fx_vec = unpack_fx(x_free)
-                _, dr1, dr2 = gram_proportionality_residuals_and_jacobians(
-                    fx_vec[c1_opt], fx_vec[c2_opt], a1_opt, b1_opt, a2_opt, b2_opt
-                )
-                base_rows = 3 * np.arange(m_opt, dtype=np.int64)
-                rows_list: list[np.ndarray] = []
-                cols_list: list[np.ndarray] = []
-                vals_list: list[np.ndarray] = []
+                def jac(x_free: np.ndarray) -> csc_matrix | np.ndarray:
+                    data, indices, indptr = accel.eval_gram_jac_csc(
+                        np.ascontiguousarray(x_free, dtype=np.float64),
+                        seed_f64, free_c_i64, c1_i64, c2_i64, v1_i64, v2_i64,
+                        a1_f64, b1_f64, a2_f64, b2_f64,
+                    )
+                    sp_jac = csc_matrix((data, indices, indptr), shape=(3 * m_opt, n_vars))
+                    sp_jac.has_sorted_indices = True
+                    return sp_jac.toarray() if use_dense else sp_jac
+            else:
+                def unpack_fx(x_free: np.ndarray) -> np.ndarray:
+                    fx_vec = seed_fx.copy()
+                    fx_vec[obs_free_cams] = x_free
+                    return fx_vec
 
-                m1 = v1_opt >= 0
-                if np.any(m1):
-                    for ch in range(3):
-                        rows_list.append(base_rows[m1] + ch)
-                        cols_list.append(v1_opt[m1])
-                        vals_list.append(dr1[m1, ch])
-                m2 = v2_opt >= 0
-                if np.any(m2):
-                    for ch in range(3):
-                        rows_list.append(base_rows[m2] + ch)
-                        cols_list.append(v2_opt[m2])
-                        vals_list.append(dr2[m2, ch])
+                def fun(x_free: np.ndarray) -> np.ndarray:
+                    check_cancelled(cancel_event)
+                    fx_vec = unpack_fx(x_free)
+                    res, _, _ = gram_proportionality_residuals_and_jacobians(
+                        fx_vec[c1_opt], fx_vec[c2_opt], a1_opt, b1_opt, a2_opt, b2_opt
+                    )
+                    return res.reshape(-1)
 
-                sp_jac = csc_matrix(
-                    (
-                        np.concatenate(vals_list),
-                        (np.concatenate(rows_list), np.concatenate(cols_list)),
-                    ),
-                    shape=(3 * m_opt, n_vars),
-                )
-                return sp_jac.toarray() if use_dense else sp_jac
+                def jac(x_free: np.ndarray) -> csc_matrix | np.ndarray:
+                    fx_vec = unpack_fx(x_free)
+                    _, dr1, dr2 = gram_proportionality_residuals_and_jacobians(
+                        fx_vec[c1_opt], fx_vec[c2_opt], a1_opt, b1_opt, a2_opt, b2_opt
+                    )
+                    base_rows = 3 * np.arange(m_opt, dtype=np.int64)
+                    rows_list: list[np.ndarray] = []
+                    cols_list: list[np.ndarray] = []
+                    vals_list: list[np.ndarray] = []
+
+                    m1 = v1_opt >= 0
+                    if np.any(m1):
+                        for ch in range(3):
+                            rows_list.append(base_rows[m1] + ch)
+                            cols_list.append(v1_opt[m1])
+                            vals_list.append(dr1[m1, ch])
+                    m2 = v2_opt >= 0
+                    if np.any(m2):
+                        for ch in range(3):
+                            rows_list.append(base_rows[m2] + ch)
+                            cols_list.append(v2_opt[m2])
+                            vals_list.append(dr2[m2, ch])
+
+                    sp_jac = csc_matrix(
+                        (
+                            np.concatenate(vals_list),
+                            (np.concatenate(rows_list), np.concatenate(cols_list)),
+                        ),
+                        shape=(3 * m_opt, n_vars),
+                    )
+                    return sp_jac.toarray() if use_dense else sp_jac
 
             orig_x0 = init_fx[obs_free_cams]
             lb = np.maximum(1.0, orig_x0 * max(0.05, 0.5 * min_focal_ratio))
@@ -860,13 +952,14 @@ def calibrate_view_graph(
                 x_scale="jac",
                 max_nfev=300,
             )
+            sol_x = sol.x
             cost_final = robust_objective(sol.fun)
 
-            if np.all(np.isfinite(sol.x)) and cost_final <= cost_init:
-                identifiable = _identifiable_focals(jac(sol.x), sol.x, cancel_event)
-                ratios = sol.x / orig_x0
+            if np.all(np.isfinite(sol_x)) and cost_final <= cost_init:
+                identifiable = _identifiable_focals(jac(sol_x), sol_x, cancel_event)
+                ratios = sol_x / orig_x0
                 accepted = identifiable & (ratios >= min_focal_ratio) & (ratios <= max_focal_ratio)
-                candidate = np.where(accepted, sol.x, orig_x0)
+                candidate = np.where(accepted, sol_x, orig_x0)
                 if robust_objective(fun(candidate)) <= cost_init:
                     for local_i in np.flatnonzero(accepted):
                         cameras[obs_free_cams[local_i]].scale_focal(float(ratios[local_i]))
@@ -1140,6 +1233,16 @@ def _looks_like_pure_rotation(
     p1_inl: np.ndarray, p2_inl: np.ndarray, r_est: np.ndarray, thresh_norm: float,
 ) -> bool:
     """Fast pre-screen for zero-baseline / tiny-parallax pairs before expensive RANSAC homography."""
+    accel = get_sfm_accel()
+    if accel is not None:
+        return bool(
+            accel.looks_like_pure_rotation(
+                np.ascontiguousarray(p1_inl, dtype=np.float64),
+                np.ascontiguousarray(p2_inl, dtype=np.float64),
+                np.ascontiguousarray(r_est, dtype=np.float64),
+                float(thresh_norm),
+            )
+        )
     n = p1_inl.shape[0]
     if n < 8:
         return True
@@ -1345,32 +1448,91 @@ def estimate_relative_poses(
         if gpu_resolved
         else valid_indices
     )
-    results = map_ordered(worker, remaining_indices, workers=max_workers, chunk_size=64)
-    done_offset = len(gpu_resolved)
-    for done, result in enumerate(results, 1 + done_offset):
-        p_idx, r_mat, t_vec, inl, is_pure_rot, e_mat, h_mat, source = result
-        pair = pairs[p_idx]
-        reused += source == "stored"
-        if source == "retry":
-            retried += 1
-            if retry_example is None:
-                retry_example = (images[pair.idx1].name, images[pair.idx2].name)
-        now = perf_counter()
-        if progress is not None and now >= next_report:
-            progress(f"[sfm] estimated relative poses for {done}/{len(valid_indices)} pairs")
-            next_report = now + 2.0
-        if r_mat is None or inl is None:
-            pair.valid = False
-            continue
-        pair.rel_rotation = r_mat
-        pair.rel_translation = t_vec
-        pair.is_pure_rotation = bool(is_pure_rot)
-        pair.inliers = inl
-        pair.has_verified_geometry = True
-        pair.E = e_mat
-        pair.H = h_mat
-        if is_pure_rot:
-            pair.config = int(TwoViewConfig.PANORAMIC)
+    accel = get_sfm_accel()
+    if (
+        accel is not None
+        and remaining_indices
+        and cv2.findEssentialMat is _ORIG_FIND_ESSENTIAL_MAT
+        and cv2.findHomography is not None
+    ):
+        check_cancelled(cancel_event)
+        min_focals = [max(cam.min_focal, 1.0) for cam in cameras]
+        img_cams = [im.camera_idx for im in images]
+        pair_jobs = []
+        for p_idx in remaining_indices:
+            pair = pairs[p_idx]
+            raw_corr = pair.inliers if pair.has_verified_geometry and pair.inliers.size else pair.matches
+            min_f = min(min_focals[img_cams[pair.idx1]], min_focals[img_cams[pair.idx2]])
+            thresh = max_epipolar_error_px / max(min_f, 1.0)
+            stored_e = (
+                np.ascontiguousarray(pair.E, dtype=np.float64)
+                if (
+                    pair.config == int(TwoViewConfig.CALIBRATED)
+                    and pair.has_verified_geometry
+                    and pair.E is not None
+                    and pair.E.shape == (3, 3)
+                    and np.all(np.isfinite(pair.E))
+                )
+                else None
+            )
+            pair_jobs.append((
+                p_idx,
+                pair.idx1,
+                pair.idx2,
+                int(pair.config),
+                np.asarray(raw_corr, dtype=np.int32),
+                float(thresh),
+                stored_e,
+            ))
+        cpp_res = accel.estimate_relative_poses_batch(
+            [np.asarray(xy, dtype=np.float64) for xy in undist_xy],
+            [np.asarray(v, dtype=np.uint8) for v in undist_valid],
+            pair_jobs,
+            int(min_inlier_num),
+        )
+        for p_idx, item in zip(remaining_indices, cpp_res):
+            pair = pairs[p_idx]
+            if item is None:
+                pair.valid = False
+                continue
+            _, is_pure_rot, r_mat, t_vec, e_mat, h_mat, inl, used_stored = item
+            reused += int(bool(used_stored))
+            pair.rel_rotation = r_mat
+            pair.rel_translation = t_vec
+            pair.is_pure_rotation = bool(is_pure_rot)
+            pair.inliers = inl
+            pair.has_verified_geometry = True
+            pair.E = e_mat
+            pair.H = h_mat
+            if is_pure_rot:
+                pair.config = int(TwoViewConfig.PANORAMIC)
+    else:
+        results = map_ordered(worker, remaining_indices, workers=max_workers, chunk_size=64)
+        done_offset = len(gpu_resolved)
+        for done, result in enumerate(results, 1 + done_offset):
+            p_idx, r_mat, t_vec, inl, is_pure_rot, e_mat, h_mat, source = result
+            pair = pairs[p_idx]
+            reused += source == "stored"
+            if source == "retry":
+                retried += 1
+                if retry_example is None:
+                    retry_example = (images[pair.idx1].name, images[pair.idx2].name)
+            now = perf_counter()
+            if progress is not None and now >= next_report:
+                progress(f"[sfm] estimated relative poses for {done}/{len(valid_indices)} pairs")
+                next_report = now + 2.0
+            if r_mat is None or inl is None:
+                pair.valid = False
+                continue
+            pair.rel_rotation = r_mat
+            pair.rel_translation = t_vec
+            pair.is_pure_rotation = bool(is_pure_rot)
+            pair.inliers = inl
+            pair.has_verified_geometry = True
+            pair.E = e_mat
+            pair.H = h_mat
+            if is_pure_rot:
+                pair.config = int(TwoViewConfig.PANORAMIC)
 
     if progress is not None:
         progress(f"[sfm] relative poses reused validated essential matrices for {reused}/{len(valid_indices)} pairs")
