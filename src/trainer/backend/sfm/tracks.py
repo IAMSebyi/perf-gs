@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 from scipy.sparse import csr_matrix
 
+from trainer.backend.sfm._native import get_sfm_accel
 from trainer.backend.sfm.bundle_adjustment import colmap_project_points
 from trainer.backend.sfm.colmap_io import SfMCamera, SfMPair
 from trainer.backend.sfm.graph import bipartite_components, undirected_components
@@ -349,6 +350,32 @@ def establish_tracks(
     to their best supported views rather than discarded.
     """
     num_images = len(keypoints)
+    accel = get_sfm_accel()
+    if accel is not None:
+        kp_f64 = [np.asarray(kp, dtype=np.float64) for kp in keypoints]
+        valid_pairs = [
+            (pair.idx1, pair.idx2, np.asarray(pair.inliers, dtype=np.int32))
+            for pair in pairs
+            if (
+                pair.valid
+                and pair.inliers.shape[0] > 0
+                and not pair.is_pure_rotation
+                and not (pair.rel_rotation is not None and pair.rel_translation is None)
+                and registered_mask[pair.idx1]
+                and registered_mask[pair.idx2]
+            )
+        ]
+        if not valid_pairs:
+            return _empty_track_set()
+        off_arr, img_arr, feat_arr = accel.establish_tracks(
+            kp_f64,
+            valid_pairs,
+            float(thres_inconsistency_px),
+            int(min_num_view_per_track),
+            int(max_num_view_per_track),
+        )
+        return TrackSet(offsets=off_arr, image_indices=img_arr, feature_indices=feat_arr)
+
     kp_offsets = np.zeros(num_images + 1, dtype=np.int64)
     for i, kp in enumerate(keypoints):
         kp_offsets[i + 1] = kp_offsets[i] + kp.shape[0]
@@ -482,6 +509,25 @@ def filter_tracks_by_angle(
     """Filter track observations failing cheirality or exceeding max_angle_error_deg."""
     if tracks.num_tracks == 0:
         return _empty_track_set(), np.zeros((0, 3), dtype=np.float64), 0
+
+    accel = get_sfm_accel()
+    if accel is not None:
+        off_arr, img_arr, feat_arr, pts_arr, n_filtered = accel.filter_tracks_by_angle(
+            np.ascontiguousarray(tracks.offsets, dtype=np.int64),
+            np.ascontiguousarray(tracks.image_indices, dtype=np.int32),
+            np.ascontiguousarray(tracks.feature_indices, dtype=np.int32),
+            np.ascontiguousarray(cam_rotations, dtype=np.float64),
+            np.ascontiguousarray(cam_centers, dtype=np.float64),
+            [np.asarray(r, dtype=np.float64) for r in undistorted_cam_rays],
+            np.ascontiguousarray(pt_positions, dtype=np.float64),
+            float(max_angle_error_deg),
+            int(min_num_view_per_track),
+        )
+        return (
+            TrackSet(offsets=off_arr, image_indices=img_arr, feature_indices=feat_arr),
+            pts_arr,
+            int(n_filtered),
+        )
 
     pt_ids = tracks.track_ids_per_observation()
     imgs = tracks.image_indices
@@ -649,6 +695,22 @@ def filter_tracks_triangulation_angle(
     if n_tracks == 0:
         return _empty_track_set(), np.zeros((0, 3), dtype=np.float64), 0
 
+    accel = get_sfm_accel()
+    if accel is not None:
+        off_arr, img_arr, feat_arr, pts_arr, removed = accel.filter_tracks_triangulation_angle(
+            np.ascontiguousarray(tracks.offsets, dtype=np.int64),
+            np.ascontiguousarray(tracks.image_indices, dtype=np.int32),
+            np.ascontiguousarray(tracks.feature_indices, dtype=np.int32),
+            np.ascontiguousarray(cam_centers, dtype=np.float64),
+            np.ascontiguousarray(pt_positions, dtype=np.float64),
+            float(min_triangulation_angle_deg),
+        )
+        return (
+            TrackSet(offsets=off_arr, image_indices=img_arr, feature_indices=feat_arr),
+            pts_arr,
+            int(removed),
+        )
+
     pt_ids = tracks.track_ids_per_observation()
     vecs = pt_positions[pt_ids] - cam_centers[tracks.image_indices]
     norms = np.linalg.norm(vecs, axis=1)
@@ -761,6 +823,23 @@ def compact_supported_views_and_tracks(
         if pt_positions is None
         else pt_positions
     )
+    accel = get_sfm_accel()
+    if accel is not None:
+        reg_u8, off_arr, img_arr, feat_arr, pts_arr = accel.compact_supported_views_and_tracks(
+            int(num_images),
+            np.ascontiguousarray(registered_mask, dtype=np.uint8),
+            np.ascontiguousarray(tracks.offsets, dtype=np.int64),
+            np.ascontiguousarray(tracks.image_indices, dtype=np.int32),
+            np.ascontiguousarray(tracks.feature_indices, dtype=np.int32),
+            np.ascontiguousarray(pts_in, dtype=np.float64),
+            max(1, int(min_view_observations)),
+            max(2, int(min_num_view_per_track)),
+        )
+        return (
+            reg_u8.astype(bool),
+            TrackSet(offsets=off_arr, image_indices=img_arr, feature_indices=feat_arr),
+            (None if pt_positions is None else pts_arr),
+        )
     reg, cur_tracks, cur_pts = prune_weakly_connected_images(
         num_images,
         registered_mask,
@@ -822,6 +901,19 @@ def _midpoint_from_rays(
     ``(points, valid)`` where a group is valid when its normal matrix is well conditioned
     and at least two observations see the solution in front of their camera.
     """
+    accel = get_sfm_accel()
+    if accel is not None and num_groups > 0 and group_ids.shape[0] > 0:
+        pts_cpp, ok_u8 = accel.optimize_track_midpoint_rays(
+            np.ascontiguousarray(group_ids, dtype=np.int64),
+            int(num_groups),
+            np.ascontiguousarray(world_rays, dtype=np.float64),
+            np.ascontiguousarray(obs_centers, dtype=np.float64),
+            np.ones(group_ids.shape[0], dtype=np.float64)
+            if weights is None
+            else np.ascontiguousarray(weights, dtype=np.float64),
+        )
+        return pts_cpp, ok_u8.astype(bool, copy=False)
+
     p_mats = np.eye(3, dtype=np.float64)[None, :, :] - world_rays[:, :, None] * world_rays[:, None, :]
     if weights is not None:
         p_mats = p_mats * weights[:, None, None]
@@ -1063,41 +1155,60 @@ def complete_tracks(
     if pool_valid_mask is not None:
         obs_ok &= np.asarray(pool_valid_mask, dtype=bool)
 
-    # Map surviving tracks back to their pool track through the first observation.
-    stride = int(max(feats.max(), tracks.feature_indices.max(initial=0))) + 1
-    pool_keys = imgs.astype(np.int64) * stride + feats
-    sorter = np.argsort(pool_keys, kind="stable")
-    sorted_keys = pool_keys[sorter]
-    first_obs = tracks.offsets[:-1]
-    survivor_keys = (
-        tracks.image_indices[first_obs].astype(np.int64) * stride
-        + tracks.feature_indices[first_obs]
-    )
-    where = np.minimum(np.searchsorted(sorted_keys, survivor_keys), sorted_keys.size - 1)
-    matched = sorted_keys[where] == survivor_keys
-    survivor_pool_ids = pool_ids[sorter[where[matched]]]
-
-    points = np.zeros((n_pool, 3), dtype=np.float64)
-    has_point = np.zeros(n_pool, dtype=bool)
-    is_survivor = np.zeros(n_pool, dtype=bool)
-    points[survivor_pool_ids] = pt_positions[matched]
-    has_point[survivor_pool_ids] = True
-    is_survivor[survivor_pool_ids] = True
-
     use_distorted_px = (
         pool_px is not None
         and cameras is not None
         and image_camera_indices is not None
     )
+    accel = get_sfm_accel()
+    world_rays: np.ndarray | None = None
+    if accel is not None and gpu_eval is not None and use_distorted_px:
+        points, is_surv_u8, world_rays = accel.complete_tracks_prepare(
+            np.ascontiguousarray(pool.offsets, dtype=np.int64),
+            np.ascontiguousarray(imgs, dtype=np.int32),
+            np.ascontiguousarray(feats, dtype=np.int32),
+            np.ascontiguousarray(tracks.offsets, dtype=np.int64),
+            np.ascontiguousarray(tracks.image_indices, dtype=np.int32),
+            np.ascontiguousarray(tracks.feature_indices, dtype=np.int32),
+            np.ascontiguousarray(pt_positions, dtype=np.float64),
+            np.ascontiguousarray(pool_norm_xy, dtype=np.float64),
+            np.ascontiguousarray(obs_ok, dtype=np.uint8),
+            np.ascontiguousarray(cam_rotations, dtype=np.float64),
+        )
+        is_survivor = is_surv_u8.astype(bool, copy=False)
+        has_point = is_survivor.copy()
+    else:
+        # Map surviving tracks back to their pool track through the first observation.
+        stride = int(max(feats.max(), tracks.feature_indices.max(initial=0))) + 1
+        pool_keys = imgs.astype(np.int64) * stride + feats
+        sorter = np.argsort(pool_keys, kind="stable")
+        sorted_keys = pool_keys[sorter]
+        first_obs = tracks.offsets[:-1]
+        survivor_keys = (
+            tracks.image_indices[first_obs].astype(np.int64) * stride
+            + tracks.feature_indices[first_obs]
+        )
+        where = np.minimum(np.searchsorted(sorted_keys, survivor_keys), sorted_keys.size - 1)
+        matched = sorted_keys[where] == survivor_keys
+        survivor_pool_ids = pool_ids[sorter[where[matched]]]
+
+        points = np.zeros((n_pool, 3), dtype=np.float64)
+        has_point = np.zeros(n_pool, dtype=bool)
+        is_survivor = np.zeros(n_pool, dtype=bool)
+        points[survivor_pool_ids] = pt_positions[matched]
+        has_point[survivor_pool_ids] = True
+        is_survivor[survivor_pool_ids] = True
+
     if gpu_eval is not None and use_distorted_px:
         assert pool_px is not None and cameras is not None and image_camera_indices is not None
-        if np.any(~is_survivor):
-            safe_norm = np.where(obs_ok[:, None], pool_norm_xy, 0.0)
-            rays_cam = np.column_stack([safe_norm, np.ones(pool_norm_xy.shape[0])])
-            rays_cam /= np.linalg.norm(rays_cam, axis=1, keepdims=True)
-            world_rays = np.einsum("kji,kj->ki", cam_rotations[imgs], rays_cam)
-        else:
-            world_rays = np.zeros((imgs.shape[0], 3), dtype=np.float64)
+        if world_rays is None:
+            if np.any(~is_survivor):
+                safe_norm = np.where(obs_ok[:, None], pool_norm_xy, 0.0)
+                rays_cam = np.column_stack([safe_norm, np.ones(pool_norm_xy.shape[0])])
+                rays_cam /= np.linalg.norm(rays_cam, axis=1, keepdims=True)
+                world_rays = np.einsum("kji,kj->ki", cam_rotations[imgs], rays_cam)
+            else:
+                world_rays = np.zeros((imgs.shape[0], 3), dtype=np.float64)
         points, err_sq = gpu_eval.complete_tracks_gpu(
             pool_offsets=pool.offsets,
             pool_images=imgs,
@@ -1181,6 +1292,18 @@ def complete_tracks(
             weights = np.where(np.isfinite(err_px), 1.0 / (1.0 + (err_px / max_error_px) ** 2), 0.0)
             triangulate(weights, candidates)
         keep_obs = reprojection_error_px() <= max_error_px
+
+    accel = get_sfm_accel()
+    if accel is not None:
+        off_arr, img_arr, feat_arr, out_pts = accel.complete_tracks_pack(
+            np.ascontiguousarray(pool.offsets, dtype=np.int64),
+            np.ascontiguousarray(imgs, dtype=np.int32),
+            np.ascontiguousarray(feats, dtype=np.int32),
+            np.ascontiguousarray(points, dtype=np.float64),
+            np.ascontiguousarray(keep_obs, dtype=np.uint8),
+            int(min_num_view_per_track),
+        )
+        return TrackSet(offsets=off_arr, image_indices=img_arr, feature_indices=feat_arr), out_pts
 
     counts = np.bincount(pool_ids[keep_obs], minlength=n_pool)
     keep_track = counts >= min_num_view_per_track
