@@ -10,8 +10,9 @@ import shutil
 import struct
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from threading import Event, Lock
 
@@ -34,6 +35,7 @@ from trainer.backend.sfm.colmap_io import (
     SparseImageRecord,
     SparsePoint3DRecord,
     read_colmap_sparse,
+    safe_image_path,
 )
 from trainer.backend.sfm.view_graph import undistort_keypoints_with_validity
 
@@ -119,16 +121,17 @@ class GpuImageUndistorter(ComputePass):
                 padded = np.zeros(bufs.capacity, dtype=np.uint32)
                 padded[:total] = flat_in
                 bufs.src_pixels.copy_from_numpy(padded)
-            with self._commands.recording("sfm_image_undistort"):
-                self._dispatch(
-                    self._k.undistort_rgba8,
-                    "sfm_image_undistort",
-                    thread_count=linear_thread_count_256(total),
-                    src_pixels=bufs.src_pixels.storage,
-                    dst_pixels=bufs.dst_pixels.storage,
-                    params=params,
-                )
-            self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
+        with self._commands.recording("sfm_image_undistort"):
+            self._dispatch(
+                self._k.undistort_rgba8,
+                "sfm_image_undistort",
+                thread_count=linear_thread_count_256(total),
+                src_pixels=bufs.src_pixels.storage,
+                dst_pixels=bufs.dst_pixels.storage,
+                params=params,
+            )
+        self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
+        with self._commands.runtime.gpu_lock:
             raw_out = bufs.dst_pixels.to_numpy()[:total]
         bgra = raw_out.view(np.uint8).reshape(h, w, 4)
         if channels == 1:
@@ -275,21 +278,13 @@ def _materialize_remap_pair(spec: _CameraUndistortSpec) -> tuple[np.ndarray, np.
     )
 
 
-def _safe_rel_image_path(root: Path, rel_name: str) -> Path:
-    rel = Path(rel_name)
-    path = root / rel
-    if rel.is_absolute() or ".." in rel.parts or not path.resolve().is_relative_to(root):
-        raise ValueError(f"image path escapes image root: {rel_name}")
-    return path
-
-
 def _probe_image_dimensions(path: Path) -> tuple[int, int]:
     if not path.is_file():
         raise FileNotFoundError(f"source image not found: {path}")
     try:
         with Image.open(path) as pil_im:
             return int(pil_im.width), int(pil_im.height)
-    except Exception:
+    except (OSError, ValueError):
         arr = _read_image_any_path(path)
         return int(arr.shape[1]), int(arr.shape[0])
 
@@ -698,8 +693,13 @@ def undistort_sparse_model(
 
     gpu_undistorter: GpuImageUndistorter | None = None
     if gpu_device is not None and has_gpu_work:
-        rt = GpuRuntime(gpu_device, gpu_lock=gpu_lock)
-        gpu_undistorter = GpuImageUndistorter(CommandRecorder(rt), KernelLibrary(gpu_device))
+        try:
+            rt = GpuRuntime(gpu_device, gpu_lock=gpu_lock)
+            gpu_undistorter = GpuImageUndistorter(CommandRecorder(rt), KernelLibrary(gpu_device))
+        except BaseException:
+            if owned_device:
+                gpu_device.close()
+            raise
 
     def process_cpu_image(
         item: tuple[int, SparseImageRecord],
@@ -708,8 +708,8 @@ def undistort_sparse_model(
     ) -> None:
         im_pos, im = item
         check_cancelled(cancel_event)
-        src_path = _safe_rel_image_path(img_root, im.name)
-        dst_path = _safe_rel_image_path(out_images, im.name)
+        src_path = safe_image_path(img_root, im.name)
+        dst_path = safe_image_path(out_images, im.name)
         expected = (spec.new_camera.width, spec.new_camera.height)
         if spec.is_identity:
             if sampled_rgb is not None and np.any(im.point3d_ids >= 0):
@@ -821,8 +821,8 @@ def undistort_sparse_model(
                             decode_sem.release()
                             return None
                         check_cancelled(cancel_event)
-                        src_path = _safe_rel_image_path(img_root, im.name)
-                        dst_path = _safe_rel_image_path(out_images, im.name)
+                        src_path = safe_image_path(img_root, im.name)
+                        dst_path = safe_image_path(out_images, im.name)
                         raw = _read_image_any_path(src_path)
                         actual_w, actual_h = int(raw.shape[1]), int(raw.shape[0])
                         if (actual_w, actual_h) != (_ew, _eh):
@@ -853,37 +853,52 @@ def undistort_sparse_model(
                     ):
                         writer_futs = [write_pool.submit(writer_loop) for _ in range(pool_workers)]
                         try:
-                            dec_futs = [decode_pool.submit(decode_one, item) for item in group_imgs]
-                            for fut in as_completed(dec_futs):
-                                if write_errors:
-                                    raise write_errors[0]
-                                decoded = fut.result()
-                                if decoded is None:
-                                    continue
-                                dst_path, raw_fallback, packed = decoded
-                                try:
-                                    if packed is not None:
-                                        packed_u32, ch = packed
-                                        out_img = gpu_undistorter.undistort_uint8(
-                                            packed_u32, spec, ch
-                                        )
-                                    else:
-                                        assert raw_fallback is not None
-                                        if cpu_fallback_maps is None:
-                                            cpu_fallback_maps = _materialize_remap_pair(spec)
-                                        out_img = cv2.remap(
-                                            raw_fallback,
-                                            cpu_fallback_maps[0],
-                                            cpu_fallback_maps[1],
-                                            interpolation=cv2.INTER_LINEAR,
-                                            borderMode=cv2.BORDER_CONSTANT,
-                                        )
-                                finally:
-                                    decode_sem.release()
-                                write_q.put((dst_path, out_img))
-                                check_cancelled(cancel_event)
-                                done_imgs += 1
-                                log(f"[undistort] processed image [{done_imgs}/{total_units}]")
+                            pending_items = iter(group_imgs)
+                            dec_futs = {
+                                decode_pool.submit(decode_one, item)
+                                for item in islice(pending_items, decode_workers)
+                            }
+                            while dec_futs:
+                                done, dec_futs = wait(dec_futs, return_when=FIRST_COMPLETED)
+                                while done:
+                                    fut = done.pop()
+                                    if write_errors:
+                                        raise write_errors[0]
+                                    decoded = fut.result()
+                                    del fut
+                                    next_item = next(pending_items, None)
+                                    if next_item is not None:
+                                        dec_futs.add(decode_pool.submit(decode_one, next_item))
+                                    if decoded is None:
+                                        check_cancelled(cancel_event)
+                                        continue
+                                    dst_path, raw_fallback, packed = decoded
+                                    try:
+                                        if packed is not None:
+                                            packed_u32, ch = packed
+                                            out_img = gpu_undistorter.undistort_uint8(
+                                                packed_u32, spec, ch
+                                            )
+                                            del packed_u32
+                                        else:
+                                            assert raw_fallback is not None
+                                            if cpu_fallback_maps is None:
+                                                cpu_fallback_maps = _materialize_remap_pair(spec)
+                                            out_img = cv2.remap(
+                                                raw_fallback,
+                                                cpu_fallback_maps[0],
+                                                cpu_fallback_maps[1],
+                                                interpolation=cv2.INTER_LINEAR,
+                                                borderMode=cv2.BORDER_CONSTANT,
+                                            )
+                                    finally:
+                                        decode_sem.release()
+                                    write_q.put((dst_path, out_img))
+                                    del decoded, packed, raw_fallback, out_img
+                                    check_cancelled(cancel_event)
+                                    done_imgs += 1
+                                    log(f"[undistort] processed image [{done_imgs}/{total_units}]")
+                                del done
                         finally:
                             abort_ev.set()
                             for _ in range(pool_workers):

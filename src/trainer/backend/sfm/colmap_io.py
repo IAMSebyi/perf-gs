@@ -14,7 +14,7 @@ import sqlite3
 import struct
 from dataclasses import dataclass, field
 from enum import IntEnum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import Event
 from typing import BinaryIO
 
@@ -239,18 +239,6 @@ class ColmapSparseModel:
     cameras: dict[int, SparseCameraRecord]
     images: list[SparseImageRecord]
     points3d: list[SparsePoint3DRecord]
-
-
-def _blob_to_matrix(blob: bytes | None, rows: int, cols: int, dtype: str | np.dtype) -> np.ndarray | None:
-    if blob is None or rows <= 0 or cols <= 0:
-        return None
-    if not isinstance(blob, (bytes, bytearray, memoryview)):
-        return None
-    dt = dtype if isinstance(dtype, np.dtype) else np.dtype(dtype)
-    expected_bytes = int(rows) * int(cols) * int(dt.itemsize)
-    if len(blob) != expected_bytes:
-        return None
-    return np.frombuffer(blob, dtype=dt).reshape(rows, cols).copy()
 
 
 def _blob_to_matrix_view(blob: bytes | None, rows: int, cols: int, dt: np.dtype) -> np.ndarray | None:
@@ -690,6 +678,20 @@ def _gather_keypoints_2d(
     return flat[img_offsets[image_indices] + feature_indices.astype(np.int64)]
 
 
+def safe_image_path(root: Path | None, name: str) -> Path:
+    relative = Path(name)
+    windows = PureWindowsPath(name)
+    if relative.is_absolute() or windows.drive or windows.root or ".." in windows.parts or ".." in relative.parts:
+        raise ValueError(f"image path escapes image root: {name}")
+    if root is None:
+        return relative
+    root = root.resolve()
+    path = root / relative
+    if not path.resolve().is_relative_to(root):
+        raise ValueError(f"image path escapes image root: {name}")
+    return path
+
+
 def _sample_point_colors(
     image_dir: Path | None,
     images: list[SfMImage],
@@ -718,7 +720,7 @@ def _sample_point_colors(
         img_idx = int(u_img)
         if not registered_mask[img_idx]:
             continue
-        img_path = image_dir / images[img_idx].name
+        img_path = safe_image_path(image_dir, images[img_idx].name)
         bgr = cv2.imread(str(img_path), flags)
         if bgr is None and img_path.is_file():
             bgr = cv2.imdecode(np.fromfile(img_path, dtype=np.uint8), flags)
@@ -828,7 +830,6 @@ def _validate_and_filter_export_tracks(
     # Drop any observation referencing an unregistered image and reject duplicate (img, feat) pairs.
     reg_obs = registered_mask[imgs]
     kp_offsets = np.zeros(num_images + 1, dtype=np.int64)
-    np.cumsum(kp_offsets[0:0], out=kp_offsets[0:0])
     np.cumsum(kp_lens, out=kp_offsets[1:])
     global_kp_id = kp_offsets[imgs] + feats.astype(np.int64)
 
@@ -868,6 +869,19 @@ def _validate_and_filter_export_tracks(
     )
 
 
+def _validate_registered_image_paths(
+    images: list[SfMImage],
+    reg_mask: np.ndarray,
+    image_dir: str | Path | None,
+) -> None:
+    if reg_mask.shape != (len(images),):
+        return
+    root = Path(image_dir) if image_dir is not None else None
+    for idx, image in enumerate(images):
+        if reg_mask[idx]:
+            safe_image_path(root, image.name)
+
+
 def build_colmap_sparse_model(
     *,
     cameras: list[SfMCamera],
@@ -887,6 +901,7 @@ def build_colmap_sparse_model(
     """Build a referentially-validated ColmapSparseModel in memory."""
     num_imgs = len(images)
     reg_mask = np.asarray(registered_mask, dtype=bool)
+    _validate_registered_image_paths(images, reg_mask, image_dir)
     quats = np.asarray(cam_quats, dtype=np.float64)
     trans = np.asarray(cam_translations, dtype=np.float64)
     pts = np.asarray(pt_positions, dtype=np.float64)
@@ -1032,6 +1047,7 @@ def write_colmap_sparse(
     """Write referentially-validated COLMAP binary (and optional text) sparse model files."""
     num_imgs = len(images)
     reg_mask = np.asarray(registered_mask, dtype=bool)
+    _validate_registered_image_paths(images, reg_mask, image_dir)
     quats = np.asarray(cam_quats, dtype=np.float64)
     trans = np.asarray(cam_translations, dtype=np.float64)
     pts = np.asarray(pt_positions, dtype=np.float64)

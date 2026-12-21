@@ -867,5 +867,3 @@ def _baseline_views(num_images: int, pairs: list[SfMPair]) -> np.ndarray:
         ):
             mask[pair.idx1] = mask[pair.idx2] = True
     return mask
-
-
