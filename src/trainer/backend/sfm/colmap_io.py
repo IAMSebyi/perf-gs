@@ -21,6 +21,7 @@ from typing import BinaryIO
 import cv2
 import numpy as np
 
+from trainer.backend.sfm._native import get_sfm_accel
 from trainer.backend.sfm.bundle_adjustment import (
     CAMERA_MODEL_PARAM_COUNTS,
     CameraModelId,
@@ -449,160 +450,175 @@ def _read_colmap_database(
                 )
             )
 
-        keypoints: list[np.ndarray] = [np.zeros((0, 2), dtype=np.float64) for _ in images]
-        kp_finite: list[np.ndarray | None] = [None for _ in images]
-        kp_counts: list[int] = [0 for _ in images]
-        kp_loaded: list[bool] = [False for _ in images]
-
-        def _load_image_keypoints(orig_img_id: int, r_int: int, c_int: int, data_blob: bytes | None) -> None:
-            img_idx = img_id_to_idx.get(orig_img_id)
-            if img_idx is None:
-                return
-            if r_int <= 0:
-                kp_loaded[img_idx] = True
-                return
-            if c_int not in (2, 4, 6):
-                raise ValueError(
-                    f"keypoints row for image_id {orig_img_id} has invalid column count {c_int}; "
-                    f"expected 2, 4, or 6"
-                )
-            mat = _blob_to_matrix_view(data_blob, r_int, c_int, _DTYPE_F4)
-            if mat is None:
-                raise ValueError(
-                    f"keypoints blob for image_id {orig_img_id} does not match ({r_int}, {c_int}) float32"
-                )
-            xy = mat[:, :2].astype(np.float64)
-            keypoints[img_idx] = xy
-            kp_counts[img_idx] = r_int
-            kp_loaded[img_idx] = True
-            fin_mask = np.all(np.isfinite(xy), axis=1)
-            kp_finite[img_idx] = None if bool(fin_mask.all()) else fin_mask
-
-        if not first_pair_only:
-            for orig_img_id, rows, cols, data_blob in con.execute(
+        accel = get_sfm_accel()
+        if accel is not None and not first_pair_only:
+            check_cancelled(cancel_event)
+            orig_img_ids = np.array([im.orig_image_id for im in images], dtype=np.int64)
+            cam_prior_per_img = np.array(
+                [1 if cameras[im.camera_idx].has_prior_focal_length else 0 for im in images],
+                dtype=np.uint8,
+            )
+            kp_rows = con.execute(
                 "SELECT image_id, rows, cols, data FROM keypoints"
-            ):
-                check_cancelled(cancel_event)
-                _load_image_keypoints(
-                    int(orig_img_id), 0 if rows is None else int(rows),
-                    0 if cols is None else int(cols), data_blob,
-                )
-
-        def _ensure_kp_loaded(img_idx: int) -> None:
-            if kp_loaded[img_idx]:
-                return
-            orig_id = images[img_idx].orig_image_id
-            row = con.execute(
-                "SELECT rows, cols, data FROM keypoints WHERE image_id = ?", (orig_id,)
-            ).fetchone()
-            if row is None:
-                kp_loaded[img_idx] = True
-                return
-            _load_image_keypoints(
-                orig_id, 0 if row[0] is None else int(row[0]),
-                0 if row[1] is None else int(row[1]), row[2],
-            )
-
-        pairs: list[SfMPair] = []
-        raw_counts: dict[int, int] = {}
-        if "matches" in tables and not first_pair_only:
-            for pid, rows in con.execute(
-                "SELECT pair_id, rows FROM matches WHERE rows >= ? AND cols = 2",
-                (min_num_inliers,),
-            ):
-                raw_counts[int(pid)] = int(rows)
-
-        handled_pids: set[int] = set()
-        if "two_view_geometries" in tables:
-            tvg_sql = (
-                "SELECT pair_id, rows, cols, data, config, F, E, H "
-                "FROM two_view_geometries "
-                "WHERE rows >= ? AND cols = 2 AND config NOT IN (0, 1, 7, 8)"
-            )
-            for pid, rows, cols, data_blob, cfg_val, f_blob, e_blob, h_blob in con.execute(
-                tvg_sql, (min_num_inliers,)
-            ):
-                check_cancelled(cancel_event)
-                pid_int = int(pid)
-                orig_id1, orig_id2 = decode_pair_id(pid_int)
-                idx1 = img_id_to_idx.get(orig_id1)
-                idx2 = img_id_to_idx.get(orig_id2)
-                if idx1 is None or idx2 is None or idx1 == idx2:
-                    continue
-                swapped = idx1 > idx2
-                if swapped:
-                    idx1, idx2 = idx2, idx1
-
-                handled_pids.add(pid_int)
-                tvg_u32 = _blob_to_matrix_view(data_blob, int(rows), int(cols), _DTYPE_U4)
-                if tvg_u32 is None or int(tvg_u32.max()) > _INT32_MAX:
-                    continue
-                if swapped:
-                    tvg_u32 = tvg_u32[:, ::-1]
-
-                _ensure_kp_loaded(idx1)
-                _ensure_kp_loaded(idx2)
-                n1 = kp_counts[idx1]
-                n2 = kp_counts[idx2]
-                clean_tvg = _sanitize_correspondences(
-                    tvg_u32, n1, n2, kp_finite[idx1], kp_finite[idx2]
-                )
-                if clean_tvg.shape[0] < min_num_inliers:
-                    continue
-
-                f_mat = _sanitize_3x3(_blob_to_matrix_view(f_blob, 3, 3, _DTYPE_F8))
-                e_mat = _sanitize_3x3(_blob_to_matrix_view(e_blob, 3, 3, _DTYPE_F8))
-                h_mat = _sanitize_3x3(_blob_to_matrix_view(h_blob, 3, 3, _DTYPE_F8))
-                if swapped:
-                    f_mat = None if f_mat is None else f_mat.T.copy()
-                    e_mat = None if e_mat is None else e_mat.T.copy()
-                    h_mat = None
-
-                raw_cnt = max(raw_counts.get(pid_int, 0), clean_tvg.shape[0])
-                pairs.append(
-                    SfMPair(
-                        idx1=idx1,
-                        idx2=idx2,
-                        matches=clean_tvg,
-                        inliers=clean_tvg,
-                        config=int(cfg_val),
-                        F=f_mat,
-                        E=e_mat,
-                        H=h_mat,
-                        rel_rotation=None,
-                        rel_translation=None,
-                        valid=True,
-                        raw_matches=np.zeros((0, 2), dtype=np.int32),
-                        verified_matches=clean_tvg,
-                        has_verified_geometry=True,
-                        is_pure_rotation=False,
-                        raw_match_count=raw_cnt,
-                    )
-                )
-                if first_pair_only:
-                    break
-
-        if "matches" in tables and not (first_pair_only and pairs):
-            need_raw_fallback = first_pair_only or any(
-                pid not in handled_pids for pid in raw_counts
-            )
-            if need_raw_fallback:
-                invalid_tvg_pids: set[int] = set()
-                if "two_view_geometries" in tables:
-                    for (pid_bad,) in con.execute(
-                        "SELECT pair_id FROM two_view_geometries "
-                        "WHERE config IN (0, 1, 7, 8) OR rows IS NULL OR rows < ? OR cols != 2",
-                        (min_num_inliers,),
-                    ):
-                        invalid_tvg_pids.add(int(pid_bad))
-                for pid, rows, cols, data_blob in con.execute(
-                    "SELECT pair_id, rows, cols, data FROM matches WHERE rows >= ? AND cols = 2",
+            ).fetchall()
+            raw_match_counts_rows = (
+                con.execute(
+                    "SELECT pair_id, rows FROM matches WHERE rows >= ? AND cols = 2",
                     (min_num_inliers,),
+                ).fetchall()
+                if "matches" in tables
+                else []
+            )
+            tvg_rows = (
+                con.execute(
+                    "SELECT pair_id, rows, cols, data, config, F, E, H "
+                    "FROM two_view_geometries "
+                    "WHERE rows >= ? AND cols = 2 AND config NOT IN (0, 1, 7, 8)",
+                    (min_num_inliers,),
+                ).fetchall()
+                if "two_view_geometries" in tables
+                else []
+            )
+            invalid_tvg_pids_list: list[int] = []
+            raw_fallback_rows: list = []
+            if "matches" in tables and raw_match_counts_rows:
+                tvg_pids = {int(r[0]) for r in tvg_rows}
+                missing_pids = [
+                    int(pid) for pid, _ in raw_match_counts_rows if int(pid) not in tvg_pids
+                ]
+                if missing_pids:
+                    need_raw_fallback = True
+                    if "two_view_geometries" in tables:
+                        invalid_tvg_pids_list = [
+                            int(r[0])
+                            for r in con.execute(
+                                "SELECT pair_id FROM two_view_geometries "
+                                "WHERE config IN (0, 1, 7, 8) OR rows IS NULL "
+                                "OR rows < ? OR cols != 2",
+                                (min_num_inliers,),
+                            )
+                        ]
+                        inv_set = set(invalid_tvg_pids_list)
+                        need_raw_fallback = any(pid not in inv_set for pid in missing_pids)
+                    if need_raw_fallback:
+                        raw_fallback_rows = con.execute(
+                            "SELECT pair_id, rows, cols, data FROM matches "
+                            "WHERE rows >= ? AND cols = 2",
+                            (min_num_inliers,),
+                        ).fetchall()
+            check_cancelled(cancel_event)
+            keypoints, pairs_cpp = accel.unpack_colmap_db(
+                len(images),
+                orig_img_ids,
+                kp_rows,
+                raw_match_counts_rows,
+                tvg_rows,
+                raw_fallback_rows,
+                invalid_tvg_pids_list,
+                cam_prior_per_img,
+                int(min_num_inliers),
+                False,
+            )
+            pairs = [
+                SfMPair(
+                    idx1=int(idx1),
+                    idx2=int(idx2),
+                    matches=corr,
+                    inliers=corr,
+                    config=int(cfg_val),
+                    F=f_mat,
+                    E=e_mat,
+                    H=h_mat,
+                    rel_rotation=None,
+                    rel_translation=None,
+                    valid=True,
+                    raw_matches=(np.zeros((0, 2), dtype=np.int32) if has_v else corr),
+                    verified_matches=(corr if has_v else np.zeros((0, 2), dtype=np.int32)),
+                    has_verified_geometry=bool(has_v),
+                    is_pure_rotation=False,
+                    raw_match_count=int(raw_cnt),
+                )
+                for idx1, idx2, cfg_val, has_v, raw_cnt, corr, f_mat, e_mat, h_mat in pairs_cpp
+            ]
+        else:
+            keypoints = [np.zeros((0, 2), dtype=np.float64) for _ in images]
+            kp_finite: list[np.ndarray | None] = [None for _ in images]
+            kp_counts: list[int] = [0 for _ in images]
+            kp_loaded: list[bool] = [False for _ in images]
+
+            def _load_image_keypoints(
+                orig_img_id: int, r_int: int, c_int: int, data_blob: bytes | None,
+            ) -> None:
+                img_idx = img_id_to_idx.get(orig_img_id)
+                if img_idx is None:
+                    return
+                if r_int <= 0:
+                    kp_loaded[img_idx] = True
+                    return
+                if c_int not in (2, 4, 6):
+                    raise ValueError(
+                        f"keypoints row for image_id {orig_img_id} has invalid column count {c_int}; "
+                        f"expected 2, 4, or 6"
+                    )
+                mat = _blob_to_matrix_view(data_blob, r_int, c_int, _DTYPE_F4)
+                if mat is None:
+                    raise ValueError(
+                        f"keypoints blob for image_id {orig_img_id} does not match "
+                        f"({r_int}, {c_int}) float32"
+                    )
+                xy = mat[:, :2].astype(np.float64)
+                keypoints[img_idx] = xy
+                kp_counts[img_idx] = r_int
+                kp_loaded[img_idx] = True
+                fin_mask = np.all(np.isfinite(xy), axis=1)
+                kp_finite[img_idx] = None if bool(fin_mask.all()) else fin_mask
+
+            if not first_pair_only:
+                for orig_img_id, rows, cols, data_blob in con.execute(
+                    "SELECT image_id, rows, cols, data FROM keypoints"
+                ):
+                    check_cancelled(cancel_event)
+                    _load_image_keypoints(
+                        int(orig_img_id), 0 if rows is None else int(rows),
+                        0 if cols is None else int(cols), data_blob,
+                    )
+
+            def _ensure_kp_loaded(img_idx: int) -> None:
+                if kp_loaded[img_idx]:
+                    return
+                orig_id = images[img_idx].orig_image_id
+                row = con.execute(
+                    "SELECT rows, cols, data FROM keypoints WHERE image_id = ?", (orig_id,)
+                ).fetchone()
+                if row is None:
+                    kp_loaded[img_idx] = True
+                    return
+                _load_image_keypoints(
+                    orig_id, 0 if row[0] is None else int(row[0]),
+                    0 if row[1] is None else int(row[1]), row[2],
+                )
+
+            pairs = []
+            raw_counts: dict[int, int] = {}
+            if "matches" in tables and not first_pair_only:
+                for pid, rows in con.execute(
+                    "SELECT pair_id, rows FROM matches WHERE rows >= ? AND cols = 2",
+                    (min_num_inliers,),
+                ):
+                    raw_counts[int(pid)] = int(rows)
+
+            handled_pids: set[int] = set()
+            if "two_view_geometries" in tables:
+                tvg_sql = (
+                    "SELECT pair_id, rows, cols, data, config, F, E, H "
+                    "FROM two_view_geometries "
+                    "WHERE rows >= ? AND cols = 2 AND config NOT IN (0, 1, 7, 8)"
+                )
+                for pid, rows, cols, data_blob, cfg_val, f_blob, e_blob, h_blob in con.execute(
+                    tvg_sql, (min_num_inliers,)
                 ):
                     check_cancelled(cancel_event)
                     pid_int = int(pid)
-                    if pid_int in handled_pids or pid_int in invalid_tvg_pids:
-                        continue
                     orig_id1, orig_id2 = decode_pair_id(pid_int)
                     idx1 = img_id_to_idx.get(orig_id1)
                     idx2 = img_id_to_idx.get(orig_id2)
@@ -612,52 +628,131 @@ def _read_colmap_database(
                     if swapped:
                         idx1, idx2 = idx2, idx1
 
-                    raw_u32 = _blob_to_matrix_view(data_blob, int(rows), int(cols), _DTYPE_U4)
-                    if raw_u32 is None or int(raw_u32.max()) > _INT32_MAX:
+                    handled_pids.add(pid_int)
+                    tvg_u32 = _blob_to_matrix_view(data_blob, int(rows), int(cols), _DTYPE_U4)
+                    if tvg_u32 is None or int(tvg_u32.max()) > _INT32_MAX:
                         continue
                     if swapped:
-                        raw_u32 = raw_u32[:, ::-1]
+                        tvg_u32 = tvg_u32[:, ::-1]
 
                     _ensure_kp_loaded(idx1)
                     _ensure_kp_loaded(idx2)
-                    clean_raw = _sanitize_correspondences(
-                        raw_u32, kp_counts[idx1], kp_counts[idx2],
-                        kp_finite[idx1], kp_finite[idx2],
+                    n1 = kp_counts[idx1]
+                    n2 = kp_counts[idx2]
+                    clean_tvg = _sanitize_correspondences(
+                        tvg_u32, n1, n2, kp_finite[idx1], kp_finite[idx2]
                     )
-                    if clean_raw.shape[0] < min_num_inliers:
+                    if clean_tvg.shape[0] < min_num_inliers:
                         continue
 
-                    c1 = cameras[images[idx1].camera_idx]
-                    c2 = cameras[images[idx2].camera_idx]
-                    config = (
-                        int(TwoViewConfig.CALIBRATED)
-                        if (c1.has_prior_focal_length and c2.has_prior_focal_length)
-                        else int(TwoViewConfig.UNCALIBRATED)
-                    )
+                    f_mat = _sanitize_3x3(_blob_to_matrix_view(f_blob, 3, 3, _DTYPE_F8))
+                    e_mat = _sanitize_3x3(_blob_to_matrix_view(e_blob, 3, 3, _DTYPE_F8))
+                    h_mat = _sanitize_3x3(_blob_to_matrix_view(h_blob, 3, 3, _DTYPE_F8))
+                    if swapped:
+                        f_mat = None if f_mat is None else f_mat.T.copy()
+                        e_mat = None if e_mat is None else e_mat.T.copy()
+                        h_mat = None
+
+                    raw_cnt = max(raw_counts.get(pid_int, 0), clean_tvg.shape[0])
                     pairs.append(
                         SfMPair(
                             idx1=idx1,
                             idx2=idx2,
-                            matches=clean_raw,
-                            inliers=clean_raw,
-                            config=config,
-                            F=None,
-                            E=None,
-                            H=None,
+                            matches=clean_tvg,
+                            inliers=clean_tvg,
+                            config=int(cfg_val),
+                            F=f_mat,
+                            E=e_mat,
+                            H=h_mat,
                             rel_rotation=None,
                             rel_translation=None,
                             valid=True,
-                            raw_matches=clean_raw,
-                            verified_matches=np.zeros((0, 2), dtype=np.int32),
-                            has_verified_geometry=False,
+                            raw_matches=np.zeros((0, 2), dtype=np.int32),
+                            verified_matches=clean_tvg,
+                            has_verified_geometry=True,
                             is_pure_rotation=False,
-                            raw_match_count=int(clean_raw.shape[0]),
+                            raw_match_count=raw_cnt,
                         )
                     )
                     if first_pair_only:
                         break
 
-        pairs.sort(key=lambda p: (p.idx1, p.idx2))
+            if "matches" in tables and not (first_pair_only and pairs):
+                need_raw_fallback = first_pair_only or any(
+                    pid not in handled_pids for pid in raw_counts
+                )
+                if need_raw_fallback:
+                    invalid_tvg_pids: set[int] = set()
+                    if "two_view_geometries" in tables:
+                        for (pid_bad,) in con.execute(
+                            "SELECT pair_id FROM two_view_geometries "
+                            "WHERE config IN (0, 1, 7, 8) OR rows IS NULL OR rows < ? OR cols != 2",
+                            (min_num_inliers,),
+                        ):
+                            invalid_tvg_pids.add(int(pid_bad))
+                    for pid, rows, cols, data_blob in con.execute(
+                        "SELECT pair_id, rows, cols, data FROM matches WHERE rows >= ? AND cols = 2",
+                        (min_num_inliers,),
+                    ):
+                        check_cancelled(cancel_event)
+                        pid_int = int(pid)
+                        if pid_int in handled_pids or pid_int in invalid_tvg_pids:
+                            continue
+                        orig_id1, orig_id2 = decode_pair_id(pid_int)
+                        idx1 = img_id_to_idx.get(orig_id1)
+                        idx2 = img_id_to_idx.get(orig_id2)
+                        if idx1 is None or idx2 is None or idx1 == idx2:
+                            continue
+                        swapped = idx1 > idx2
+                        if swapped:
+                            idx1, idx2 = idx2, idx1
+
+                        raw_u32 = _blob_to_matrix_view(data_blob, int(rows), int(cols), _DTYPE_U4)
+                        if raw_u32 is None or int(raw_u32.max()) > _INT32_MAX:
+                            continue
+                        if swapped:
+                            raw_u32 = raw_u32[:, ::-1]
+
+                        _ensure_kp_loaded(idx1)
+                        _ensure_kp_loaded(idx2)
+                        clean_raw = _sanitize_correspondences(
+                            raw_u32, kp_counts[idx1], kp_counts[idx2],
+                            kp_finite[idx1], kp_finite[idx2],
+                        )
+                        if clean_raw.shape[0] < min_num_inliers:
+                            continue
+
+                        c1 = cameras[images[idx1].camera_idx]
+                        c2 = cameras[images[idx2].camera_idx]
+                        config = (
+                            int(TwoViewConfig.CALIBRATED)
+                            if (c1.has_prior_focal_length and c2.has_prior_focal_length)
+                            else int(TwoViewConfig.UNCALIBRATED)
+                        )
+                        pairs.append(
+                            SfMPair(
+                                idx1=idx1,
+                                idx2=idx2,
+                                matches=clean_raw,
+                                inliers=clean_raw,
+                                config=config,
+                                F=None,
+                                E=None,
+                                H=None,
+                                rel_rotation=None,
+                                rel_translation=None,
+                                valid=True,
+                                raw_matches=clean_raw,
+                                verified_matches=np.zeros((0, 2), dtype=np.int32),
+                                has_verified_geometry=False,
+                                is_pure_rotation=False,
+                                raw_match_count=int(clean_raw.shape[0]),
+                            )
+                        )
+                        if first_pair_only:
+                            break
+
+            pairs.sort(key=lambda p: (p.idx1, p.idx2))
     finally:
         con.close()
 
