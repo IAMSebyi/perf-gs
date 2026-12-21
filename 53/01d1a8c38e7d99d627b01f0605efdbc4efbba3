@@ -1,0 +1,23 @@
+MANIFEST.in
+  s_09d093ce3cd3e7::t_414c83ebdf6f28 1
+src/trainer/data/lens_calibration.py
+  s_09d093ce3cd3e7::t_414c83ebdf6f28 64
+src/trainer/data/colmap.py
+  s_09d093ce3cd3e7::t_414c83ebdf6f28 145-146,154,157,160,162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5301d1a8c38e7d99d627b01f0605efdbc4efbba3",
+  "prompts": {},
+  "sessions": {
+    "s_09d093ce3cd3e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2985e-bece-7463-bc2c-a5ca564c426e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
