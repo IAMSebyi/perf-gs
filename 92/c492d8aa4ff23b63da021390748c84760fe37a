@@ -1,0 +1,16 @@
+src/trainer/frontend/reconstruction/database.py
+  h_af746f1f05a814 136-137,139-150,152-155
+tests/test_reconstruction_slang.py
+  h_af746f1f05a814 976-1024
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "92c492d8aa4ff23b63da021390748c84760fe37a",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
