@@ -1,0 +1,18 @@
+shaders/losses/ppisp.slang
+  h_af746f1f05a814 144-145,179-180
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 32,50-52,397-436
+src/trainer/backend/render/ppisp.py
+  h_af746f1f05a814 20-21,44-46,55-70,102,107-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4b9e1dfadb7244e263047e7fa1e016cba0becc35",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
