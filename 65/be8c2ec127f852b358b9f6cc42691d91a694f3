@@ -1,0 +1,28 @@
+native/perf_gs_sfm/CMakeLists.txt
+  h_af746f1f05a814 1-55
+native/perf_gs_sfm/build.py
+  h_af746f1f05a814 1-103
+native/perf_gs_sfm/src/colmap_db_accel.hpp
+  h_af746f1f05a814 1-466
+native/perf_gs_sfm/src/module.cpp
+  h_af746f1f05a814 1-198
+native/perf_gs_sfm/src/tracks_accel.hpp
+  h_af746f1f05a814 1-1675
+native/perf_gs_sfm/src/two_view_accel.hpp
+  h_af746f1f05a814 1-1652
+native/perf_gs_sfm/src/view_graph_accel.hpp
+  h_af746f1f05a814 1-780
+src/trainer/backend/sfm/_native.py
+  h_af746f1f05a814 1-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "65be8c2ec127f852b358b9f6cc42691d91a694f3",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
