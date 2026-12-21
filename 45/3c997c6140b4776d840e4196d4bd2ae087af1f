@@ -1,0 +1,20 @@
+tests/test_stbn.py
+  s_09d093ce3cd3e7::t_7eb990d542324c 556-572
+  s_09d093ce3cd3e7::t_78dc5e6f819734 573-574
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "453c997c6140b4776d840e4196d4bd2ae087af1f",
+  "prompts": {},
+  "sessions": {
+    "s_09d093ce3cd3e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2985e-bece-7463-bc2c-a5ca564c426e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
