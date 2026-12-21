@@ -1,0 +1,14 @@
+src/trainer/backend/sfm/undistort.py
+  h_af746f1f05a814 434-437
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "354cf34ef8c09983550232ea3ee6ac3939ee45cd",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
