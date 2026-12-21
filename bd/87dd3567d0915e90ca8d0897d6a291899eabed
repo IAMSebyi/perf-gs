@@ -1,0 +1,16 @@
+src/trainer/frontend/reconstruction/pipeline.py
+  h_af746f1f05a814 193-206,209-216,218
+src/trainer/frontend/stbn_download.py
+  h_af746f1f05a814 211-224,227-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bd87dd3567d0915e90ca8d0897d6a291899eabed",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
