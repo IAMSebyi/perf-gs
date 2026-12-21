@@ -1,0 +1,16 @@
+src/trainer/frontend/viewer/viewer.py
+  h_af746f1f05a814 284,340,367-390
+tests/test_viewer_camera.py
+  h_af746f1f05a814 219-239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b9de436c8e5d38b38d60c7a7c87ef500f8b55826",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
