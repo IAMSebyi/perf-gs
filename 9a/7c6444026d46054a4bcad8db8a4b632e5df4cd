@@ -1,0 +1,30 @@
+src/trainer/frontend/reconstruction/database.py
+  s_09d093ce3cd3e7::t_cb71bfef5b9430 43-45,54-55
+  s_09d093ce3cd3e7::t_84941e25f1ec1d 20,41-42,46-52,56-70,72-73,79,96-98,142-157
+  s_09d093ce3cd3e7::t_10f25deac91a53 19
+  s_09d093ce3cd3e7::t_33054b926eeb03 158-160
+tests/test_reconstruction_slang.py
+  s_09d093ce3cd3e7::t_123de2225710ae 438
+  s_09d093ce3cd3e7::t_7223b627a10234 573,581-583,591,616,618-619
+  s_09d093ce3cd3e7::t_7eb990d542324c 571-572,574-580,584-590,592-615,617,620-709
+  s_09d093ce3cd3e7::t_cbdf92bd9161ac 710-712
+src/trainer/frontend/reconstruction/pipeline.py
+  s_09d093ce3cd3e7::t_f7d6922c3443a7 20,252,284
+  s_09d093ce3cd3e7::t_84941e25f1ec1d 13,253-254,285-286,359,373,380-381,438,445
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9a7c6444026d46054a4bcad8db8a4b632e5df4cd",
+  "prompts": {},
+  "sessions": {
+    "s_09d093ce3cd3e7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2985e-bece-7463-bc2c-a5ca564c426e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
