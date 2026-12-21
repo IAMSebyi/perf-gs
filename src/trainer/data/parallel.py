@@ -47,16 +47,31 @@ def map_ordered(fn: Callable[[T], R], items: Iterable[T], *,
                 yield pending.popleft().result()
         return
 
-    def _run_chunk(chunk: list[T]) -> list[R]:
-        return [fn(item) for item in chunk]
+    def _run_chunk(chunk: list[T]) -> list[tuple[bool, R | Exception]]:
+        out: list[tuple[bool, R | Exception]] = []
+        for item in chunk:
+            try:
+                out.append((True, fn(item)))
+            except Exception as exc:  # noqa: BLE001
+                out.append((False, exc))
+                break
+        return out
 
     limit = max(1, workers * max(1, lookahead))
     with ThreadPoolExecutor(max_workers=workers,
                             thread_name_prefix="dataload") as pool:
-        pending_chunks: deque[Future[list[R]]] = deque()
+        pending_chunks: deque[Future[list[tuple[bool, R | Exception]]]] = deque()
         for start in range(0, len(items), step):
             pending_chunks.append(pool.submit(_run_chunk, items[start : start + step]))
             if len(pending_chunks) >= limit:
-                yield from pending_chunks.popleft().result()
+                for ok, payload in pending_chunks.popleft().result():
+                    if not ok:
+                        assert isinstance(payload, Exception)
+                        raise payload
+                    yield payload  # type: ignore[misc]
         while pending_chunks:
-            yield from pending_chunks.popleft().result()
+            for ok, payload in pending_chunks.popleft().result():
+                if not ok:
+                    assert isinstance(payload, Exception)
+                    raise payload
+                yield payload  # type: ignore[misc]
