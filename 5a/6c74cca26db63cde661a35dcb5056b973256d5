@@ -1,0 +1,16 @@
+src/trainer/data/colmap.py
+  h_af746f1f05a814 5,357,374-378,386,403,409-413,415
+tests/test_colmap_distortion.py
+  h_af746f1f05a814 346-381
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5a6c74cca26db63cde661a35dcb5056b973256d5",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
