@@ -128,6 +128,7 @@ class ViewGraphVerifier(ComputePass):
             resolved.update(self._verify_batch(
                 cameras, images, pairs, batch, undist_xy, undist_valid,
                 max_epipolar_error_px=max_epipolar_error_px, min_inlier_num=min_inlier_num,
+                cancel_event=cancel_event,
             ))
 
         for index in candidate_indices:
@@ -158,6 +159,7 @@ class ViewGraphVerifier(ComputePass):
         *,
         max_epipolar_error_px: float,
         min_inlier_num: int,
+        cancel_event: Event | None = None,
     ) -> set[int]:
         """Verify candidate pairs with stored E (or verified K2^T F K1) on GPU.
 
@@ -306,6 +308,7 @@ class ViewGraphVerifier(ComputePass):
                 num_pairs=n_jobs,
             )
         self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
+        check_cancelled(cancel_event)
 
         with self._commands.runtime.gpu_lock:
             raw_best = np.frombuffer(b_best.to_numpy().tobytes(), dtype=np.uint32)
@@ -315,6 +318,7 @@ class ViewGraphVerifier(ComputePass):
         masks = raw_mask[:n_matches]
 
         for j, p_idx in enumerate(job_indices):
+            check_cancelled(cancel_event)
             best_b = int(best[j, 0])
             best_cnt = int(best[j, 1])
             if best_cnt < job_required[j]:
