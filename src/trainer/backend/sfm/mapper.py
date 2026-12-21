@@ -568,6 +568,7 @@ class SlangGlobalMapper:
                         cameras=db.cameras,
                         image_camera_indices=image_cam_indices,
                         gpu_eval=track_eval,
+                        cancel_event=cancel_event,
                     )
                     reg_mask, tracks, pt_positions_opt = compact_supported_views_and_tracks(
                         num_images, reg_mask, tracks, pt_positions,
@@ -715,6 +716,7 @@ class SlangGlobalMapper:
                     image_camera_indices=image_cam_indices,
                     target_px=obs_p2d,
                     gpu_eval=track_eval,
+                    cancel_event=cancel_event,
                 )
                 reg_mask, tracks, pt_positions_opt = compact_supported_views_and_tracks(
                     num_images,

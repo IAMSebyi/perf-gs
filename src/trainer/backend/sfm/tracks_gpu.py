@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Sequence
+from threading import Event
 
 import numpy as np
 import slangpy as spy
@@ -20,6 +21,7 @@ from trainer.backend.sfm.buffers import (
     reflect_ba_shader_types,
 )
 from trainer.backend.sfm.bundle_adjustment import rotmat_to_quat_wxyz
+from trainer.backend.sfm.cancellation import check_cancelled
 from trainer.backend.sfm.colmap_io import CameraModelId, SfMCamera
 
 
@@ -130,8 +132,10 @@ class TrackEvaluator(ComputePass):
         cameras: Sequence[SfMCamera],
         image_camera_indices: np.ndarray,
         depth_floor: float,
+        cancel_event: Event | None = None,
     ) -> np.ndarray:
         """Compute squared pixel reprojection errors on GPU; returns -1.0 where invalid/behind."""
+        check_cancelled(cancel_event)
         n_obs = int(obs_image_indices.shape[0])
         if n_obs == 0:
             return np.zeros(0, dtype=np.float64)
@@ -196,6 +200,7 @@ class TrackEvaluator(ComputePass):
                 depth_floor=float(depth_floor),
             )
         self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
+        check_cancelled(cancel_event)
 
         with self._commands.runtime.gpu_lock:
             raw = np.frombuffer(b_err.to_numpy().tobytes(), dtype=np.float32)
@@ -219,8 +224,10 @@ class TrackEvaluator(ComputePass):
         image_camera_indices: np.ndarray,
         max_error_px: float,
         retriangulation_rounds: int,
+        cancel_event: Event | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Run multi-round Cauchy midpoint triangulation and final pixel error evaluation on GPU."""
+        check_cancelled(cancel_event)
         n_pool = int(is_survivor.shape[0])
         n_obs = int(pool_images.shape[0])
         num_views = int(cam_rotations.shape[0])
@@ -341,6 +348,7 @@ class TrackEvaluator(ComputePass):
                     record_triangulate()
             record_reproj(0)
         self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
+        check_cancelled(cancel_event)
 
         with self._commands.runtime.gpu_lock:
             raw_pts = np.frombuffer(b_pts.to_numpy().tobytes(), dtype=np.float32)

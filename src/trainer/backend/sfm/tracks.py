@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
+from threading import Event
 from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
@@ -557,6 +558,7 @@ def filter_tracks_by_reprojection_normalized(
     target_px: np.ndarray | None = None,
     target_valid_mask: np.ndarray | None = None,
     gpu_eval: TrackEvaluator | None = None,
+    cancel_event: Event | None = None,
 ) -> tuple[TrackSet, np.ndarray, int]:
     """Filter observations by cheirality and pixel/normalized reprojection error.
 
@@ -593,6 +595,7 @@ def filter_tracks_by_reprojection_normalized(
             cameras=cameras,
             image_camera_indices=image_camera_indices,
             depth_floor=depth_floor,
+            cancel_event=cancel_event,
         )
         obs_keep = (err_sq >= 0.0) & np.isfinite(err_sq) & (err_sq <= max_reprojection_error ** 2)
     else:
@@ -1036,6 +1039,7 @@ def complete_tracks(
     cameras: Sequence[SfMCamera] | None = None,
     image_camera_indices: np.ndarray | None = None,
     gpu_eval: TrackEvaluator | None = None,
+    cancel_event: Event | None = None,
 ) -> tuple[TrackSet, np.ndarray]:
     """Recover observations and tracks that earlier filters rejected, using the refined model.
 
@@ -1108,6 +1112,7 @@ def complete_tracks(
             image_camera_indices=image_camera_indices,
             max_error_px=max_error_px,
             retriangulation_rounds=retriangulation_rounds,
+            cancel_event=cancel_event,
         )
         keep_obs = obs_ok & (err_sq >= 0.0) & np.isfinite(err_sq) & (err_sq <= max_error_px ** 2)
     else:

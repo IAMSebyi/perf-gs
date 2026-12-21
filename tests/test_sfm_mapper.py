@@ -2164,3 +2164,81 @@ def test_view_graph_cancellation_mid_batch(gpu_device, monkeypatch) -> None:
             max_epipolar_error_px=4.0, min_inlier_num=30, cancel_event=cancel_ev,
         )
     assert calls == 1
+
+
+def test_single_view_rotation_graph_with_empty_edges(gpu_device) -> None:
+    from trainer.backend.sfm.rotation_averaging import (
+        RotationAverager,
+        maximum_spanning_tree_rotations,
+    )
+
+    empty_idx = np.array([], dtype=np.int32)
+    empty_rot = np.empty((0, 3, 3), dtype=np.float64)
+    rots, mask, root = maximum_spanning_tree_rotations(1, empty_idx, empty_idx, empty_rot)
+    np.testing.assert_array_equal(rots, np.eye(3)[None])
+    np.testing.assert_array_equal(mask, np.array([True]))
+    assert root == 0
+
+    ra = RotationAverager.create(gpu_device)
+    res = ra.solve(
+        num_views=1,
+        pair_i1=empty_idx,
+        pair_i2=empty_idx,
+        rel_rotations=empty_rot,
+    )
+    assert res.converged and res.termination_reason == "no_op_already_optimal"
+    np.testing.assert_array_equal(res.cam_rotations, np.eye(3)[None])
+    np.testing.assert_array_equal(res.registered_mask, np.array([True]))
+
+
+def test_track_evaluator_cancellation(gpu_device) -> None:
+    from threading import Event
+    from trainer.backend.sfm.cancellation import ReconstructionCancelledError
+    from trainer.backend.sfm.tracks_gpu import TrackEvaluator
+
+    cam = SfMCamera(0, 1, CameraModelId.PINHOLE, 640, 480, np.array([500.0, 500.0, 320.0, 240.0]), True)
+    te = TrackEvaluator.create(gpu_device)
+    event = Event()
+    original_wait = te._commands.runtime.wait_for_submit
+
+    def cancel_on_wait(*args, **kwargs):
+        res = original_wait(*args, **kwargs)
+        event.set()
+        return res
+
+    te._commands.runtime.wait_for_submit = cancel_on_wait
+    with pytest.raises(ReconstructionCancelledError):
+        te.evaluate_reprojection_sq(
+            cam_rotations=np.eye(3)[None],
+            cam_translations=np.zeros((1, 3)),
+            pt_positions=np.array([[0.0, 0.0, 4.0]]),
+            obs_image_indices=np.array([0], dtype=np.int32),
+            obs_pt_indices=np.array([0], dtype=np.int32),
+            obs_target_px=np.array([[320.0, 240.0]]),
+            cameras=[cam],
+            image_camera_indices=np.array([0], dtype=np.int32),
+            depth_floor=1e-4,
+            cancel_event=event,
+        )
+
+    event2 = Event()
+    event2.set()
+    with pytest.raises(ReconstructionCancelledError):
+        te.complete_tracks_gpu(
+            pool_offsets=np.array([0, 1], dtype=np.int64),
+            pool_images=np.array([0], dtype=np.int32),
+            pool_track_ids=np.array([0], dtype=np.int32),
+            pool_px=np.array([[320.0, 240.0]]),
+            pool_world_rays=np.array([[0.0, 0.0, 1.0]]),
+            obs_ok=np.array([True]),
+            is_survivor=np.array([True]),
+            init_points=np.array([[0.0, 0.0, 4.0]]),
+            cam_rotations=np.eye(3)[None],
+            cam_translations=np.zeros((1, 3)),
+            registered_mask=np.array([True]),
+            cameras=[cam],
+            image_camera_indices=np.array([0], dtype=np.int32),
+            max_error_px=4.0,
+            retriangulation_rounds=2,
+            cancel_event=event2,
+        )
