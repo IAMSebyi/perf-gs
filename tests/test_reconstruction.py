@@ -529,3 +529,27 @@ def test_reconstruction_preserves_a_concurrently_published_output(
         pl.reconstruct(tools, source, out, mapper="colmap", reuse_output=False)
     assert (out / "marker.txt").read_text(encoding="ascii") == "other run"
     assert not list(tmp_path.glob(".out-*"))
+
+
+@pytest.mark.parametrize("parent_delay", [0.2, 20.0])
+def test_cancellation_stops_descendant_inheriting_stdout(parent_delay: float) -> None:
+    import sys
+    from threading import Event, Timer
+    from time import monotonic
+    from trainer.backend.sfm.cancellation import ReconstructionCancelledError
+
+    cancel = Event()
+    timer = Timer(1.0, cancel.set)
+    timer.start()
+    start = monotonic()
+    try:
+        script = (
+            "import subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); "
+            f"time.sleep({parent_delay})"
+        )
+        with pytest.raises(ReconstructionCancelledError):
+            tl.run_tool([sys.executable, "-c", script], lambda _m: None, cancel)
+    finally:
+        timer.cancel()
+    assert monotonic() - start < 8.0

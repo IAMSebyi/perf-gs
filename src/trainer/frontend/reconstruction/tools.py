@@ -5,6 +5,7 @@ as prebuilt Windows zips; a CUDA build that cannot start here falls back to the 
 from __future__ import annotations
 
 import os
+import signal
 import re
 import shutil
 import subprocess
@@ -205,6 +206,53 @@ def _stop_process(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
+class _ProcessTree:
+    """Own a POSIX process group or Windows job for descendant cancellation."""
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc = proc
+        self.job = None
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            api = ctypes.WinDLL("kernel32", use_last_error=True)
+            api.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            api.CreateJobObjectW.restype = wintypes.HANDLE
+            api.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            api.AssignProcessToJobObject.restype = wintypes.BOOL
+            api.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            api.CloseHandle.argtypes = [wintypes.HANDLE]
+            self.api = api
+            job = api.CreateJobObjectW(None, None)
+            if job:
+                if api.AssignProcessToJobObject(job, int(proc._handle)):
+                    self.job = job
+                else:
+                    api.CloseHandle(job)
+
+    def stop(self) -> None:
+        if os.name == "nt":
+            if self.job is not None:
+                self.api.TerminateJobObject(self.job, 1)
+            elif self.proc.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
+                    capture_output=True, check=False,
+                )
+        else:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        _stop_process(self.proc)
+
+    def close(self) -> None:
+        if self.job is not None:
+            self.api.CloseHandle(self.job)
+            self.job = None
+
+
 def run_tool(
     cmd: list[str], progress: ProgressCallable, cancel_event: Event | None = None,
     *, timeout: float | None = None,
@@ -213,10 +261,12 @@ def run_tool(
     check_cancelled(cancel_event)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, errors="replace")
+                                text=True, bufsize=1, errors="replace",
+                                start_new_session=os.name != "nt")
     except OSError as exc:
         progress(f"[recon] could not launch {cmd[0]}: {exc}")
         return -1
+    tree = _ProcessTree(proc)
     with proc:
         assert proc.stdout is not None
         finished = Event()
@@ -228,22 +278,26 @@ def run_tool(
             while not finished.wait(0.1):
                 timed_out = deadline is not None and monotonic() >= deadline
                 if timed_out or (cancel_event is not None and cancel_event.is_set()):
-                    _stop_process(proc)
+                    tree.stop()
                     return
 
         watcher = None
         if cancel_event is not None or timeout is not None:
             watcher = Thread(target=watch_process)
             watcher.start()
+        completed = False
         try:
             for line in proc.stdout:
                 progress(line.rstrip())
             rc = proc.wait()
+            completed = True
         finally:
             finished.set()
-            _stop_process(proc)
+            if not completed:
+                tree.stop()
             if watcher is not None:
                 watcher.join()
+            tree.close()
         check_cancelled(cancel_event)
         if timed_out:
             raise subprocess.TimeoutExpired(cmd, timeout)
