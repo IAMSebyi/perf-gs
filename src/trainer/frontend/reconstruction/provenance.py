@@ -63,11 +63,20 @@ def implementation_digest(cancel_event: Event | None) -> str:
     trainer = Path(__file__).resolve().parents[2]
     sources = (
         *sorted((trainer / "backend" / "sfm").glob("*.py")),
+        trainer / "data" / "colmap.py",
         *sorted(Path(__file__).resolve().parent.glob("*.py")),
         *sorted((SHADERS_DIR / "sfm").glob("*.slang")),
         SHADERS_DIR / "common" / "execution.slang",
     )
-    files = [(path.name, file_digest(path, cancel_event)) for path in sources]
+
+    def _source_key(path: Path) -> str:
+        resolved = path.resolve()
+        shaders_root = SHADERS_DIR.resolve()
+        if resolved.is_relative_to(shaders_root):
+            return "shaders/" + resolved.relative_to(shaders_root).as_posix()
+        return resolved.relative_to(trainer).as_posix()
+
+    files = [(_source_key(path), file_digest(path, cancel_event)) for path in sources]
     dependencies = {
         name: version(name)
         for name in ("numpy", "opencv-python-headless", "pillow", "scipy", "slangpy")
