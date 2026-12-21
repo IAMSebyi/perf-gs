@@ -3,18 +3,21 @@
 """Check and snapshot image features from an existing COLMAP database."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Event
 from typing import Literal
 
 from PIL import Image
 
-from trainer.backend.sfm.colmap_io import has_usable_colmap_pairs
 from trainer.backend.sfm.cancellation import check_cancelled
+from trainer.backend.sfm.colmap_io import has_usable_colmap_pairs
+from trainer.frontend.reconstruction.provenance import files_digest
 
 IMAGE_EXTENSIONS = {".bmp", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 DatabaseState = Literal["missing", "features", "matched"]
@@ -35,31 +38,45 @@ def source_images(root: Path, *, excluded: Path | None = None) -> set[str]:
     return names
 
 
-def _copy_database_without_descriptors(source: Path, snapshot: Path) -> None:
-    """Copy a COLMAP SQLite database to snapshot while omitting descriptors blob rows."""
-    snapshot.unlink(missing_ok=True)
-    con = sqlite3.connect(snapshot)
+def _record_provenance(path: Path, digest: str) -> bool:
+    if path.exists():
+        recorded = json.loads(path.read_text(encoding="ascii"))
+        if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
+            raise ValueError("source image content differs from database provenance")
+        return True
     try:
-        con.execute("ATTACH DATABASE ? AS src", (str(source),))
-        for kind, name, table, sql in con.execute(
-            "SELECT type, name, tbl_name, sql FROM src.sqlite_master WHERE sql IS NOT NULL"
-        ).fetchall():
-            if name.startswith("sqlite_"):
-                continue
-            con.execute(sql)
-            if kind == "table" and table != "descriptors":
-                con.execute(f'INSERT INTO main."{name}" SELECT * FROM src."{name}"')
-        version = con.execute("PRAGMA src.user_version").fetchone()[0]
-        con.execute(f"PRAGMA main.user_version = {int(version)}")
-        con.commit()
+        with NamedTemporaryFile(mode="w", encoding="ascii", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump({"images_sha256": digest}, stream)
+    except PermissionError:
+        return False
+    try:
+        # Publish only once, including when another preflight runs concurrently.
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            recorded = json.loads(path.read_text(encoding="ascii"))
+            if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
+                raise ValueError("source image content differs from database provenance")
+        except PermissionError:
+            # Hardlinks may be disallowed on restricted Windows / non-NTFS mounts; replace atomically.
+            if not path.exists():
+                os.replace(temporary, path)
+            else:
+                recorded = json.loads(path.read_text(encoding="ascii"))
+                if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
+                    raise ValueError("source image content differs from database provenance")
+    except PermissionError:
+        return False
     finally:
-        con.close()
+        temporary.unlink(missing_ok=True)
+    return True
 
 
 def reusable_database(
     source: Path, images: Path, *, excluded: Path | None = None,
     snapshot: Path | None = None, cancel_event: Event | None = None,
-    include_descriptors: bool = True,
+    include_descriptors: bool = True, images_digest: str | None = None,
 ) -> tuple[DatabaseState, str]:
     check_cancelled(cancel_event)
     if not source.is_file():
@@ -75,15 +92,10 @@ def reusable_database(
         def check_backup(_status: int, _remaining: int, _total: int) -> None:
             check_cancelled(cancel_event)
 
-        already_matched = False
         if snapshot is not None:
-            if not include_descriptors and has_usable_colmap_pairs(source, cancel_event=cancel_event):
-                _copy_database_without_descriptors(source, snapshot)
-                already_matched = True
-            else:
-                uri = f"{source.resolve().as_uri()}?mode=ro"
-                with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(snapshot)) as dst:
-                    src.backup(dst, pages=4096, progress=check_backup)
+            uri = f"{source.resolve().as_uri()}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(snapshot)) as dst:
+                src.backup(dst, pages=4096, progress=check_backup)
         database = snapshot if snapshot is not None else source
         with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as con:
             rows = con.execute(
@@ -127,8 +139,30 @@ def reusable_database(
                     for _ in pool.map(_check_dim, img_checks):
                         pass
 
-            if already_matched or has_usable_colmap_pairs(database, cancel_event=cancel_event):
-                return "matched", ""
+            # External databases have no historical content fingerprint. Establish a
+            # baseline on first validated use; subsequent reuse requires identical bytes.
+            digest = images_digest if images_digest is not None else files_digest(images, names, cancel_event)
+            provenance = source.with_name(f".{source.name}.images.json")
+            unverified = not provenance.exists()
+            if not unverified:
+                recorded = json.loads(provenance.read_text(encoding="ascii"))
+                if not isinstance(recorded, dict) or recorded.get("images_sha256") != digest:
+                    raise ValueError("source image content differs from database provenance")
+
+            matched = has_usable_colmap_pairs(database, cancel_event=cancel_event)
+            if matched:
+                if snapshot is not None and not include_descriptors:
+                    with closing(sqlite3.connect(snapshot)) as dst:
+                        has_desc_table = dst.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='descriptors'"
+                        ).fetchone()
+                        if has_desc_table and dst.execute("SELECT 1 FROM descriptors LIMIT 1").fetchone():
+                            dst.execute("DELETE FROM descriptors")
+                            dst.commit()
+                            dst.execute("VACUUM")
+                persisted = _record_provenance(provenance, digest)
+                note = "external database provenance established on first use" if (unverified and persisted) else ""
+                return "matched", note
 
             missing_descriptors = con.execute(
                 "SELECT 1 FROM keypoints AS k "
@@ -139,7 +173,9 @@ def reusable_database(
             ).fetchone()
             if missing_descriptors is not None:
                 raise ValueError("features have missing or invalid descriptors")
-            return "features", ""
+            persisted = _record_provenance(provenance, digest)
+            note = "external database provenance established on first use" if (unverified and persisted) else ""
+            return "features", note
     except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError) as exc:
         if snapshot is not None:
             snapshot.unlink(missing_ok=True)

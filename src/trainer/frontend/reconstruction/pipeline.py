@@ -10,12 +10,14 @@ import os
 import shutil
 import sqlite3
 import threading
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from time import perf_counter
 
+import cv2
 from PIL import Image
 
 from trainer.backend.sfm import (
@@ -247,8 +249,9 @@ def _run_slang_mapper(
         )
     except ReconstructionCancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001
-        progress(f"[recon] slang global mapper failed: {exc}")
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, cv2.error) as exc:
+        progress(f"[recon] slang global mapper failed: {type(exc).__name__}: {exc}")
+        progress(traceback.format_exc())
         return None
 
 
@@ -278,8 +281,9 @@ def _run_builtin_undistort(
         return True
     except ReconstructionCancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001
-        progress(f"[recon] built-in undistortion failed: {exc}")
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, cv2.error) as exc:
+        progress(f"[recon] built-in undistortion failed: {type(exc).__name__}: {exc}")
+        progress(traceback.format_exc())
         return False
 
 
@@ -352,19 +356,7 @@ def reconstruct(
     start = perf_counter()
     image_stats = files_stat(images, names)
     image_stats_list = [[n, s, m, c] for n, s, m, c in image_stats]
-    image_digest: str | None = None
-    if reuse_output:
-        try:
-            prev_manifest = json.loads((out / MANIFEST_NAME).read_text(encoding="utf-8"))
-            prev_req = prev_manifest.get("request", {}) if isinstance(prev_manifest, dict) else {}
-            if prev_req.get("images_stat") == image_stats_list:
-                cached_sha = prev_req.get("images_sha256")
-                if isinstance(cached_sha, str) and len(cached_sha) == 64:
-                    image_digest = cached_sha
-        except (OSError, ValueError):
-            pass
-    if image_digest is None:
-        image_digest = files_digest(images, names, cancel_event)
+    image_digest = files_digest(images, names, cancel_event)
     progress(f"[recon] fingerprinted source images in {perf_counter() - start:.2f} s")
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp:
@@ -378,13 +370,15 @@ def reconstruct(
             start = perf_counter()
             state, reason = reusable_database(
                 existing_db, images, excluded=out, snapshot=database, cancel_event=cancel_event,
-                include_descriptors=False,
+                include_descriptors=False, images_digest=image_digest,
             )
             progress(f"[recon] database preflight finished in {perf_counter() - start:.2f} s")
             if state == "missing":
                 db_message = f"[recon] ignoring existing COLMAP database: {reason}"
             else:
                 db_message = f"[recon] reusing features from {existing_db} [1/1]"
+                if reason:
+                    progress(f"[recon] {reason}")
         if state != "matched" and colmap is None:
             if db_message:
                 progress(db_message)
@@ -441,21 +435,14 @@ def reconstruct(
         try:
             _model_dir(undist / "sparse").rename(publish_dir / "sparse" / "0")
             (undist / "images").rename(publish_dir / "images")
-            sparse_out, fmt = _find_sparse_dir(publish_dir)
-            if effective_mapper == "slang" and sparse_out is not None and fmt == "bin":
-                # Built-in undistort_sparse_model already validated cameras, poses, points3D, and images.
-                with (sparse_out / "images.bin").open("rb") as f:
-                    count = int(int.from_bytes(f.read(8), "little"))
-                if count < 2:
-                    raise ValueError("sparse model requires at least two images")
-            else:
-                count = _output_image_count(publish_dir)
+            count = _output_image_count(publish_dir)
         except (OSError, OverflowError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
             progress(f"[recon] invalid undistortion output: {exc}")
             return None
         if (
             source_images(images, excluded=out) != names
             or files_stat(images, names) != image_stats
+            or files_digest(images, names, cancel_event) != image_digest
         ):
             progress("[recon] source images changed during reconstruction; retry with stable inputs")
             return None

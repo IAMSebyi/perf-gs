@@ -431,12 +431,11 @@ def test_gpu_end_to_end_reconstruct_slang_produces_loadable_colmap_dataset(
     # Render matching synthetic distorted RGB PNG images for every view in database.db.
     rng = np.random.default_rng(8182)
     pts_rgb = rng.integers(50, 245, size=(gt["pt_positions"].shape[0], 3), dtype=np.uint8)
-    db_data = pl.SlangGlobalMapper  # ensure exported via pipeline
-    assert db_data is not None
 
     from trainer.backend.sfm import read_colmap_database
 
     db = read_colmap_database(db_path)
+    assert len(db.images) == 10 and db.pairs
     for idx, im in enumerate(db.images):
         rendered = _render_synthetic_distorted_image(
             1280,
@@ -569,3 +568,197 @@ def test_database_snapshot_reuses_wal_matches_and_rejects_stale_images(
         assert state == "missing"
         assert "newer than the database" in reason
         assert not snapshot.exists()
+
+
+def test_snapshot_classifies_copied_database_after_concurrent_delete(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import sqlite3
+    from contextlib import closing
+    from PIL import Image
+    from test_sfm_mapper import _create_colmap_schema
+    from trainer.backend.sfm import encode_pair_id
+    from trainer.frontend.reconstruction import database as db
+
+    images = tmp_path / "images"
+    images.mkdir()
+    for name in ("a.png", "b.png"):
+        Image.new("RGB", (16, 16)).save(images / name, compress_level=0)
+    source = tmp_path / "database.db"
+    with closing(sqlite3.connect(source)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        _create_colmap_schema(conn)
+        conn.execute("CREATE TABLE descriptors (image_id, rows, cols, data)")
+        conn.execute(
+            "INSERT INTO cameras VALUES (1, 0, 16, 16, ?, 1)",
+            (np.array([16.0, 8.0, 8.0], dtype="<f8").tobytes(),),
+        )
+        for i, name in enumerate(("a.png", "b.png"), 1):
+            conn.execute("INSERT INTO images VALUES (?, ?, 1)", (i, name))
+            conn.execute(
+                "INSERT INTO keypoints VALUES (?, 30, 2, ?)",
+                (i, np.ones((30, 2), dtype="<f4").tobytes()),
+            )
+            conn.execute(
+                "INSERT INTO descriptors VALUES (?, 30, 128, ?)",
+                (i, bytes(30 * 128)),
+            )
+        ids = np.arange(30, dtype="<u4")
+        conn.execute(
+            "INSERT INTO matches VALUES (?, 30, 2, ?)",
+            (encode_pair_id(1, 2), np.column_stack((ids, ids)).astype("<u4").tobytes()),
+        )
+        conn.commit()
+        original = db.has_usable_colmap_pairs
+
+        def delete_after_check(path: Path, **kwargs) -> bool:
+            result = original(path, **kwargs)
+            conn.execute("DELETE FROM matches")
+            conn.commit()
+            return result
+
+        snapshot = tmp_path / "snapshot.db"
+        with monkeypatch.context() as mp:
+            mp.setattr(db, "has_usable_colmap_pairs", delete_after_check)
+            assert db.reusable_database(
+                source, images, snapshot=snapshot, include_descriptors=False,
+            )[0] == "matched"
+        with closing(sqlite3.connect(snapshot)) as saved:
+            assert saved.execute("SELECT COUNT(*) FROM matches").fetchone() == (1,)
+            assert saved.execute("SELECT COUNT(*) FROM descriptors").fetchone() == (0,)
+        assert conn.execute("SELECT COUNT(*) FROM matches").fetchone() == (0,)
+
+        # Even with an older/restored timestamp, image content invalidates provenance.
+        path = images / "a.png"
+        stat = path.stat()
+        Image.new("RGB", (16, 16), "red").save(path, compress_level=0)
+        assert path.stat().st_size == stat.st_size
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert db.reusable_database(source, images)[0] == "missing"
+
+    # Read-only DB directories must not discard valid matched databases.
+    conn_ro = sqlite3.connect(source)
+    try:
+        conn_ro.execute(
+            "INSERT INTO matches VALUES (?, 30, 2, ?)",
+            (encode_pair_id(1, 2), np.column_stack((ids, ids)).astype("<u4").tobytes()),
+        )
+        conn_ro.commit()
+    finally:
+        conn_ro.close()
+    source.with_name(f".{source.name}.images.json").unlink(missing_ok=True)
+    with monkeypatch.context() as mp:
+        mp.setattr(db, "NamedTemporaryFile", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
+        assert db.reusable_database(source, images)[0] == "matched"
+
+
+def test_real_undistortion_rejects_empty_publication(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from PIL import Image
+    from trainer.backend.sfm.colmap_io import SparsePoint3DRecord
+
+    source = tmp_path / "dataset"
+    images = source / "images"
+    images.mkdir(parents=True)
+    records = []
+    for i in range(2):
+        name = f"{i}.png"
+        Image.new("RGB", (32, 32)).save(images / name)
+        records.append(SparseImageRecord(
+            i + 1, np.array([1.0, 0.0, 0.0, 0.0]), np.array([-float(i), 0.0, 0.0]),
+            1, name, np.array([[100.0, 100.0]]), np.array([1], dtype=np.int64),
+        ))
+    model = ColmapSparseModel(
+        {1: SparseCameraRecord(1, CameraModelId.PINHOLE, 32, 32, np.array([25.0, 25.0, 16.0, 16.0]))},
+        records,
+        [SparsePoint3DRecord(
+            1, np.array([3.0, 3.0, 1.0]), np.array([128] * 3, dtype=np.uint8),
+            0.0, np.array([1, 2], dtype=np.int32), np.array([0, 0], dtype=np.int32),
+        )],
+    )
+    exe = tmp_path / "colmap.exe"
+    exe.write_bytes(b"fake")
+    tools = ReconTools(colmap_bin=str(exe), tools_dir=tmp_path / "tools")
+
+    def prepare(database: Path, *args, **kwargs) -> bool:
+        database.write_bytes(b"db")
+        return True
+
+    monkeypatch.setattr(pl, "_prepare_database", prepare)
+    monkeypatch.setattr(pl, "_run_slang_mapper", lambda *a, **k: SimpleNamespace(sparse_model=model))
+    out = tmp_path / "published"
+    assert pl.reconstruct(tools, source, out, mapper="slang") is None
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_export_rejects_outside_image(tmp_path: Path, absolute: bool) -> None:
+    from PIL import Image
+
+    images = tmp_path / "images"
+    images.mkdir()
+    external = tmp_path / "outside.png"
+    Image.new("RGB", (16, 16), "red").save(external)
+    name = str(external) if absolute else "../outside.png"
+    cam = SfMCamera(0, 1, CameraModelId.SIMPLE_PINHOLE, 16, 16, np.array([16.0, 8.0, 8.0]), True)
+    with pytest.raises(ValueError, match="image path escapes"):
+        write_colmap_sparse(
+            tmp_path / "sparse",
+            cameras=[cam],
+            images=[SfMImage(0, 1, name, 0)],
+            keypoints=[np.array([[8.0, 8.0]])],
+            registered_mask=np.ones(1, dtype=bool),
+            cam_quats=np.array([[1.0, 0.0, 0.0, 0.0]]),
+            cam_translations=np.zeros((1, 3)),
+            pt_positions=np.empty((0, 3)),
+            track_offsets=np.array([0]),
+            track_img_idxs=np.empty(0, dtype=np.int32),
+            track_feat_idxs=np.empty(0, dtype=np.int32),
+            image_dir=images,
+        )
+
+
+def test_streaming_undistortion_releases_decodes_with_nonreentrant_lock(
+    gpu_device, tmp_path: Path, monkeypatch,
+) -> None:
+    import gc
+    import weakref
+    from threading import Lock
+    from PIL import Image
+    from trainer.backend.sfm import undistort as u
+
+    images = tmp_path / "images"
+    images.mkdir()
+    records = []
+    for i in range(24):
+        name = f"{i}.png"
+        Image.new("RGB", (32, 32), "red").save(images / name)
+        records.append(SparseImageRecord(
+            i + 1, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3),
+            1, name, np.empty((0, 2)), np.empty(0, dtype=np.int64),
+        ))
+    model = ColmapSparseModel(
+        {1: SparseCameraRecord(1, CameraModelId.SIMPLE_RADIAL, 32, 32, np.array([25.0, 16.0, 16.0, 0.1]))},
+        records, [],
+    )
+    refs: list[weakref.ref] = []
+    pack = u._pack_uint8_to_bgra_u32
+
+    def track(raw):
+        result = pack(raw)
+        refs.append(weakref.ref(result[0]))
+        return result
+
+    monkeypatch.setattr(u, "_pack_uint8_to_bgra_u32", track)
+    counts: list[int] = []
+
+    def report(line: str) -> None:
+        if "processed image" in line:
+            gc.collect()
+            counts.append(sum(ref() is not None for ref in refs))
+
+    undistort_sparse_model(
+        tmp_path, images, tmp_path / "out", src_model=model,
+        device=gpu_device, gpu_lock=Lock(), num_workers=2, progress=report,
+    )
+    assert len(refs) == 24 and len(counts) == 24
+    assert max(counts) <= 4 and counts[-1] == 0
