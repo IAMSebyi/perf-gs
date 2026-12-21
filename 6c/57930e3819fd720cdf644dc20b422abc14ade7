@@ -1,0 +1,24 @@
+src/trainer/config/validation.py
+  h_af746f1f05a814 89-91
+src/trainer/frontend/app.py
+  h_af746f1f05a814 43,664,674,684,690,692-696,709,720-723,725-726,760-762,764-765,1194
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 41,461-465
+src/trainer/frontend/evaluation/evaluation.py
+  h_af746f1f05a814 55-80,95,110-111,129-132,156-165,181,187
+src/trainer/frontend/evaluation/post_training.py
+  h_af746f1f05a814 74-75,107,109,118-123,162-164,173-175,183-185
+src/trainer/frontend/evaluation/run_report.py
+  h_af746f1f05a814 169,205-208,245-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6c57930e3819fd720cdf644dc20b422abc14ade7",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
