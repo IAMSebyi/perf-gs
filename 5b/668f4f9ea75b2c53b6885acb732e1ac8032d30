@@ -1,0 +1,14 @@
+src/trainer/backend/sfm/rotation_averaging.py
+  h_af746f1f05a814 185-194,205-206,210-219,582-583
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5b668f4f9ea75b2c53b6885acb732e1ac8032d30",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
