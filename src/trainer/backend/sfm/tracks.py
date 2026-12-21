@@ -683,17 +683,11 @@ def filter_tracks_triangulation_angle(
             valid_p = valid_vec[s:e]
             r_p = unit_rays[s:e][valid_p]
             n_r = int(r_p.shape[0])
-            if n_r <= 64:
-                abs_dots = np.abs(r_p @ r_p.T)
-                np.fill_diagonal(abs_dots, 1.0)
+            for start in range(0, n_r, 64):
+                abs_dots = np.abs(r_p[start:start + 64] @ r_p.T)
                 if float(np.min(abs_dots)) <= cos_thresh:
                     track_keep[p] = True
-            else:
-                abs_d0 = np.abs(r_p[1:] @ r_p[0])
-                pivots = np.argsort(abs_d0)[: min(16, n_r - 1)] + 1
-                abs_dp = np.abs(r_p @ r_p[pivots].T)
-                if float(np.min(abs_dp)) <= cos_thresh:
-                    track_keep[p] = True
+                    break
 
     removed_tracks = int(np.sum(~track_keep))
     if not np.any(track_keep):

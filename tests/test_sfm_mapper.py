@@ -1745,7 +1745,10 @@ def test_gpu_mapper_allow_two_view_tracks_survives_final_refit(gpu_device, tmp_p
     assert res_two.tracks.num_tracks > res_no_two.tracks.num_tracks
 
 
-def test_focal_calibration_recovers_from_doubled_initial_focal() -> None:
+@pytest.mark.parametrize("batch_size", [4096, 2])
+def test_focal_calibration_recovers_from_doubled_initial_focal(monkeypatch, batch_size) -> None:
+    from trainer.backend.sfm import view_graph
+    monkeypatch.setattr(view_graph, "_FOCAL_SEED_BATCH_SIZE", batch_size)
     rng = np.random.default_rng(7)
     num_imgs = 8
     width, height = 1958, 1084
@@ -1954,8 +1957,11 @@ def test_gpu_track_evaluator_matches_cpu_across_camera_models(gpu_device) -> Non
     np.testing.assert_allclose(comp_pts_gpu, comp_pts_cpu, atol=2e-3)
 
 
-def test_gpu_view_graph_verifier_matches_cpu_and_recovers_f(gpu_device, monkeypatch) -> None:
+@pytest.mark.parametrize("batch_size", [4096, 1])
+def test_gpu_view_graph_verifier_matches_cpu_and_recovers_f(gpu_device, monkeypatch, batch_size) -> None:
+    from trainer.backend.sfm import view_graph_gpu
     from trainer.backend.sfm.view_graph_gpu import ViewGraphVerifier
+    monkeypatch.setattr(view_graph_gpu, "_MAX_BATCH_PAIRS", batch_size)
 
     rng = np.random.default_rng(77)
     xyz = np.column_stack((rng.uniform(-1, 1, (100, 2)), rng.uniform(2.5, 4.5, 100)))
@@ -1998,3 +2004,89 @@ def test_gpu_view_graph_verifier_matches_cpu_and_recovers_f(gpu_device, monkeypa
     assert np.dot(pairs[2].rel_translation, exp_03) > 0.999
 
 
+def test_gpu_near_rotation_stored_essential_parity(gpu_device) -> None:
+    from trainer.backend.sfm.view_graph_gpu import ViewGraphVerifier
+
+    rng = np.random.default_rng(42)
+    cam = SfMCamera(0, 1, CameraModelId.SIMPLE_PINHOLE, 800, 600, np.array([750.0, 400.0, 300.0]), False)
+    xy = rng.uniform(-0.25, 0.25, (120, 2)) * 750.0 + [400.0, 300.0]
+    kps = [xy, xy + [0.5, 0.0]]
+    idx = np.arange(len(xy), dtype=np.int32)
+    matches = np.column_stack((idx, idx))
+    e = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
+    images = [SfMImage(i, i + 1, f"frame{i}.png", 0) for i in range(2)]
+    for verifier in (None, ViewGraphVerifier.create(gpu_device)):
+        pair = SfMPair(
+            0, 1, matches, matches, config=TwoViewConfig.UNCALIBRATED,
+            E=e.copy(), has_verified_geometry=True,
+        )
+        estimate_relative_poses([cam], images, kps, [pair], gpu_verifier=verifier, max_workers=1)
+        assert pair.valid and pair.is_pure_rotation and pair.rel_translation is None
+
+
+def test_long_track_triangulation_checks_all_ray_pairs() -> None:
+    from trainer.backend.sfm.tracks import filter_tracks_triangulation_angle
+
+    theta = np.deg2rad(1.5)
+    rays = np.array(
+        [[0.0, 0.0, 1.0]]
+        + [[0.0, np.sin(0.7 * theta), np.cos(0.7 * theta)]] * 16
+        + [[np.sin(0.6 * theta), 0.0, np.cos(0.6 * theta)]] * 24
+        + [[-np.sin(0.6 * theta), 0.0, np.cos(0.6 * theta)]] * 24
+    )
+    track = TrackSet(np.array([0, 65]), np.arange(65, dtype=np.int32), np.zeros(65, dtype=np.int32))
+    result, _, removed = filter_tracks_triangulation_angle(
+        track, -rays, np.zeros((1, 3)), min_triangulation_angle_deg=1.5,
+    )
+    assert result.num_tracks == 1 and removed == 0
+
+
+def test_view_graph_cancellation_between_batches(monkeypatch) -> None:
+    from threading import Event
+    from trainer.backend.sfm import view_graph_gpu
+    from trainer.backend.sfm.cancellation import ReconstructionCancelledError
+
+    event = Event()
+    monkeypatch.setattr(view_graph_gpu, "_MAX_BATCH_PAIRS", 1)
+    verifier = object.__new__(view_graph_gpu.ViewGraphVerifier)
+    calls: list[list[int]] = []
+
+    def verify(*args, **kwargs) -> set[int]:
+        calls.append(list(args[3]))
+        event.set()
+        return set(args[3])
+
+    monkeypatch.setattr(verifier, "_verify_batch", verify)
+    matches = np.array([[0, 0]], dtype=np.int32)
+    pairs = [SfMPair(0, 1, matches, matches) for _ in range(3)]
+    with pytest.raises(ReconstructionCancelledError):
+        verifier.verify_stored_essential_pairs(
+            [], [], pairs, [0, 1, 2], [], [],
+            max_epipolar_error_px=4.0, min_inlier_num=1, cancel_event=event,
+        )
+    assert calls == [[0]]
+
+
+def test_pure_rotation_prescreen_rejects_small_baseline_parallax() -> None:
+    """Small-baseline 3D parallax (< 2.5 deg median) must not trigger homography fallback."""
+    from trainer.backend.sfm.view_graph import _looks_like_pure_rotation
+
+    rng = np.random.default_rng(17)
+    n_pts = 100
+    p1 = rng.uniform(-0.3, 0.3, (n_pts, 2))
+    # 50 distant background points (~0.5 px shift at f=1000) + 50 closer points (~20 px shift).
+    p2 = p1.copy()
+    p2[:50, 0] += 0.0005
+    p2[50:, 0] += 0.020
+    thresh_norm = 4.0 / 1000.0
+    assert not _looks_like_pure_rotation(p1, p2, np.eye(3), thresh_norm)
+
+    # True pure rotation with 15% outliers still triggers via SVD even if r_est is skewed.
+    rot_true, _ = cv2.Rodrigues(np.array([0.05, -0.08, 0.02]))
+    b1 = np.column_stack((p1, np.ones(n_pts)))
+    b2 = (rot_true @ b1.T).T
+    p2_rot = b2[:, :2] / b2[:, 2:3]
+    p2_rot[:85] += rng.normal(0.0, 0.0005, (85, 2))
+    p2_rot[85:] += 0.08
+    rot_wrong, _ = cv2.Rodrigues(np.array([0.0, 0.3, 0.0]))
+    assert _looks_like_pure_rotation(p1, p2_rot, rot_wrong, thresh_norm)

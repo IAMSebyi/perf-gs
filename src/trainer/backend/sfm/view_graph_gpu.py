@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Sequence
+from threading import Event
 
 import numpy as np
 import slangpy as spy
@@ -15,7 +16,12 @@ from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.compute.passes import ComputePass
 from trainer.backend.memory.buffers import _DEFAULT_BUFFER_USAGE, _make_labeled_ndbuffer
 from trainer.backend.sfm.buffers import GP_LINEAR_DISPATCH_WIDTH
+from trainer.backend.sfm.cancellation import check_cancelled
 from trainer.backend.sfm.colmap_io import SfMCamera, SfMImage, SfMPair, TwoViewConfig
+from trainer.backend.sfm.view_graph import _looks_like_pure_rotation, _recover_homography_pose
+
+_MAX_BATCH_MATCHES = 1_000_000
+_MAX_BATCH_PAIRS = 4096
 
 _E_W = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 
@@ -105,6 +111,47 @@ class ViewGraphVerifier(ComputePass):
         cameras: Sequence[SfMCamera],
         images: Sequence[SfMImage],
         pairs: list[SfMPair],
+        candidate_indices: Sequence[int],
+        undist_xy: list[np.ndarray],
+        undist_valid: list[np.ndarray],
+        *,
+        max_epipolar_error_px: float,
+        min_inlier_num: int,
+        cancel_event: Event | None = None,
+    ) -> set[int]:
+        resolved: set[int] = set()
+        batch: list[int] = []
+        count = 0
+
+        def flush() -> None:
+            check_cancelled(cancel_event)
+            resolved.update(self._verify_batch(
+                cameras, images, pairs, batch, undist_xy, undist_valid,
+                max_epipolar_error_px=max_epipolar_error_px, min_inlier_num=min_inlier_num,
+            ))
+
+        for index in candidate_indices:
+            check_cancelled(cancel_event)
+            pair = pairs[index]
+            size = len(pair.inliers) if pair.inliers.size else len(pair.matches)
+            if size > _MAX_BATCH_MATCHES:
+                continue  # Let the CPU verifier handle oversized individual pairs.
+            if batch and (count + size > _MAX_BATCH_MATCHES or len(batch) >= _MAX_BATCH_PAIRS):
+                flush()
+                batch.clear()
+                count = 0
+            batch.append(index)
+            count += size
+        if batch:
+            flush()
+        check_cancelled(cancel_event)
+        return resolved
+
+    def _verify_batch(
+        self,
+        cameras: Sequence[SfMCamera],
+        images: Sequence[SfMImage],
+        pairs: list[SfMPair],
         candidate_indices: list[int],
         undist_xy: list[np.ndarray],
         undist_valid: list[np.ndarray],
@@ -130,7 +177,6 @@ class ViewGraphVerifier(ComputePass):
         job_uv12: list[np.ndarray] = []
         job_required: list[int] = []
         job_thresh_sq: list[float] = []
-        job_pair_h: list[np.ndarray | None] = []
 
         for p_idx in candidate_indices:
             pair = pairs[p_idx]
@@ -178,7 +224,6 @@ class ViewGraphVerifier(ComputePass):
             job_uv12.append(uv12)
             job_required.append(required)
             job_thresh_sq.append(float(thresh * thresh))
-            job_pair_h.append(pair.H)
 
         n_jobs = len(job_indices)
         if n_jobs == 0:
@@ -198,7 +243,6 @@ class ViewGraphVerifier(ComputePass):
             job_uv12 = [job_uv12[i] for i in keep_ids]
             job_required = [job_required[i] for i in keep_ids]
             job_thresh_sq = [job_thresh_sq[i] for i in keep_ids]
-            job_pair_h = [job_pair_h[i] for i in keep_ids]
             e_proj = e_proj[keep_ids]
             r0_all = r0_all[keep_ids]
             r1_all = r1_all[keep_ids]
@@ -217,6 +261,9 @@ class ViewGraphVerifier(ComputePass):
             (t_valid[:, :3].astype(np.float32), np.asarray(job_thresh_sq, dtype=np.float32))
         )
 
+        total_matches = sum(len(m) for m in job_matches)
+        if total_matches > np.iinfo(np.uint32).max:
+            raise ValueError("view graph match offsets exceed uint32")
         counts = np.array([m.shape[0] for m in job_matches], dtype=np.uint32)
         offsets = np.zeros(n_jobs + 1, dtype=np.uint32)
         np.cumsum(counts, dtype=np.uint32, out=offsets[1:])
@@ -282,6 +329,25 @@ class ViewGraphVerifier(ComputePass):
             r_mat = r0_all[j] if best_b < 2 else r1_all[j]
             t_vec = t_valid[j, :3] if (best_b & 1) == 0 else -t_valid[j, :3]
             pair = pairs[p_idx]
+            if _looks_like_pure_rotation(
+                undist_xy[pair.idx1][surviving[:, 0]], undist_xy[pair.idx2][surviving[:, 1]],
+                r_mat, float(np.sqrt(job_thresh_sq[j])),
+            ):
+                matches = job_matches[j]
+                hr, _, hi, pure, hm = _recover_homography_pose(
+                    undist_xy[pair.idx1][matches[:, 0]], undist_xy[pair.idx2][matches[:, 1]],
+                    matches, float(np.sqrt(job_thresh_sq[j])),
+                )
+                if pure and hi is not None and len(hi) >= int(0.95 * len(surviving)):
+                    pair.rel_rotation = hr
+                    pair.rel_translation = None
+                    pair.is_pure_rotation = True
+                    pair.inliers = hi
+                    pair.E = None
+                    pair.H = hm
+                    pair.config = int(TwoViewConfig.PANORAMIC)
+                    resolved.add(p_idx)
+                    continue
             pair.rel_rotation = np.ascontiguousarray(r_mat, dtype=np.float64)
             pair.rel_translation = np.ascontiguousarray(t_vec, dtype=np.float64)
             pair.is_pure_rotation = False

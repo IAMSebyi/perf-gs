@@ -57,6 +57,7 @@ _MIN_RANK2_RATIO = 1e-4
 _MAX_RANK3_RATIO = 2e-2
 _OBS_JAC_FLOOR = 1e-10
 _DENSE_JAC_MAX_ELEMENTS = 200_000
+_FOCAL_SEED_BATCH_SIZE = 4096
 _RECOVER_POSE_NO_DISTANCE_CUTOFF = 1e12
 
 
@@ -519,23 +520,28 @@ def _seed_free_focals(
 
     num_grid = 64
     s_grid = np.geomspace(0.15**2, 3.0**2, num_grid)[None, :, None]
-    s1_grid = np.where(f1_p[:, None, None], (init_fx[k1] / fr)[:, None, None] ** 2, s_grid)
-    s2_grid = np.where(f2_p[:, None, None], (init_fx[k2] / fr)[:, None, None] ** 2, s_grid)
+    best_k = np.empty(keep_idx.size, dtype=np.int64)
+    good = np.zeros(keep_idx.size, dtype=bool)
+    for start in range(0, keep_idx.size, _FOCAL_SEED_BATCH_SIZE):
+        sl = slice(start, start + _FOCAL_SEED_BATCH_SIZE)
+        s1_grid = np.where(f1_p[sl, None, None], (init_fx[k1[sl]] / fr[sl])[:, None, None] ** 2, s_grid)
+        s2_grid = np.where(f2_p[sl, None, None], (init_fx[k2[sl]] / fr[sl])[:, None, None] ** 2, s_grid)
 
-    v1 = s1_grid * ba1[:, None, :] + bb1[:, None, :]
-    v2 = s2_grid * ba2[:, None, :] + bb2[:, None, :]
-    v1 /= np.maximum(np.linalg.norm(v1, axis=2, keepdims=True), _GRAM_NORM_FLOOR)
-    v2 /= np.maximum(np.linalg.norm(v2, axis=2, keepdims=True), _GRAM_NORM_FLOOR)
+        v1 = s1_grid * ba1[sl, None, :] + bb1[sl, None, :]
+        v2 = s2_grid * ba2[sl, None, :] + bb2[sl, None, :]
+        v1 /= np.maximum(np.linalg.norm(v1, axis=2, keepdims=True), _GRAM_NORM_FLOOR)
+        v2 /= np.maximum(np.linalg.norm(v2, axis=2, keepdims=True), _GRAM_NORM_FLOOR)
 
-    errs = np.sum((v1 - v2) ** 2, axis=2)
-    best_k = np.argmin(errs, axis=1)
-    best_err = errs[np.arange(errs.shape[0]), best_k]
-    good = (
-        (best_err < 0.05**2)
-        & (np.ptp(errs, axis=1) > 1e-3)
-        & (best_k > 0)
-        & (best_k < (num_grid - 1))
-    )
+        errs = np.sum((v1 - v2) ** 2, axis=2)
+        best = np.argmin(errs, axis=1)
+        best_err = errs[np.arange(errs.shape[0]), best]
+        good[sl] = (
+            (best_err < 0.05**2)
+            & (np.ptp(errs, axis=1) > 1e-3)
+            & (best > 0)
+            & (best < (num_grid - 1))
+        )
+        best_k[sl] = best
     if not np.any(good):
         return seed_fx
 
@@ -1136,6 +1142,20 @@ def _essential_inliers(
     return (denom > 1e-15) & (error**2 <= threshold**2 * denom)
 
 
+def _count_rotational_inliers(
+    p1_inl: np.ndarray, p2_inl: np.ndarray, r_mat: np.ndarray, tol_sq: float,
+) -> int:
+    """Count normalized correspondences whose pure-rotation reprojection error is <= sqrt(tol_sq)."""
+    p1_x = p1_inl[:, 0]
+    p1_y = p1_inl[:, 1]
+    z = r_mat[2, 0] * p1_x + r_mat[2, 1] * p1_y + r_mat[2, 2]
+    front = z > 1e-4
+    inv_z = 1.0 / np.where(front, z, 1.0)
+    dx = (r_mat[0, 0] * p1_x + r_mat[0, 1] * p1_y + r_mat[0, 2]) * inv_z - p2_inl[:, 0]
+    dy = (r_mat[1, 0] * p1_x + r_mat[1, 1] * p1_y + r_mat[1, 2]) * inv_z - p2_inl[:, 1]
+    return int(np.count_nonzero(front & (dx * dx + dy * dy <= tol_sq)))
+
+
 def _looks_like_pure_rotation(
     p1_inl: np.ndarray, p2_inl: np.ndarray, r_est: np.ndarray, thresh_norm: float,
 ) -> bool:
@@ -1143,21 +1163,29 @@ def _looks_like_pure_rotation(
     n = p1_inl.shape[0]
     if n < 8:
         return True
-    b1 = np.column_stack((p1_inl, np.ones(n, dtype=np.float64)))
-    b2 = np.column_stack((p2_inl, np.ones(n, dtype=np.float64)))
-    b1_u = b1 / np.linalg.norm(b1, axis=1, keepdims=True)
-    b2_u = b2 / np.linalg.norm(b2, axis=1, keepdims=True)
+    # _recover_homography_pose requires >= 80% inliers within 1.5 * thresh_norm to classify a pair
+    # as panoramic; require >= 65% within 2.0 * thresh_norm here so distant backgrounds or minor
+    # baseline parallax (< 2.5 deg) do not trigger redundant RANSAC homography checks.
+    tol_sq = (2.0 * thresh_norm) ** 2
+    min_cnt = max(8, int(np.ceil(0.65 * n)))
+    if _count_rotational_inliers(p1_inl, p2_inl, r_est, tol_sq) >= min_cnt:
+        return True
+    inv_n1 = 1.0 / np.sqrt(1.0 + p1_inl[:, 0] ** 2 + p1_inl[:, 1] ** 2)
+    inv_n2 = 1.0 / np.sqrt(1.0 + p2_inl[:, 0] ** 2 + p2_inl[:, 1] ** 2)
+    b1_u = np.column_stack((p1_inl * inv_n1[:, None], inv_n1))
+    b2_u = np.column_stack((p2_inl * inv_n2[:, None], inv_n2))
     r_svd = _project_to_so3(b2_u.T @ b1_u)
-    tol = 2.0 * thresh_norm
-    for r_mat in (r_est, r_svd):
-        pred = (r_mat @ b1.T).T
-        front = pred[:, 2] > 1e-4
-        safe_z = np.where(front, pred[:, 2], 1.0)
-        err = np.linalg.norm(pred[:, :2] / safe_z[:, None] - p2_inl, axis=1)
-        if float(np.count_nonzero(front & (err <= tol))) >= 0.45 * n:
-            return True
-    cos_a = np.clip(np.einsum("ni,ni->n", b2_u, b1_u @ r_svd.T), -1.0, 1.0)
-    return float(np.degrees(np.median(np.arccos(cos_a)))) < 2.5
+    if _count_rotational_inliers(p1_inl, p2_inl, r_svd, tol_sq) >= min_cnt:
+        return True
+    # One trimmed Procrustes step tolerates minor epipolar outliers if the median is tight.
+    res_sq = np.sum((b2_u - b1_u @ r_svd.T) ** 2, axis=1)
+    med_sq = float(np.median(res_sq))
+    if med_sq <= 16.0 * tol_sq:
+        trim = res_sq <= max(4.0 * tol_sq, 6.0 * med_sq)
+        if np.count_nonzero(trim) >= min_cnt:
+            r_trim = _project_to_so3(b2_u[trim].T @ b1_u[trim])
+            return _count_rotational_inliers(p1_inl, p2_inl, r_trim, tol_sq) >= min_cnt
+    return False
 
 
 def _recover_single_pair_pose(
@@ -1211,6 +1239,14 @@ def _recover_single_pair_pose(
                     )
                     if pose is not None and len(pose[2]) >= required:
                         rotation, direction, surviving = pose
+                        if _looks_like_pure_rotation(
+                            norm_xy1[surviving[:, 0]], norm_xy2[surviving[:, 1]], rotation, thresh_norm
+                        ):
+                            hr, _, hi, pure, hm = _recover_homography_pose(
+                                pts1, pts2, matches, thresh_norm
+                            )
+                            if pure and hi is not None and len(hi) >= int(0.95 * len(surviving)):
+                                return hr, None, hi, True, None, hm, "stored"
                         return (
                             rotation, direction, surviving, False, _skew(direction) @ rotation,
                             pair.H, "stored",
@@ -1227,16 +1263,14 @@ def _recover_single_pair_pose(
                     e_cnt = len(e_best_inl)
 
     source = "retry" if used_retry else "estimated"
-    is_uncalibrated = pair.config == int(TwoViewConfig.UNCALIBRATED)
-    # Check homography when translation is weak, planar was flagged, or an uncalibrated
-    # pair passes the fast pure-rotation / low-parallax pre-screen.
+    # Check homography when translation is weak, planar was flagged, or the pair
+    # passes the fast pure-rotation / near-zero-parallax pre-screen.
     check_homography = (
         used_retry
         or is_planar_cfg
         or e_cnt < max(8, min_inlier_num)
         or (
-            is_uncalibrated
-            and e_best_r is not None
+            e_best_r is not None
             and e_best_inl is not None
             and _looks_like_pure_rotation(
                 norm_xy1[e_best_inl[:, 0]], norm_xy2[e_best_inl[:, 1]], e_best_r, thresh_norm
@@ -1252,7 +1286,7 @@ def _recover_single_pair_pose(
             if h_pure_rot and (
                 pair.config == int(TwoViewConfig.PANORAMIC)
                 or h_cnt > e_cnt
-                or ((used_retry or is_uncalibrated or is_planar_cfg) and h_cnt >= int(0.95 * e_cnt))
+                or (check_homography and h_cnt >= int(0.95 * e_cnt))
             ):
                 return h_r, None, h_inl, True, None, h_mat, source
             if not h_pure_rot and h_t is not None and (
@@ -1337,6 +1371,7 @@ def estimate_relative_poses(
             undist_valid,
             max_epipolar_error_px=max_epipolar_error_px,
             min_inlier_num=min_inlier_num,
+            cancel_event=cancel_event,
         )
         reused += len(gpu_resolved)
 
