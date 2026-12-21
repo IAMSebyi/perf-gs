@@ -2090,3 +2090,77 @@ def test_pure_rotation_prescreen_rejects_small_baseline_parallax() -> None:
     p2_rot[85:] += 0.08
     rot_wrong, _ = cv2.Rodrigues(np.array([0.0, 0.3, 0.0]))
     assert _looks_like_pure_rotation(p1, p2_rot, rot_wrong, thresh_norm)
+
+    # Pure rotation with 30% coherent biased outliers still triggers via 2-ray triad fallback.
+    p2_biased = b2[:, :2] / b2[:, 2:3] + rng.normal(0.0, 0.0005, (n_pts, 2))
+    p2_biased[:30, 0] += 0.15
+    assert _looks_like_pure_rotation(p1, p2_biased, rot_wrong, thresh_norm)
+
+
+def test_gpu_view_graph_verifier_uncalibrated_f_only_matches_cpu(gpu_device) -> None:
+    from trainer.backend.sfm.view_graph_gpu import ViewGraphVerifier
+
+    rng = np.random.default_rng(91)
+    xyz = np.column_stack((rng.uniform(-1, 1, (100, 2)), rng.uniform(2.5, 4.5, 100)))
+    cam = SfMCamera(0, 1, CameraModelId.PINHOLE, 800, 600, np.array([512.0, 500.0, 400.0, 300.0]), True)
+    k_mat = cam.intrinsic_matrix()
+    k_inv = np.linalg.inv(k_mat)
+    images = [SfMImage(0, 1, "a.png", 0), SfMImage(1, 2, "b.png", 0)]
+    t_gt = np.array([0.5, 0.0, 0.0])
+    kps = [
+        colmap_project_points(xyz, cam.model_id, cam.params),
+        colmap_project_points(xyz - t_gt, cam.model_id, cam.params),
+    ]
+    idx = np.arange(len(xyz), dtype=np.int32)
+    matches = np.column_stack((idx, idx))
+    e_gt = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    f_gt = k_inv.T @ e_gt @ k_inv
+
+    pair_cpu = SfMPair(0, 1, matches, matches, config=TwoViewConfig.UNCALIBRATED, F=f_gt, has_verified_geometry=True)
+    pair_gpu = SfMPair(0, 1, matches, matches, config=TwoViewConfig.UNCALIBRATED, F=f_gt, has_verified_geometry=True)
+    estimate_relative_poses([cam], images, kps, [pair_cpu], gpu_verifier=None, max_workers=1)
+    estimate_relative_poses([cam], images, kps, [pair_gpu], gpu_verifier=ViewGraphVerifier.create(gpu_device), max_workers=1)
+
+    assert pair_cpu.valid == pair_gpu.valid is True
+    assert pair_cpu.config == pair_gpu.config == int(TwoViewConfig.CALIBRATED)
+    assert pair_cpu.is_pure_rotation == pair_gpu.is_pure_rotation is False
+    np.testing.assert_allclose(pair_gpu.rel_translation, pair_cpu.rel_translation, atol=1e-4)
+
+
+def test_view_graph_cancellation_mid_batch(gpu_device, monkeypatch) -> None:
+    from threading import Event
+    from trainer.backend.sfm import view_graph_gpu
+    from trainer.backend.sfm.cancellation import ReconstructionCancelledError
+    from trainer.backend.sfm.view_graph_gpu import ViewGraphVerifier
+
+    rng = np.random.default_rng(0)
+    cam = SfMCamera(0, 1, CameraModelId.PINHOLE, 640, 480, np.array([500.0, 500.0, 320.0, 240.0]), True)
+    images = [SfMImage(0, 1, "a.png", 0), SfMImage(1, 2, "b.png", 0)]
+    pts3 = np.column_stack((rng.uniform(-5, 5, 50), rng.uniform(-3, 3, 50), rng.uniform(100, 120, 50)))
+    p1n = pts3[:, :2] / pts3[:, 2:3]
+    p2n = (pts3 - np.array([0.05, 0.0, 0.0]))[:, :2] / (pts3 - np.array([0.05, 0.0, 0.0]))[:, 2:3]
+    e_tiny = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    matches = np.column_stack((np.arange(50), np.arange(50))).astype(np.int32)
+    pairs = [
+        SfMPair(0, 1, matches, matches, E=e_tiny, config=int(TwoViewConfig.CALIBRATED), has_verified_geometry=True)
+        for _ in range(4)
+    ]
+    cancel_ev = Event()
+    orig_rhp = view_graph_gpu._recover_homography_pose
+    calls = 0
+
+    def hook(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        cancel_ev.set()
+        return orig_rhp(*args, **kwargs)
+
+    monkeypatch.setattr(view_graph_gpu, "_recover_homography_pose", hook)
+    verifier = ViewGraphVerifier.create(gpu_device)
+    with pytest.raises(ReconstructionCancelledError):
+        verifier.verify_stored_essential_pairs(
+            [cam], images, pairs, [0, 1, 2, 3],
+            [p1n, p2n], [np.ones(50, bool), np.ones(50, bool)],
+            max_epipolar_error_px=4.0, min_inlier_num=30, cancel_event=cancel_ev,
+        )
+    assert calls == 1

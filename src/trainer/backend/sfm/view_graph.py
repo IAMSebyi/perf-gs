@@ -1156,6 +1156,87 @@ def _count_rotational_inliers(
     return int(np.count_nonzero(front & (dx * dx + dy * dy <= tol_sq)))
 
 
+_TRIAD_K_IDS = np.arange(48, dtype=np.int64)
+
+
+def _triad_rotation_prescreen(
+    p1_inl: np.ndarray,
+    p2_inl: np.ndarray,
+    b1_u: np.ndarray,
+    b2_u: np.ndarray,
+    tol_sq: float,
+    min_cnt: int,
+) -> bool:
+    """Bounded vectorized 2-ray SO(3) triad check for pure rotations with coherent outliers."""
+    n = p1_inl.shape[0]
+    if n < 8:
+        return False
+    # Deterministic strided index pairs avoid per-call RNG construction overhead.
+    ia = (_TRIAD_K_IDS * 37) % n
+    ib = (ia + 1 + (_TRIAD_K_IDS * 53) % (n - 1)) % n
+    u1 = b1_u[ia]
+    b1b = b1_u[ib]
+    u2 = b2_u[ia]
+    b2b = b2_u[ib]
+    cos1 = (u1 * b1b).sum(axis=1)
+    cos2 = (u2 * b2b).sum(axis=1)
+    sin_sq1 = 1.0 - cos1 * cos1
+    sin_sq2 = 1.0 - cos2 * cos2
+    # |cos(a) - cos(b)| <= sin(theta) * |a - b| keeps angle gating tight across normal 3D views.
+    ok = (
+        (sin_sq1 >= 0.008)
+        & (sin_sq2 >= 0.008)
+        & ((cos1 - cos2) ** 2 <= 4.0 * tol_sq * np.maximum(sin_sq1, sin_sq2))
+    )
+    if int(np.count_nonzero(ok)) < 13:
+        return False
+    idx = np.flatnonzero(ok)[:8]
+
+    u1 = u1[idx]
+    b1b = b1b[idx]
+    u2 = u2[idx]
+    b2b = b2b[idx]
+    # Explicit 3D cross products avoid np.cross dispatch overhead on small arrays.
+    v1 = np.empty_like(u1)
+    v1[:, 0] = u1[:, 1] * b1b[:, 2] - u1[:, 2] * b1b[:, 1]
+    v1[:, 1] = u1[:, 2] * b1b[:, 0] - u1[:, 0] * b1b[:, 2]
+    v1[:, 2] = u1[:, 0] * b1b[:, 1] - u1[:, 1] * b1b[:, 0]
+    v2 = np.empty_like(u2)
+    v2[:, 0] = u2[:, 1] * b2b[:, 2] - u2[:, 2] * b2b[:, 1]
+    v2[:, 1] = u2[:, 2] * b2b[:, 0] - u2[:, 0] * b2b[:, 2]
+    v2[:, 2] = u2[:, 0] * b2b[:, 1] - u2[:, 1] * b2b[:, 0]
+    n1 = np.maximum(np.sqrt((v1 * v1).sum(axis=1)), 1e-12)
+    n2 = np.maximum(np.sqrt((v2 * v2).sum(axis=1)), 1e-12)
+    v1 = v1 / n1[:, None]
+    v2 = v2 / n2[:, None]
+    w1 = np.empty_like(u1)
+    w1[:, 0] = u1[:, 1] * v1[:, 2] - u1[:, 2] * v1[:, 1]
+    w1[:, 1] = u1[:, 2] * v1[:, 0] - u1[:, 0] * v1[:, 2]
+    w1[:, 2] = u1[:, 0] * v1[:, 1] - u1[:, 1] * v1[:, 0]
+    w2 = np.empty_like(u2)
+    w2[:, 0] = u2[:, 1] * v2[:, 2] - u2[:, 2] * v2[:, 1]
+    w2[:, 1] = u2[:, 2] * v2[:, 0] - u2[:, 0] * v2[:, 2]
+    w2[:, 2] = u2[:, 0] * v2[:, 1] - u2[:, 1] * v2[:, 0]
+
+    rots = (
+        u2[:, :, None] * u1[:, None, :]
+        + v2[:, :, None] * v1[:, None, :]
+        + w2[:, :, None] * w1[:, None, :]
+    )
+    m = min(n, 24)
+    sub = np.linspace(0, n - 1, m, dtype=np.int64)
+    s1 = b1_u[sub]
+    s2 = b2_u[sub]
+    pred = np.einsum("kij,mj->kmi", rots, s1)
+    err = ((pred - s2[None, :, :]) ** 2).sum(axis=2)
+    sub_hits = (err <= 4.0 * tol_sq).sum(axis=1)
+    need = max(4, int(np.ceil(0.45 * m)))
+    for k in np.flatnonzero(sub_hits >= need).tolist():
+        if _count_rotational_inliers(p1_inl, p2_inl, rots[k], tol_sq) >= min_cnt:
+            return True
+    return False
+
+
 def _looks_like_pure_rotation(
     p1_inl: np.ndarray, p2_inl: np.ndarray, r_est: np.ndarray, thresh_norm: float,
 ) -> bool:
@@ -1184,8 +1265,11 @@ def _looks_like_pure_rotation(
         trim = res_sq <= max(4.0 * tol_sq, 6.0 * med_sq)
         if np.count_nonzero(trim) >= min_cnt:
             r_trim = _project_to_so3(b2_u[trim].T @ b1_u[trim])
-            return _count_rotational_inliers(p1_inl, p2_inl, r_trim, tol_sq) >= min_cnt
-    return False
+            if _count_rotational_inliers(p1_inl, p2_inl, r_trim, tol_sq) >= min_cnt:
+                return True
+    # Bounded 2-ray triad fallback recovers pure rotations with coherent outlier clusters
+    # that bias the full-set Procrustes SVD past the trim gate.
+    return _triad_rotation_prescreen(p1_inl, p2_inl, b1_u, b2_u, tol_sq, min_cnt)
 
 
 def _recover_single_pair_pose(
@@ -1196,6 +1280,10 @@ def _recover_single_pair_pose(
     valid2: np.ndarray,
     thresh_norm: float,
     min_inlier_num: int,
+    *,
+    k1: np.ndarray | None = None,
+    k2: np.ndarray | None = None,
+    distorted: bool = False,
 ) -> tuple[
     np.ndarray | None, np.ndarray | None, np.ndarray | None, bool,
     np.ndarray | None, np.ndarray | None, str,
@@ -1227,8 +1315,22 @@ def _recover_single_pair_pose(
     )
 
     if pair.config != int(TwoViewConfig.PANORAMIC):
-        if pair.config == int(TwoViewConfig.CALIBRATED) and pair.has_verified_geometry:
-            stored_essential = _project_to_essential_manifold(pair.E)
+        if (
+            pair.config in (int(TwoViewConfig.CALIBRATED), int(TwoViewConfig.UNCALIBRATED))
+            and pair.has_verified_geometry
+        ):
+            e_raw = pair.E
+            if (
+                e_raw is None
+                and pair.F is not None
+                and pair.F.shape == (3, 3)
+                and not distorted
+                and k1 is not None
+                and k2 is not None
+                and np.all(np.isfinite(pair.F))
+            ):
+                e_raw = k2.T @ pair.F @ k1
+            stored_essential = _project_to_essential_manifold(e_raw)
             if stored_essential is not None:
                 # A stored model is useful only if it still explains nearly all verified matches.
                 required = max(min_inlier_num, (9 * len(raw_corr) + 9) // 10)
@@ -1354,6 +1456,9 @@ def estimate_relative_poses(
             undist_valid[pair.idx2],
             thresh,
             min_inlier_num,
+            k1=c1.intrinsic_matrix(),
+            k2=c2.intrinsic_matrix(),
+            distorted=(c1.has_nonzero_distortion or c2.has_nonzero_distortion),
         )
         return p_idx, *res
 
@@ -1406,6 +1511,8 @@ def estimate_relative_poses(
         pair.H = h_mat
         if is_pure_rot:
             pair.config = int(TwoViewConfig.PANORAMIC)
+        elif source == "stored":
+            pair.config = int(TwoViewConfig.CALIBRATED)
 
     if progress is not None:
         progress(f"[sfm] relative poses reused validated essential matrices for {reused}/{len(valid_indices)} pairs")
