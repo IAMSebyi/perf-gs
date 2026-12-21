@@ -1,0 +1,16 @@
+src/trainer/frontend/stbn_download.py
+  h_af746f1f05a814 13,187,190-216,218
+tests/test_stbn.py
+  h_af746f1f05a814 575-598
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "769071906f3be8d679005ecc6a5b33e3b0fa449a",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
