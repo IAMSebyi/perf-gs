@@ -20,8 +20,11 @@ static const float BA_MIN_NORM_FOCAL = 1e-3f;
 static const float BA_MAX_NORM_FOCAL = 1e3f;
 static const float BA_MAX_RADIAL_DISTORTION = 5.0f;
 static const float BA_MAX_TANGENTIAL_DISTORTION = 1.0f;
-static const float BA_BEHIND_CAM_BASE_FACTOR = 10.0f;
-static const float BA_BEHIND_CAM_SLOPE_FACTOR = 4.0f;
+static const float BA_BEHIND_CAM_SLOPE_FACTOR = 40.0f;
+// Limit extreme outlier residuals before forming float32 normal equations.
+// The large coordinate limit keeps distortion polynomials representable.
+static const float BA_MAX_PROJECTION_COORD = 1e5f;
+static const float BA_MAX_REPROJECTION_RESIDUAL = 64.0f;
 
 uint activeDofForCameraModel(uint model_id)
 {
@@ -1095,9 +1098,18 @@ float behindCamScale(BundleAdjustParams params)
     return max(4.0f * params.huber_delta_norm, 1.0f);
 }
 
-float depthIrlsWeight(float rz, BundleAdjustParams params)
+float depthIrlsWeight(float4 rw, BundleAdjustParams params)
 {
-    return (params.use_depths != 0u) ? huberIrlsWeight(abs(rz), params.huber_delta_norm) : 0.0f;
+    // When depths are disabled, weight the behind-camera z penalty identically to (rx, ry).
+    return (params.use_depths != 0u) ? huberIrlsWeight(abs(rw.z), params.huber_delta_norm) : rw.w;
+}
+
+float observationCost(float3 r, BundleAdjustParams params)
+{
+    if (params.use_depths == 0u)
+        return huberLoss(safeLength3(r), params.huber_delta_norm);
+    return huberLoss(safeLength2(r.xy), params.huber_delta_norm)
+         + huberLoss(abs(r.z), params.huber_delta_norm);
 }
 
 // Unified forward projection and huber_delta_norm-scaled differentiable behind-camera barrier.
@@ -1110,21 +1122,10 @@ float3 evaluateObservationResidual(
     BundleAdjustParams params,
     out bool valid_front)
 {
-    if (p_cam.z <= params.min_depth_norm)
-    {
-        valid_front = false;
-        float pen_s = behindCamScale(params);
-        float pen = pen_s * (
-            BA_BEHIND_CAM_BASE_FACTOR
-            + BA_BEHIND_CAM_SLOPE_FACTOR * (params.min_depth_norm - p_cam.z)
-        );
-        return float3(pen, 0.0f, 0.0f);
-    }
-
-    valid_front = true;
-    float inv_z = 1.0f / p_cam.z;
-    float u = p_cam.x * inv_z;
-    float v = p_cam.y * inv_z;
+    valid_front = p_cam.z > params.min_depth_norm;
+    float inv_z = 1.0f / max(p_cam.z, params.min_depth_norm);
+    float u = clamp(p_cam.x * inv_z, -BA_MAX_PROJECTION_COORD, BA_MAX_PROJECTION_COORD);
+    float v = clamp(p_cam.y * inv_z, -BA_MAX_PROJECTION_COORD, BA_MAX_PROJECTION_COORD);
 
     bool shared_f = (model_id == BA_CAMERA_SIMPLE_PINHOLE)
                  || (model_id == BA_CAMERA_SIMPLE_RADIAL)
@@ -1149,7 +1150,13 @@ float3 evaluateObservationResidual(
     if (params.use_depths != 0u && obs_2d_depth.w > 0.5f)
         rz = params.depth_weight_norm * (inv_z - obs_2d_depth.z);
 
-    return float3(rx, ry, rz);
+    if (!valid_front)
+    {
+        float penalty = BA_BEHIND_CAM_SLOPE_FACTOR * behindCamScale(params)
+                      * (params.min_depth_norm - p_cam.z);
+        rz += (rz < 0.0f ? -penalty : penalty);
+    }
+    return float3(clamp(float2(rx, ry), -BA_MAX_REPROJECTION_RESIDUAL, BA_MAX_REPROJECTION_RESIDUAL), rz);
 }
 
 // Unified analytic residual and Jacobians (J_pose, J_pt, J_intr) for all 5 COLMAP models.
@@ -1177,25 +1184,11 @@ void linearizeObservationModel(
     float3 p_cam = mul(R_i, X_p) + t_i;
     bool valid_front = false;
     residual = evaluateObservationResidual(p_cam, intr, model_id, obs_2d_depth, params, valid_front);
-    float r2d_norm = safeLength2(residual.xy);
-    irls_weight = huberIrlsWeight(r2d_norm, params.huber_delta_norm);
-    if (!valid_front)
-    {
-        // Exact derivative of behind-camera z-barrier wrt p_cam.z pushes p_cam.z > min_depth_norm
-        // and keeps objective, normal equations, and quadratic predicted reduction consistent.
-        float pen_slope = BA_BEHIND_CAM_SLOPE_FACTOR * behindCamScale(params);
-        float3 gx_b = float3(0.0f, 0.0f, -pen_slope);
-        float3 cx_b = cross(p_cam, gx_b);
-        j_pose.r0_lo = float4(gx_b, cx_b.x);
-        j_pose.r0_hi = float4(cx_b.y, cx_b.z, 0.0f, 0.0f);
-        float3x3 Rt_b = transpose(R_i);
-        j_pt.r0 = float4(mul(Rt_b, gx_b), 0.0f);
-        return;
-    }
-
-    float inv_z = 1.0f / p_cam.z;
-    float u = p_cam.x * inv_z;
-    float v = p_cam.y * inv_z;
+    float r_norm = params.use_depths != 0u ? safeLength2(residual.xy) : safeLength3(residual);
+    irls_weight = huberIrlsWeight(r_norm, params.huber_delta_norm);
+    float inv_z = 1.0f / max(p_cam.z, params.min_depth_norm);
+    float u = clamp(p_cam.x * inv_z, -BA_MAX_PROJECTION_COORD, BA_MAX_PROJECTION_COORD);
+    float v = clamp(p_cam.y * inv_z, -BA_MAX_PROJECTION_COORD, BA_MAX_PROJECTION_COORD);
 
     bool shared_f = (model_id == BA_CAMERA_SIMPLE_PINHOLE)
                  || (model_id == BA_CAMERA_SIMPLE_RADIAL)
@@ -1225,11 +1218,26 @@ void linearizeObservationModel(
 
     float2 dx_duv = fx * float2(dud_du, dud_dv);
     float2 dy_duv = fy * float2(dvd_du, dvd_dv);
+    // Saturate extreme off-image normalized coordinates before evaluating
+    // high-order distortion polynomials and their Jacobians.
+    float2 active_uv = float2(abs(p_cam.x * inv_z) < BA_MAX_PROJECTION_COORD ? 1.0f : 0.0f,
+                              abs(p_cam.y * inv_z) < BA_MAX_PROJECTION_COORD ? 1.0f : 0.0f);
+    dx_duv *= active_uv;
+    dy_duv *= active_uv;
 
-    float3 gx = inv_z * float3(dx_duv.x, dx_duv.y, -(dx_duv.x * u + dx_duv.y * v));
-    float3 gy = inv_z * float3(dy_duv.x, dy_duv.y, -(dy_duv.x * u + dy_duv.y * v));
+    bool active_x = abs(residual.x) < BA_MAX_REPROJECTION_RESIDUAL;
+    bool active_y = abs(residual.y) < BA_MAX_REPROJECTION_RESIDUAL;
+    float3 gx = active_x ? inv_z * float3(dx_duv.x, dx_duv.y, -(dx_duv.x * u + dx_duv.y * v)) : float3(0.0f);
+    float3 gy = active_y ? inv_z * float3(dy_duv.x, dy_duv.y, -(dy_duv.x * u + dy_duv.y * v)) : float3(0.0f);
     float3 gz = float3(0.0f);
-    if (params.use_depths != 0u && obs_2d_depth.w > 0.5f)
+    if (!valid_front)
+    {
+        gx.z = 0.0f;
+        gy.z = 0.0f;
+        float slope = BA_BEHIND_CAM_SLOPE_FACTOR * behindCamScale(params);
+        gz.z = residual.z < 0.0f ? slope : -slope;
+    }
+    else if (params.use_depths != 0u && obs_2d_depth.w > 0.5f)
         gz = float3(0.0f, 0.0f, -params.depth_weight_norm * inv_z * inv_z);
 
     float3 cx = cross(p_cam, gx);
@@ -1273,6 +1281,16 @@ void linearizeObservationModel(
             j_intr.r0_hi = float4(fx * uv2, fx * r2_2u2, 0.0f, 0.0f);
             j_intr.r1_lo = float4(0.0f, v_d, fy * v * r2, fy * v * r4);
             j_intr.r1_hi = float4(fy * r2_2v2, fy * uv2, 0.0f, 0.0f);
+        }
+        if (!active_x)
+        {
+            j_intr.r0_lo = float4(0.0f);
+            j_intr.r0_hi = float4(0.0f);
+        }
+        if (!active_y)
+        {
+            j_intr.r1_lo = float4(0.0f);
+            j_intr.r1_hi = float4(0.0f);
         }
     }
 }

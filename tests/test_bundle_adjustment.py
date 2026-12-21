@@ -231,14 +231,9 @@ def _eval_norm_residual_np(
     """Exact float64 normalized 3D observation residual matching Slang evaluateObservationResidual."""
     rot_i = quat_wxyz_to_rotmat(quat_i[None, :])[0]
     p_cam = rot_i @ pt_p + trans_i
-    if p_cam[2] <= min_depth_norm:
-        pen_s = max(4.0 * huber_delta_norm, 1.0)
-        pen = pen_s * (10.0 + 4.0 * (min_depth_norm - p_cam[2]))
-        return np.array([pen, 0.0, 0.0], dtype=np.float64)
-
-    inv_z = 1.0 / p_cam[2]
-    u = p_cam[0] * inv_z
-    v = p_cam[1] * inv_z
+    inv_z = 1.0 / max(p_cam[2], min_depth_norm)
+    u = np.clip(p_cam[0] * inv_z, -1e5, 1e5)
+    v = np.clip(p_cam[1] * inv_z, -1e5, 1e5)
 
     shared_f = model_id in (
         int(CameraModelId.SIMPLE_PINHOLE),
@@ -264,7 +259,10 @@ def _eval_norm_residual_np(
     rz = 0.0
     if use_depths and obs_4[3] > 0.5:
         rz = depth_weight_norm * (inv_z - obs_4[2])
-    return np.array([rx, ry, rz], dtype=np.float64)
+    if p_cam[2] <= min_depth_norm:
+        penalty = 40.0 * max(4.0 * huber_delta_norm, 1.0) * (min_depth_norm - p_cam[2])
+        rz += -penalty if rz < 0.0 else penalty
+    return np.array([np.clip(rx, -64., 64.), np.clip(ry, -64., 64.), rz], dtype=np.float64)
 
 
 def _apply_intr_step_np(intr_8: np.ndarray, model_id: int, delta_6: np.ndarray) -> np.ndarray:
@@ -1255,6 +1253,12 @@ def test_gpu_behind_camera_jacobian_and_cost_barrier(gpu_device) -> None:
     cost_front_500px, *_ = eval_single_obs_cost(np.array([0.0, 0.0, 1.0]), np.array([1000.0, 500.0]))
     cost_behind, rw_b, jp_b, jx_b, ref_b = eval_single_obs_cost(np.array([0.0, 0.0, -0.25]), np.array([500.0, 500.0]))
     assert cost_behind > 5.0 * cost_front_500px
+    front, *_ = eval_single_obs_cost(np.array([0.1, 0.0, 0.000101]), np.array([500.0, 500.0]))
+    below, *_ = eval_single_obs_cost(np.array([0.1, 0.0, 0.000099]), np.array([500.0, 500.0]))
+    assert below >= front * 0.999
+    assert below == pytest.approx(front, rel=0.01)
+    wide_cost, *_ = eval_single_obs_cost(np.array([9.0, 0.0, 1.0]), np.array([9500.0, 500.0]))
+    assert wide_cost < 1e-8
 
     # 2. Verify analytic behind-camera residual, IRLS weight, and Jacobians match float64 FD.
     q0, t0, x0, intr0, obs0, sp = ref_b
@@ -1528,3 +1532,39 @@ def test_gpu_ba_wide_fov_and_telephoto_injectivity_guard(gpu_device) -> None:
     assert check_radial_distortion_injective(
         CameraModelId.SIMPLE_RADIAL, est_wide, image_size=(1280.0, 960.0),
     )
+
+
+def test_opencv_tangential_distortion_fold() -> None:
+    params = np.array([500.0, 500.0, 500.0, 500.0, 0.0, 0.0, 0.0, 1.0])
+    assert not check_radial_distortion_injective(CameraModelId.OPENCV, params, image_size=(1000, 1000))
+    params[-1] = 0.005
+    assert check_radial_distortion_injective(CameraModelId.OPENCV, params, image_size=(1000, 1000))
+
+
+def test_ba_rejects_nonfinite_predicted_reduction(gpu_device, monkeypatch) -> None:
+    scene = _make_synthetic_ba_scene(
+        num_views=4, num_points=15, camera_models=[CameraModelId.SIMPLE_PINHOLE], seed=801,
+    )
+    ba = BundleAdjuster.create(gpu_device, config=BundleAdjustmentConfig(max_iterations=2))
+    original = ba._read_cost_pair
+    calls = 0
+
+    def read_cost(buffers):
+        nonlocal calls
+        cost, pred = original(buffers)
+        calls += 1
+        return cost, pred if calls == 1 else float("nan")
+
+    monkeypatch.setattr(ba, "_read_cost_pair", read_cost)
+    res = ba.solve(
+        view_indices=scene["view_indices"],
+        pt_indices=scene["pt_indices"],
+        points_2d=scene["points_2d"],
+        init_cam_rotations=scene["cam_rotations"],
+        init_cam_translations=scene["cam_translations"],
+        init_pt_positions=scene["pt_positions"] + 0.03,
+        camera_models=scene["camera_models"],
+        camera_params=scene["camera_params"],
+    )
+    assert calls >= 2 and res.accepted_steps == 0
+    assert res.final_cost == res.initial_cost

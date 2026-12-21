@@ -352,7 +352,7 @@ def check_radial_distortion_injective(
     image_size: tuple[float, float] | None = None,
     min_derivative: float = 0.05,
 ) -> bool:
-    """Return True if radial distortion r_d(r) = r * (1 + k1 r^2 + k2 r^4) is strictly monotonic.
+    """Check radial monotonicity and certify the full OPENCV distortion Jacobian.
 
     Checks ``dr_d/dr > min_derivative`` on ``[0, r_max]`` where ``r_max`` is ``max_radius_norm``
     if supplied, otherwise derived from ``image_size`` / principal-point corner FOV (or ``1.0``
@@ -389,6 +389,19 @@ def check_radial_distortion_injective(
         deriv = 1.0 + 3.0 * k1 * x + 5.0 * k2 * x * x
         if not np.isfinite(deriv) or deriv <= min_derivative:
             return False
+    if mid == CameraModelId.OPENCV:
+        # The full symmetric Jacobian is radial plus a tangential perturbation.
+        # Its tangential spectral norm is bounded by 6*r*hypot(p1,p2).
+        tangential = float(np.hypot(p[6], p[7]))
+        radii = np.linspace(0.0, r_max, 65)
+        for lo, hi in zip(radii[:-1], radii[1:]):
+            for a, b in ((k1, k2), (3.0*k1, 5.0*k2)):
+                xs = [lo*lo, hi*hi]
+                if b != 0.0 and xs[0] < -a/(2.0*b) < xs[1]:
+                    xs.append(-a/(2.0*b))
+                lower = min(1.0 + a*x + b*x*x for x in xs) - 6.0*hi*tangential
+                if not np.isfinite(lower) or lower <= min_derivative:
+                    return False
     return True
 
 
@@ -1330,6 +1343,12 @@ class BundleAdjuster(ComputePass):
             for m in model_ids
         )
 
+        for c_idx, (mid, p) in enumerate(zip(model_ids, param_list)):
+            size = None if image_sizes_arr is None else tuple(image_sizes_arr[c_idx])
+            radius = camera_fov_corner_radius_norm(mid, p, image_size=size)
+            if not check_radial_distortion_injective(mid, p, max_radius_norm=radius):
+                raise ValueError(f"camera {c_idx} has non-injective distortion")
+
         cfg = self.config
         inv_depths_in, valid_depth_mask = _prepare_depth_inputs(
             cfg.use_depths, num_obs, obs_depths, obs_inv_depths, depth_valid
@@ -1519,7 +1538,7 @@ class BundleAdjuster(ComputePass):
                         trial_intr_ok = False
                         break
 
-            if np.isfinite(trial_cost_norm) and actual_reduction > 0.0 and trial_intr_ok:
+            if np.isfinite([trial_cost_norm, current_cost_norm, pred_reduction]).all() and actual_reduction > 0.0 and trial_intr_ok:
                 prev_cost = current_cost_norm
                 buffers.swap_trial()
                 linearize = True

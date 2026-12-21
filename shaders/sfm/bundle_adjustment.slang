@@ -134,9 +134,7 @@ void baEvaluateCostBlocks(
         float3 r_k = evaluateObservationResidual(
             p_cam, cam_intrinsics[meta.z], meta.w, obs_d, params, valid_front
         );
-        float cost_k = huberLoss(safeLength2(r_k.xy), params.huber_delta_norm);
-        if (valid_front && params.use_depths != 0u && obs_d.w > 0.5f)
-            cost_k += huberLoss(abs(r_k.z), params.huber_delta_norm);
+        float cost_k = observationCost(r_k, params);
         acc_cost.add(cost_k);
     }
 
@@ -311,7 +309,7 @@ void baAssemblePoints(
     {
         float4 rw = obs_res_weight[k];
         float w_2d = rw.w;
-        float w_z = depthIrlsWeight(rw.z, params);
+        float w_z = depthIrlsWeight(rw, params);
         if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         Mat3x3 jx = obs_j_pt[k];
@@ -397,7 +395,7 @@ void baAssembleViews(
         uint k = view_obs_indices[idx];
         float4 rw = obs_res_weight[k];
         float w_2d = rw.w;
-        float w_z = depthIrlsWeight(rw.z, params);
+        float w_z = depthIrlsWeight(rw, params);
         if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
 
@@ -663,7 +661,7 @@ void baPcgScatterPointWtP(
     {
         float4 rw = obs_res_weight[k];
         float w_2d = rw.w;
-        float w_z = depthIrlsWeight(rw.z, params);
+        float w_z = depthIrlsWeight(rw, params);
         if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         uint4 meta = obs_meta[k];
@@ -722,7 +720,7 @@ void baPcgGatherViewSp(
         uint k = view_obs_indices[idx];
         float4 rw = obs_res_weight[k];
         float w_2d = rw.w;
-        float w_z = depthIrlsWeight(rw.z, params);
+        float w_z = depthIrlsWeight(rw, params);
         if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         uint pt_idx = obs_meta[k].y;
@@ -1102,7 +1100,7 @@ void baRecoverPoints(
     {
         float4 rw = obs_res_weight[k];
         float w_2d = rw.w;
-        float w_z = depthIrlsWeight(rw.z, params);
+        float w_z = depthIrlsWeight(rw, params);
         if (w_2d <= 0.0f && w_z <= 0.0f)
             continue;
         uint4 meta = obs_meta[k];
@@ -1158,14 +1156,12 @@ void baEvaluateTrialBlocks(
         float3 r_trial = evaluateObservationResidual(
             p_cam_trial, trial_cam_intrinsics[meta.z], meta.w, obs_d, params, valid_front
         );
-        float trial_cost_k = huberLoss(safeLength2(r_trial.xy), params.huber_delta_norm);
-        if (valid_front && params.use_depths != 0u && obs_d.w > 0.5f)
-            trial_cost_k += huberLoss(abs(r_trial.z), params.huber_delta_norm);
+        float trial_cost_k = observationCost(r_trial, params);
         acc_cost.add(trial_cost_k);
 
         float4 rw_old = obs_res_weight[k];
         float w_2d = rw_old.w;
-        float w_z = depthIrlsWeight(rw_old.z, params);
+        float w_z = depthIrlsWeight(rw_old, params);
         if (w_2d > 0.0f || w_z > 0.0f)
         {
             float3 dr_k = mat3x6MulVec(obs_j_pose[k], pcg_dx[meta.x])
