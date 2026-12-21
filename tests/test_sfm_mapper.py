@@ -1998,3 +1998,240 @@ def test_gpu_view_graph_verifier_matches_cpu_and_recovers_f(gpu_device, monkeypa
     assert np.dot(pairs[2].rel_translation, exp_03) > 0.999
 
 
+def test_cpp_accel_parity_db_tracks_and_gram(monkeypatch, tmp_path: Path) -> None:
+    from trainer.backend.sfm._native import get_sfm_accel
+    from trainer.backend.sfm.tracks import compact_supported_views_and_tracks
+    from trainer.backend.sfm.view_graph import (
+        _aspect_center_transform,
+        extract_gram_coefficients,
+        gram_proportionality_residuals_and_jacobians,
+    )
+
+    accel = get_sfm_accel()
+    if accel is None:
+        pytest.skip("perf_gs_sfm_cpp native extension not installed")
+
+    # 1. Database unpacking parity (2/4/6 kp columns, non-finite kp, swapped pair, TVG + raw fallback).
+    db_path = tmp_path / "cpp_parity.db"
+    rng = np.random.default_rng(314)
+    con = sqlite3.connect(str(db_path))
+    try:
+        _create_colmap_schema(con)
+        p_pinhole = np.array([620.0, 625.0, 320.0, 240.0], dtype="<f8")
+        con.execute(
+            "INSERT INTO cameras VALUES (?, ?, ?, ?, ?, ?)",
+            (1, int(CameraModelId.PINHOLE), 640, 480, p_pinhole.tobytes(), 1),
+        )
+        kp_cols_map = {10: 2, 20: 4, 30: 6}
+        for img_id, cols in kp_cols_map.items():
+            con.execute("INSERT INTO images VALUES (?, ?, ?)", (img_id, f"im_{img_id}.png", 1))
+            kp = np.zeros((45, cols), dtype="<f4")
+            kp[:, :2] = rng.uniform(20.0, 460.0, size=(45, 2)).astype("<f4")
+            kp[3, 1] = np.nan
+            con.execute(
+                "INSERT INTO keypoints VALUES (?, ?, ?, ?)",
+                (img_id, 45, cols, kp.tobytes()),
+            )
+
+        m40 = np.column_stack([np.arange(40, dtype="<u4"), np.arange(40, dtype="<u4")])
+        f_mat = np.array([[0.0, -1e-5, 2e-3], [1e-5, 0.0, -1e-3], [-2e-3, 1e-3, 0.0]], dtype="<f8")
+        con.execute(
+            "INSERT INTO two_view_geometries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                encode_pair_id(20, 10),
+                40,
+                2,
+                m40.tobytes(),
+                int(TwoViewConfig.CALIBRATED),
+                f_mat.tobytes(),
+                f_mat.tobytes(),
+                None,
+                None,
+                None,
+            ),
+        )
+        con.execute(
+            "INSERT INTO matches VALUES (?, ?, ?, ?)",
+            (encode_pair_id(30, 10), 40, 2, m40[::-1].copy().tobytes()),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    db_cpp = read_colmap_database(db_path, min_num_inliers=30)
+    monkeypatch.setenv("PERF_GS_DISABLE_CPP_SFM", "1")
+    db_py = read_colmap_database(db_path, min_num_inliers=30)
+    monkeypatch.delenv("PERF_GS_DISABLE_CPP_SFM", raising=False)
+
+    assert len(db_cpp.keypoints) == len(db_py.keypoints) == 3
+    for k_c, k_p in zip(db_cpp.keypoints, db_py.keypoints):
+        np.testing.assert_allclose(k_c, k_p, rtol=0.0, atol=0.0, equal_nan=True)
+    assert len(db_cpp.pairs) == len(db_py.pairs) == 2
+    for pc, pp in zip(db_cpp.pairs, db_py.pairs):
+        assert (pc.idx1, pc.idx2, pc.config, pc.has_verified_geometry) == (
+            pp.idx1, pp.idx2, pp.config, pp.has_verified_geometry
+        )
+        np.testing.assert_array_equal(pc.inliers, pp.inliers)
+        if pp.F is not None:
+            np.testing.assert_allclose(pc.F, pp.F, rtol=0.0, atol=0.0)
+
+    # Invalid keypoint column count still raises ValueError on C++ path.
+    bad_db = tmp_path / "bad_kp.db"
+    con = sqlite3.connect(str(bad_db))
+    try:
+        _create_colmap_schema(con)
+        con.execute(
+            "INSERT INTO cameras VALUES (?, ?, ?, ?, ?, ?)",
+            (1, int(CameraModelId.SIMPLE_PINHOLE), 640, 480, np.array([500.0, 320.0, 240.0], dtype="<f8").tobytes(), 1),
+        )
+        con.execute("INSERT INTO images VALUES (?, ?, ?)", (1, "a.png", 1))
+        con.execute(
+            "INSERT INTO keypoints VALUES (?, ?, ?, ?)",
+            (1, 2, 3, np.zeros((2, 3), dtype="<f4").tobytes()),
+        )
+        con.commit()
+    finally:
+        con.close()
+    with pytest.raises(ValueError, match="column count"):
+        read_colmap_database(bad_db)
+
+    # 2. Compact supported views & tracks + complete_tracks parity.
+    t_off = np.array([0, 3, 6, 8, 10], dtype=np.int64)
+    t_img = np.array([0, 1, 2, 1, 2, 3, 0, 1, 4, 5], dtype=np.int32)
+    t_feat = np.array([0, 0, 0, 1, 1, 1, 2, 2, 0, 0], dtype=np.int32)
+    t_pts = rng.normal(0.0, 1.0, size=(4, 3))
+    reg_init = np.array([True, True, True, True, True, True], dtype=bool)
+    tracks_in = TrackSet(t_off, t_img, t_feat)
+
+    reg_c, tr_c, pts_c = compact_supported_views_and_tracks(
+        6, reg_init.copy(), tracks_in, t_pts.copy(),
+        min_view_observations=2, min_num_view_per_track=2,
+    )
+    monkeypatch.setenv("PERF_GS_DISABLE_CPP_SFM", "1")
+    reg_p, tr_p, pts_p = compact_supported_views_and_tracks(
+        6, reg_init.copy(), tracks_in, t_pts.copy(),
+        min_view_observations=2, min_num_view_per_track=2,
+    )
+    monkeypatch.delenv("PERF_GS_DISABLE_CPP_SFM", raising=False)
+
+    np.testing.assert_array_equal(reg_c, reg_p)
+    np.testing.assert_array_equal(tr_c.offsets, tr_p.offsets)
+    np.testing.assert_array_equal(tr_c.image_indices, tr_p.image_indices)
+    np.testing.assert_array_equal(tr_c.feature_indices, tr_p.feature_indices)
+    np.testing.assert_allclose(pts_c, pts_p, atol=1e-12)
+
+    # 3. Gram residual / sparse CSC Jacobian / extract_gram_batch parity.
+    cam1 = SfMCamera(0, 1, CameraModelId.PINHOLE, 800, 600, np.array([720.0, 725.0, 400.0, 300.0]), False)
+    cam2 = SfMCamera(1, 2, CameraModelId.SIMPLE_PINHOLE, 800, 600, np.array([690.0, 400.0, 300.0]), False)
+    f_raw = np.array([[1e-6, -2e-5, 1.5e-2], [2.5e-5, 2e-6, -1.2e-2], [-1.8e-2, 1.4e-2, 0.2]], dtype=np.float64)
+    u1, s1, vt1 = np.linalg.svd(f_raw)
+    s1[2] = 0.0
+    f_rank2 = (u1 * s1) @ vt1
+    m1 = _aspect_center_transform(cam1)
+    m2 = _aspect_center_transform(cam2)
+    f_tilde = m2.T @ f_rank2 @ m1
+    g_py = extract_gram_coefficients(f_tilde)
+    assert g_py is not None
+    g_res = accel.extract_gram_batch([
+        (0, f_rank2, cam1.principal_point[0], cam1.principal_point[1], max(cam1.aspect_ratio, 1e-12),
+         cam2.principal_point[0], cam2.principal_point[1], max(cam2.aspect_ratio, 1e-12), 800.0)
+    ])
+    assert len(g_res) == 1
+    pair_max2 = max(zip(g_res[0][1], g_py), key=lambda pr: abs(float(pr[1][2])))
+    sign2 = 1.0 if float(pair_max2[0][2]) * float(pair_max2[1][2]) >= 0.0 else -1.0
+    diag_sign = np.array([1.0, 1.0, sign2], dtype=np.float64)
+    for a_c, a_p in zip(g_res[0][1], g_py):
+        np.testing.assert_allclose(a_c * diag_sign, a_p, atol=1e-11)
+
+    x_free = np.array([710.0, 680.0], dtype=np.float64)
+    seed_fx = np.array([720.0, 690.0], dtype=np.float64)
+    free_c = np.array([0, 1], dtype=np.int64)
+    c1_opt = np.array([0], dtype=np.int64)
+    c2_opt = np.array([1], dtype=np.int64)
+    v1_opt = np.array([0], dtype=np.int64)
+    v2_opt = np.array([1], dtype=np.int64)
+    a1, b1, a2, b2 = [x[None, :].copy() for x in g_py]
+    fun_cpp = accel.eval_gram_fun(x_free, seed_fx, free_c, c1_opt, c2_opt, a1, b1, a2, b2)
+    res_py, dr1, dr2 = gram_proportionality_residuals_and_jacobians(
+        x_free[c1_opt], x_free[c2_opt], a1, b1, a2, b2
+    )
+    np.testing.assert_allclose(fun_cpp, res_py.reshape(-1), atol=1e-12)
+    data, indices, indptr = accel.eval_gram_jac_csc(
+        x_free, seed_fx, free_c, c1_opt, c2_opt, v1_opt, v2_opt, a1, b1, a2, b2
+    )
+    from scipy.sparse import csc_matrix
+    jac_dense = csc_matrix((data, indices, indptr), shape=(3, 2)).toarray()
+    np.testing.assert_allclose(jac_dense[:, 0], dr1[0], atol=1e-12)
+    np.testing.assert_allclose(jac_dense[:, 1], dr2[0], atol=1e-12)
+
+    # 4. complete_tracks_prepare sanity vs Pool tracking.
+    pool = TrackSet(
+        offsets=np.array([0, 3], dtype=np.int64),
+        image_indices=np.array([0, 1, 2], dtype=np.int32),
+        feature_indices=np.array([0, 1, 2], dtype=np.int32),
+    )
+    norm_xy = np.array([[0.1, 0.2], [-0.1, 0.1], [0.0, -0.1]], dtype=np.float64)
+    rots = np.repeat(np.eye(3, dtype=np.float64)[None, :, :], 3, axis=0)
+    surv = TrackSet(
+        offsets=np.array([0, 2], dtype=np.int64),
+        image_indices=np.array([0, 1], dtype=np.int32),
+        feature_indices=np.array([0, 1], dtype=np.int32),
+    )
+    surv_pts = np.array([[1.0, 2.0, 3.0]], dtype=np.float64)
+    pts_out, is_s, rays = accel.complete_tracks_prepare(
+        pool.offsets, pool.image_indices, pool.feature_indices,
+        surv.offsets, surv.image_indices, surv.feature_indices,
+        surv_pts, norm_xy, np.ones(3, dtype=np.uint8), rots,
+    )
+    assert bool(is_s[0]) is True
+    np.testing.assert_allclose(pts_out[0], [1.0, 2.0, 3.0], atol=1e-12)
+    assert rays.shape == (3, 3)
+
+
+def test_cpp_accel_two_view_pose_and_stored_reuse() -> None:
+    from trainer.backend.sfm._native import get_sfm_accel
+
+    accel = get_sfm_accel()
+    if accel is None:
+        pytest.skip("perf_gs_sfm_cpp native extension not installed")
+
+    rng = np.random.default_rng(777)
+    xyz = np.column_stack((rng.uniform(-1.2, 1.2, (120, 2)), rng.uniform(3.0, 6.0, 120)))
+    r_gt, _ = cv2.Rodrigues(np.array([0.04, -0.09, 0.03]))
+    t_gt = np.array([0.5, -0.06, 0.08], dtype=np.float64)
+    t_gt /= np.linalg.norm(t_gt)
+    tx = np.array([[0.0, -t_gt[2], t_gt[1]], [t_gt[2], 0.0, -t_gt[0]], [-t_gt[1], t_gt[0], 0.0]])
+    e_gt = tx @ r_gt
+
+    n0 = xyz[:, :2] / xyz[:, 2:3]
+    c1 = xyz @ r_gt.T + t_gt
+    n1 = c1[:, :2] / c1[:, 2:3]
+    n0_noisy = n0 + rng.normal(0.0, 0.0004, n0.shape)
+    n1_noisy = n1 + rng.normal(0.0, 0.0004, n1.shape)
+    n1_noisy[:10] = rng.uniform(-0.5, 0.5, (10, 2))
+    idx = np.arange(120, dtype=np.int32)
+    corr = np.column_stack((idx, idx))
+    val = np.ones(120, dtype=np.uint8)
+
+    res_list = accel.estimate_relative_poses_batch(
+        [n0_noisy, n1_noisy],
+        [val, val],
+        [
+            (0, 0, 1, int(TwoViewConfig.CALIBRATED), corr, 0.005, None),
+            (1, 0, 1, int(TwoViewConfig.CALIBRATED), corr[10:], 0.005, e_gt),
+        ],
+        15,
+    )
+    assert res_list[0] is not None and res_list[1] is not None
+    _, is_rot0, r0, t0, _, _, inl0, used0 = res_list[0]
+    _, is_rot1, r1, t1, _, _, inl1, used1 = res_list[1]
+    assert not is_rot0 and not used0
+    assert not is_rot1 and used1
+    assert inl0.shape[0] >= 100 and inl1.shape[0] == 110
+    np.testing.assert_allclose(r0, r_gt, atol=0.02)
+    np.testing.assert_allclose(r1, r_gt, atol=1e-6)
+    assert float(np.dot(t0, t_gt)) > 0.98
+    assert float(np.dot(t1, t_gt)) > 0.999
+
+
+
