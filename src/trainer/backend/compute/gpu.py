@@ -22,6 +22,11 @@ def marker_color(name: str) -> tuple[float, float, float]:
     return tuple(0.35 + (b / 255.0) * 0.65 for b in digest)  # type: ignore[return-value]
 
 
+@lru_cache(maxsize=None)
+def _marker_float3(name: str) -> spy.math.float3:
+    return spy.math.float3(*marker_color(name))
+
+
 @dataclass(frozen=True)
 class SubmitHandle:
     """A submitted command buffer; wait on it to bound queue depth without a full device idle."""
@@ -40,7 +45,7 @@ class CommandBatch:
         return self._encoder
 
     def dispatch(self, kernel, marker: str, **kwargs) -> None:
-        self._encoder.insert_debug_marker(marker, spy.math.float3(*marker_color(marker)))
+        self._encoder.insert_debug_marker(marker, _marker_float3(marker))
         kernel.dispatch(command_encoder=self._encoder, **kwargs)
 
     def dispatch_indirect(self, kernel, marker: str, args_buf: spy.NDBuffer,
@@ -49,7 +54,7 @@ class CommandBatch:
 
         No barrier before the fetch: sgl's resource tracking covers the ``args_buf`` write.
         """
-        self._encoder.insert_debug_marker(marker, spy.math.float3(*marker_color(marker)))
+        self._encoder.insert_debug_marker(marker, _marker_float3(marker))
         pass_enc = self._encoder.begin_compute_pass()
         try:
             shader_obj = pass_enc.bind_pipeline(kernel.pipeline)
@@ -61,7 +66,7 @@ class CommandBatch:
 
     @contextlib.contextmanager
     def marker_group(self, label: str):
-        self._encoder.push_debug_group(label, spy.math.float3(*marker_color(label)))
+        self._encoder.push_debug_group(label, _marker_float3(label))
         try:
             yield
         finally:
