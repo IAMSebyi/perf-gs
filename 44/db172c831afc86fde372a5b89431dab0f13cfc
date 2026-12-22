@@ -1,0 +1,20 @@
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 40-42,56-93,119,124-125,503,666
+src/trainer/config/validation.py
+  h_af746f1f05a814 20-21,35
+src/trainer/frontend/app.py
+  h_af746f1f05a814 23,170-171,174-175
+tests/test_buffer_limits.py
+  h_af746f1f05a814 1-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "44db172c831afc86fde372a5b89431dab0f13cfc",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
