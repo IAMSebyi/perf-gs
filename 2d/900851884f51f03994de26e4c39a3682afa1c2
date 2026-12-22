@@ -1,0 +1,16 @@
+shaders/primitives/gaussian/project.slang
+  h_af746f1f05a814 43-45,48-49
+tests/test_projection_jacobian.py
+  h_af746f1f05a814 1-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2d900851884f51f03994de26e4c39a3682afa1c2",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
