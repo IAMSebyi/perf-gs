@@ -1,0 +1,14 @@
+tests/test_vram_budget.py
+  h_af746f1f05a814 213,217-218,234-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9c3bee6c88a43b9ca427ac942bdbc6b560adacd0",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
