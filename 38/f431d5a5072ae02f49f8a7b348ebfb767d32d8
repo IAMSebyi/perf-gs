@@ -1,0 +1,24 @@
+src/trainer/data/colmap.py
+  h_af746f1f05a814 539-544,546-548,554-560,562,581-595,599-639
+src/trainer/data/targets.py
+  h_af746f1f05a814 3,7,9-10,17-23,26-70,75-76,81-82,85-102,105-109,112-129,131-136,141-142,153-154,159,165
+src/trainer/frontend/app.py
+  h_af746f1f05a814 12,14,143,394,433-434,479-486,810-838,843-844,903-904,959-962,986-988,1025-1029,1062-1064
+src/trainer/frontend/settings.py
+  h_af746f1f05a814 295-299
+tests/test_encoded_targets.py
+  h_af746f1f05a814 1-154
+tests/test_vram_budget.py
+  h_af746f1f05a814 208,215-221,225,238,240
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "38f431d5a5072ae02f49f8a7b348ebfb767d32d8",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
