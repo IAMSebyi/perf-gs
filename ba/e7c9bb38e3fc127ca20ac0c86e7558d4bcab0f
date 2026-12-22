@@ -1,0 +1,24 @@
+shaders/primitives/disk/vertical.slang
+  h_af746f1f05a814 35
+shaders/rasterize/tile_binned/blend_forward.slang
+  h_af746f1f05a814 17,58
+shaders/rasterize/tile_binned/forward.slang
+  h_af746f1f05a814 18-20,24,30,42,64,79-124
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 642-643
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 186-187
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 44-45,48-50,62-63,82,222-231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bae7c9bb38e3fc127ca20ac0c86e7558d4bcab0f",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
