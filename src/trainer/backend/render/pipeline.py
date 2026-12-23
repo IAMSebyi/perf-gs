@@ -68,7 +68,9 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             height: int, sh_degree: int, structure_aware: bool = False,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
                             ppisp_view_count: int = 0, ssim_window: int = 11,
-                            structure_probes: bool = False) -> int:
+                            structure_probes: bool = False,
+                            fast_backward: bool = False,
+                            fused_backward_adam: bool = False) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
     sizes = {"max_splats": max_splats, "width": width, "height": height,
              "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
@@ -78,6 +80,8 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
         sizes["ppisp_view_count"] = ppisp_view_count
         sizes["ssim_window"] = ssim_window
         sizes["structure_probes"] = structure_probes
+        sizes["fast_backward"] = fast_backward
+        sizes["fused_backward_adam"] = fused_backward_adam
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
 
@@ -459,6 +463,11 @@ class TrainingPipeline:
                         pixels_per_step=pixels,
                         opacity_entropy_weight=contextual.opacity_entropy_weight,
                         scale_reg_decoupled=contextual.scale_reg_decoupled,
+                        active_bits=self.buffers.raster.tile_count_by_depth,
+                        use_active_bits=(
+                            self.optimizer_config.sparse_adam
+                            and self.rasterizer.last_used_fused_binning
+                        ),
                     )
             else:
                 with group("backward"):

@@ -49,7 +49,8 @@ class DensifyStatistics(ComputePass):
             grad_2d_x_iter=self._gradients.screen_x.storage,
             grad_2d_y_iter=self._gradients.screen_y.storage,
             blend_weight_accum=r.blend_weight.storage,
-            max_splats=self._capacity)
+            max_splats=self._capacity,
+            clear_screen_xy=1 if int(self._gradients.screen_x.shape[0]) == self._capacity else 0)
 
     def accumulate(self, image_size: tuple[int, int] | None = None) -> None:
         """Fold this step's screen gradient into the window and reset it."""

@@ -444,11 +444,25 @@ class TrainingApplication:
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
                      "height": scene.height, "sh_degree": args.sh_degree}
+            fast_bwd = (
+                bool(args.fast_backward)
+                and not self._config.stbn.enabled
+                and self.device.has_feature(spy.Feature.atomic_float)
+                and self.device.has_feature(spy.Feature.half)
+            )
+            fused_adam = (
+                fast_bwd
+                and bool(args.fused_backward_adam)
+                and self._config.regularization.opacity_weight == 0.0
+                and self._config.regularization.scale_weight == 0.0
+            )
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
                 ppisp_view_count=ppisp_view_count,
                 ssim_window=11 if args.ssim_window_until else args.ssim_window,
-                structure_probes=bool(args.probe_splitting), **shape)
+                structure_probes=bool(args.probe_splitting),
+                fast_backward=fast_bwd,
+                fused_backward_adam=fused_adam, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + target_bytes

@@ -530,8 +530,8 @@ def allocate(
     blend_weight = allocator.fixed_buffer("densification.blend_weight", max_splats)
     gradients = GradientResources(
         params=grad_params, seeds=grad_seeds,
-        screen_x=allocator.fixed_buffer("grad_2d_x_iter", max_splats),
-        screen_y=allocator.fixed_buffer("grad_2d_y_iter", max_splats),
+        screen_x=allocator.fixed_buffer("grad_2d_x_iter", grad_cap),
+        screen_y=allocator.fixed_buffer("grad_2d_y_iter", grad_cap),
         seed_aos=seed_aos,
     )
     filter_3d = allocator.typed_buffer("primitive.filter_3d", "float", max_splats)
