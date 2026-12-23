@@ -1,0 +1,22 @@
+shaders/densify/clear_tracking.slang
+  h_af746f1f05a814 16-17,23-27
+src/trainer/backend/densify/statistics.py
+  h_af746f1f05a814 52-53
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 533-534
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 71-73,83-84,466-470
+src/trainer/frontend/app.py
+  h_af746f1f05a814 447-458,463-465
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8255c82cb34910ffaea2bb43c04fb8d6feea7f17",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
