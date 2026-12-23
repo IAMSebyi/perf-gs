@@ -1,0 +1,24 @@
+shaders/losses/ssim_loss3.slang
+  s_3dbff85616a249::t_564def047bd0db 123-127,130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8edb50696f097699f55954447af2646f04cfdbfe",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_3dbff85616a249": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a319-3298-7761-8e93-2f750f8aa7a3",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
