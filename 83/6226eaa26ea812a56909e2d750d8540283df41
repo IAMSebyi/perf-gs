@@ -1,0 +1,16 @@
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 91,208
+src/trainer/frontend/app.py
+  h_af746f1f05a814 427
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "836226eaa26ea812a56909e2d750d8540283df41",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
