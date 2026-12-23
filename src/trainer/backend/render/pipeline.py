@@ -65,7 +65,7 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
 def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             height: int, sh_degree: int, structure_aware: bool = False,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
-                            ppisp_view_count: int = 0) -> int:
+                            ppisp_view_count: int = 0, ssim_window: int = 11) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
     sizes = {"max_splats": max_splats, "width": width, "height": height,
              "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
@@ -73,6 +73,7 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
     if not viewer_only:
         sizes["structure_aware"] = structure_aware
         sizes["ppisp_view_count"] = ppisp_view_count
+        sizes["ssim_window"] = ssim_window
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
 
@@ -161,6 +162,7 @@ class TrainingPipeline:
         if not self.viewer_only:
             sizes["structure_aware"] = self._structure_aware
             sizes["ppisp_view_count"] = len(self._ppisp_views)
+            sizes["ssim_window"] = 11 if self.loss_config.needs_ssim_maps else 3
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:
@@ -320,14 +322,19 @@ class TrainingPipeline:
         self.shared_data_module = _module_for_reflection(self.device, self.slang_session)
 
     def record_forward(self, camera: Camera, contextual: IterationContextualVariables) -> None:
-        self.rasterizer.record(camera, contextual)
+        config = self.raster_config
+        compact = config.compact_box_mult
+        if config.compact_box_until and self.iteration >= config.compact_box_until:
+            compact = 1.0
+        self.rasterizer.record(camera, contextual, compact_box_mult=compact)
 
     def record_loss(self, contextual: IterationContextualVariables, *,
                     rendered: spy.Texture | None = None) -> None:
         self.targets.flush()
         self.loss.record(rendered=self.buffers.raster.output_image if rendered is None else rendered,
                          target=self.targets.active,
-                         stbn_kwargs=self._stbn_kwargs(contextual))
+                         stbn_kwargs=self._stbn_kwargs(contextual), iteration=self.iteration,
+                         image_size=(self.rasterizer.width, self.rasterizer.height))
 
     def record_backward(self, contextual: IterationContextualVariables) -> None:
         self.backward.record(contextual, self._stbn_kwargs(contextual))
@@ -344,7 +351,7 @@ class TrainingPipeline:
                     structure, self.rasterizer.camera_buffer, **kwargs)
         if self.backward.tracks_screen_gradient(contextual):
             with self.commands.marker_group("accumulate_iter"):
-                self.densify_stats.accumulate()
+                self.densify_stats.accumulate((self.rasterizer.width, self.rasterizer.height))
 
     def train_step(self, camera: Camera, *, lrs: AdamLRs,
                    contextual: IterationContextualVariables | None = None) -> None:
@@ -356,6 +363,9 @@ class TrainingPipeline:
         step = self.iteration
         ppisp = self.ppisp
         slot = ppisp.slot(contextual.ppisp_view_index, step) if ppisp is not None else None
+        pixels = camera.image_size[0] * camera.image_size[1]
+        if slot is not None:
+            ppisp.set_image_size(*camera.image_size)
         output = self.buffers.raster.output_image
         gradient = self.buffers.loss.image_gradient
         group = self.commands.marker_group
@@ -370,9 +380,9 @@ class TrainingPipeline:
                     ppisp.record_backward(output, gradient, slot)
                 self.record_backward(contextual)
             with group("regularization"):
-                self.regularizer.record()
+                self.regularizer.record(scale=pixels / (self.width * self.height))
             with group("adam"):
-                self.optimizer.record(lrs, contextual.sh_degree)
+                self.optimizer.record(lrs, contextual.sh_degree, pixels_per_step=pixels)
                 if slot is not None:
                     ppisp.record_step(slot, step, update=lrs.color != 0.0)
 
@@ -380,7 +390,7 @@ class TrainingPipeline:
                   contextual: IterationContextualVariables | None = None) -> None:
         if contextual is None:
             contextual = self._current_render_state()
-        self.record_forward(camera, contextual)
+        self.rasterizer.record(camera, contextual)
 
     def render(self, camera: Camera) -> None:
         with self.commands.recording("render"):
@@ -389,7 +399,7 @@ class TrainingPipeline:
 
     def read_output_image(self) -> np.ndarray:
         with self.gpu_lock:
-            return self.buffers.raster.output_image.to_numpy()
+            return self.buffers.raster.output_image.to_numpy()[:self.rasterizer.height, :self.rasterizer.width]
 
     def read_bin_debug(self) -> tuple[np.ndarray, np.ndarray, int, int]:
         b, r = self.buffers, self.buffers.raster
@@ -397,7 +407,8 @@ class TrainingPipeline:
             starts = r.tile_start.to_numpy().view(np.uint32)
             ends = r.tile_end.to_numpy().view(np.uint32)
             overlap = r.gaussian_count_per_pixel.to_numpy().view(np.uint32)
-        n = b.num_tiles
+        n = self.rasterizer.num_tiles
         tile_counts = np.clip(ends[:n].astype(np.int64) - starts[:n].astype(np.int64),
                               0, None).astype(np.uint32)
-        return tile_counts, overlap.reshape(self.height, self.width), b.num_tiles_x, b.num_tiles_y
+        return (tile_counts, overlap.reshape(self.height, self.width)[:self.rasterizer.height, :self.rasterizer.width],
+                self.rasterizer.num_tiles_x, self.rasterizer.num_tiles_y)

@@ -188,9 +188,9 @@ class GradientResources:
 class LossResources:
     target_image: spy.Texture         # rgba8_unorm sRGB
     image_gradient: spy.Texture       # dL/dC
-    ssim_m1: spy.Texture
-    ssim_m2: spy.Texture
-    ssim_m3: spy.Texture
+    ssim_m1: spy.Texture | None
+    ssim_m2: spy.Texture | None
+    ssim_m3: spy.Texture | None
 
 
 @dataclass
@@ -246,7 +246,7 @@ class StructureSplitResources:
     split_factor_x: spy.NDBuffer
     split_factor_y: spy.NDBuffer
     split_factor_z: spy.NDBuffer
-    children_sum: spy.NDBuffer        # requested tail growth, read back for the overflow warning
+    children_sum: spy.NDBuffer        # [requested tail growth, optimizer-pruned count]
 
 
 @dataclass
@@ -454,6 +454,7 @@ def allocate(
     _allocator=None,
     *,
     ppisp_view_count: int = 0,
+    ssim_window: int = 11,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use."""
     types = _reflect_types(shared_data_module)
@@ -490,9 +491,9 @@ def allocate(
     loss = LossResources(
         target_image=allocator.tex(spy.Format.rgba8_unorm, "target_image"),
         image_gradient=allocator.tex(spy.Format.rgba32_float, "dL_dC"),
-        ssim_m1=allocator.tex(spy.Format.rgba32_float, "ssim_m1"),
-        ssim_m2=allocator.tex(spy.Format.rgba32_float, "ssim_m2"),
-        ssim_m3=allocator.tex(spy.Format.rgba32_float, "ssim_m3"),
+        ssim_m1=allocator.tex(spy.Format.rgba32_float, "ssim_m1") if ssim_window == 11 else None,
+        ssim_m2=allocator.tex(spy.Format.rgba32_float, "ssim_m2") if ssim_window == 11 else None,
+        ssim_m3=allocator.tex(spy.Format.rgba32_float, "ssim_m3") if ssim_window == 11 else None,
     )
     ppisp = None
     if ppisp_view_count:
@@ -557,7 +558,7 @@ def allocate(
             split_factor_x=allocator.uint_buffer("split_factor_x", max_splats),
             split_factor_y=allocator.uint_buffer("split_factor_y", max_splats),
             split_factor_z=allocator.uint_buffer("split_factor_z", max_splats),
-            children_sum=allocator.uint_buffer("densify_children_sum", 1),
+            children_sum=allocator.uint_buffer("densify_children_sum", 2),
         )
 
     sh = None

@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import slangpy as spy
 
-from trainer.backend.compute.algorithms import PrefixScan
+from trainer.backend.compute.algorithms import PrefixScan, RadixSort
 from trainer.backend.compute.fixed_point import ETA_FIXED_SCALE, fixed_point_format
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
@@ -64,6 +64,11 @@ class StructureDensifier(Densifier):
         self._gradient_resources = gradients
         self._raster_resources = raster
         self._opacity = opacity
+        self._optimizer_prune = None
+        if "TRACK_OPACITY_MOMENT_AGE" in kernels.session.desc.compiler_options.defines:
+            self._optimizer_prune = RadixSort(commands, kernels, raster.depth_sort)
+            self._score_optimizer_prune = kernels.kernel("densify/optimizer_prune.slang", "scoreOptimizerPrune")
+            self._apply_optimizer_prune = kernels.kernel("densify/optimizer_prune.slang", "applyOptimizerPrune")
 
     def clear_scores(self) -> None:
         """Start a new accumulation window (after any slot permutation that dropped eta)."""
@@ -104,7 +109,7 @@ class StructureDensifier(Densifier):
 
         with self._marker_group("densify_structure"):
             self._dispatch(k.clear_uint, "clear_children_sum",
-                thread_count=[1, 1, 1], buffer=split.children_sum.storage, count=1)
+                thread_count=[2, 1, 1], buffer=split.children_sum.storage, count=2)
             self._dispatch(k.clear_uint, "clear_selected_count",
                 thread_count=[1, 1, 1], buffer=selected_count.storage, count=1)
             self._snapshot_count(primitive.active_count, r.pre_count)
@@ -140,6 +145,9 @@ class StructureDensifier(Densifier):
                 max_splats=capacity,
                 selected_parents=r.valid_mask.storage,
                 selected_count=selected_count.storage)
+
+            if cfg.optimizer_prune_fraction > 0.0:
+                self._record_optimizer_prune(cfg.optimizer_prune_fraction)
 
             if cfg.rank_split_families:
                 # The depth sort has finished and clears its own histogram on next use.
@@ -193,6 +201,23 @@ class StructureDensifier(Densifier):
             if cfg.opacity_cap and cfg.opacity_cap > 0.0:
                 self._opacity.cap(cfg.opacity_cap)
 
+    def _record_optimizer_prune(self, fraction: float) -> None:
+        sorter = self._optimizer_prune
+        if sorter is None:
+            raise RuntimeError("Optimizer pruning requires opacity moment age tracking")
+        r, sort = self._resources, sorter.resources
+        with self._marker_group("optimizer_prune"):
+            self._dispatch_indirect(self._score_optimizer_prune, "score_optimizer_prune", r.dispatch_args,
+                gaussians=self._primitive.values.storage, adam_state=self._adam.state.storage,
+                action=r.actions.storage, visibility_count=r.visibility_count.storage,
+                pre_count=r.pre_count.storage, keys=sort.keys_lo.storage, ids=sort.values.storage,
+                capacity=self._capacity)
+            keys, _, ids = sorter.sort(r.pre_count, key_bits=32)
+            self._dispatch_indirect(self._apply_optimizer_prune, "apply_optimizer_prune", r.dispatch_args,
+                sorted_keys=keys.storage, sorted_ids=ids.storage, pre_count=r.pre_count.storage,
+                action=r.actions.storage, density_counters=self._split_resources.children_sum.storage,
+                prune_fraction=fraction, capacity=self._capacity)
+
     def densify(self, cfg: StructureConfig, min_blend_weight: float = 0.0) -> dict:
         """Split/clone the splats the window flagged, prune, compact, cap opacity.
 
@@ -201,7 +226,8 @@ class StructureDensifier(Densifier):
         with self._commands.recording("densify_structure"):
             self.record(cfg, min_blend_weight)
         self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
-        children = int(self._split_resources.children_sum.storage.to_numpy().view(np.uint32)[0])
+        counters = self._split_resources.children_sum.storage.to_numpy().view(np.uint32)
+        children = int(counters[0])
         pre_count = int(self._resources.pre_count.storage.to_numpy().view(np.uint32)[0])
         headroom = max(self._capacity - pre_count, 0)
         overbudget = children > headroom
@@ -216,7 +242,7 @@ class StructureDensifier(Densifier):
             if cfg.detailed_diagnostics:
                 self._print_gate_breakdown(cfg, pre_count)
         return {"pre_count": None, "post_split_count": None, "final_count": None,
-                "overbudget": overbudget}
+                "overbudget": overbudget, "optimizer_pruned": int(counters[1])}
 
     def _print_gate_breakdown(self, cfg: StructureConfig, pre_count: int) -> None:
         """Full-capacity eta readbacks (opt-in via --densify-diag; can be hundreds of MB)."""

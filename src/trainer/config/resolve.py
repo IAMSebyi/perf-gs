@@ -44,6 +44,7 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         splat_kernel=SplatKernel(args.splat_kernel),
         splat_profile_power=float(args.splat_profile_power),
         splat_profile_onset=float(args.splat_profile_onset),
+        track_opacity_moment_age=args.optimizer_prune_fraction > 0.0,
     )
 
 
@@ -82,6 +83,9 @@ class RunConfig:
                 mip_enabled=args.mip_splatting,
                 kernel_size=(args.mip_kernel_size if args.mip_splatting
                              else RasterConfig.kernel_size),
+                compact_box_mult=args.compact_box_mult,
+                compact_box_until=args.compact_box_until,
+                bin_emit_mode=args.bin_emit_mode,
             ),
             loss=loss,
             regularization=RegularizationConfig(opacity_weight=args.opacity_reg,
@@ -108,6 +112,7 @@ class RunConfig:
                 opacity_cap=args.sad_opacity_cap,
                 dense_scale=args.grow_scale3d * scene_extent,
                 rank_split_families=args.preset in ("quality", "quality+"),
+                optimizer_prune_fraction=args.optimizer_prune_fraction,
                 detailed_diagnostics=bool(args.densify_diag),
             ),
             base_lrs=base_lrs,
@@ -158,10 +163,12 @@ def _loss_and_lrs(args: argparse.Namespace,
               f"lambda_ssim={args.lambda_ssim}, scale_lr=0.01, rot_lr=0.002, "
               f"opacity_lr=0.05, sh0_lr=0.0025")
         return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
-                           l2_weight=args.sad_lambda_l2),
+                           l2_weight=args.sad_lambda_l2, ssim_window=args.ssim_window,
+                           ssim_window_until=args.ssim_window_until),
                 AdamLRs(scale=0.01, rot=0.002, opacity=0.05, color=0.0025))
     return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
-                       l2_weight=args.lambda_l2),
+                       l2_weight=args.lambda_l2, ssim_window=args.ssim_window,
+                       ssim_window_until=args.ssim_window_until),
             AdamLRs())
 
 

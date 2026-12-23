@@ -132,12 +132,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--w-alpha", type=float, default=LossConfig.alpha_weight,
                     help="alpha loss weight; set > 0 for RGBA targets (e.g. 1.0)")
     _shared(parser, "lambda_ssim")
+    parser.add_argument("--ssim-window", type=int, choices=(3, 11), default=LossConfig.ssim_window,
+                        help="training SSIM window. 3 uses a fused local gradient kernel; evaluation uses 11.")
+    parser.add_argument("--ssim-window-until", type=int, default=LossConfig.ssim_window_until,
+                        help="last training step using 3x3 SSIM before restoring 11x11; 0 uses one window throughout.")
     _shared(parser, "max_splats")
     _shared(parser, "final_splat_fraction")
     parser.add_argument("--max-sort-pairs", type=int, help="Training renderer's splat–tile pair capacity; defaults to a budget derived from --max-splats.")
     parser.add_argument("--z-near-cull", type=float, default=RasterConfig.z_near_cull,
                     help="view-space depth floor for bin cull; raise for scenes "
                          "where points can land near a camera pose (e.g. 0.2)")
+    parser.add_argument("--compact-box-mult", type=float, default=RasterConfig.compact_box_mult,
+                        help="training binning squared-radius multiplier in (0, 1]; 1 uses full coverage.")
+    parser.add_argument("--compact-box-until", type=int, default=RasterConfig.compact_box_until,
+                        help="last training step using compact binning; 0 uses it for the whole run.")
+    parser.add_argument("--bin-emit-mode", choices=("pair", "splat"), default=RasterConfig.bin_emit_mode,
+                        help="emit each sorted tile pair independently or walk each depth-sorted splat once.")
     parser.add_argument("--profile-every", type=int, default=0,
                     help="profile one full step every N iters (0 to disable)")
     parser.add_argument("--morton-every", type=int, default=0,
@@ -165,6 +175,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sad-tau-prune", type=float, default=StructureConfig.tau_prune,
                     help="SAD prune_ratio_threshold: prune if low_ratio (fraction of views "
                          "with eta<0.1) exceeds this (SADGS 0.8)")
+    parser.add_argument("--optimizer-prune-fraction", type=float,
+                        default=StructureConfig.optimizer_prune_fraction,
+                        help="prune this fraction of the population by opacity Adam sensitivity on structure ticks.")
     parser.add_argument("--sad-grad-threshold", type=float,
                     default=StructureConfig.grad_threshold,
                     help="SAD is_grad_high floor: avg 2D-grad magnitude a gaussian must exceed "

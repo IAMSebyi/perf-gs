@@ -30,6 +30,16 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
         raise ConfigError(f"--max-splats must be >= 1, got {args.max_splats}.")
     if not 0.0 < args.final_splat_fraction <= 1.0:
         raise ConfigError("--final-splat-fraction must be in (0, 1].")
+    if not 0.0 < args.compact_box_mult <= 1.0:
+        raise ConfigError("--compact-box-mult must be in (0, 1].")
+    if args.compact_box_until < 0:
+        raise ConfigError("--compact-box-until must be nonnegative.")
+    if args.ssim_window_until < 0 or (args.ssim_window_until and args.ssim_window != 3):
+        raise ConfigError("--ssim-window-until must be nonnegative and requires --ssim-window 3 when nonzero.")
+    if not 0.0 <= args.optimizer_prune_fraction < 1.0:
+        raise ConfigError("--optimizer-prune-fraction must be in [0, 1).")
+    if args.optimizer_prune_fraction and mode != DensificationMode.STRUCTURE_AWARE:
+        raise ConfigError("--optimizer-prune-fraction requires structure-aware densification.")
     # The radix sort dispatches one group per 2,048 keys along a single GPU dimension.
     max_pairs = 65_535 * 2_048
     if args.max_sort_pairs is not None and not 1 <= args.max_sort_pairs <= max_pairs:

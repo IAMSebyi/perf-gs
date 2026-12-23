@@ -38,6 +38,7 @@ class Rasterizer(ComputePass):
         "gather_tile_counts": ("rasterize/tile_binned/depth_order.slang",
                                "gatherTileCountsByDepth"),
         "bin_emit": ("rasterize/tile_binned/bin_emit.slang", "binEmit"),
+        "bin_emit_splats": ("rasterize/tile_binned/bin_emit.slang", "binEmitSplats"),
         "prepare_pair_args": ("densify/copy_active.slang", "prepareActiveCopyArgs"),
         "identify_tile_ranges": ("rasterize/tile_binned/tile_ranges.slang", "identifyTileRanges"),
         "bucket_count": ("rasterize/tile_binned/bucket_count.slang", "bucketCount"),
@@ -71,6 +72,7 @@ class Rasterizer(ComputePass):
         self.natural_vignetting: float = 0.0  # Existing False/True map to flat/full strength.
         self.width = width
         self.height = height
+        self.max_width, self.max_height = width, height
         self.num_tiles_x = num_tiles_x
         self.num_tiles_y = num_tiles_y
         self._capacity = capacity
@@ -86,10 +88,14 @@ class Rasterizer(ComputePass):
         return self.num_tiles_x * self.num_tiles_y
 
     def upload_camera(self, camera: Camera) -> None:
-        if camera.image_size != (self.width, self.height):
+        width, height = camera.image_size
+        if width > self.max_width or height > self.max_height:
             raise ValueError(
                 f"camera resolution {camera.image_size} does not match pipeline "
-                f"resolution {(self.width, self.height)}")
+                f"capacity {(self.max_width, self.max_height)}")
+        self.width, self.height = width, height
+        self.num_tiles_x = (width + TILE_WIDTH - 1) // TILE_WIDTH
+        self.num_tiles_y = (height + TILE_HEIGHT - 1) // TILE_HEIGHT
         data = np.empty(36, dtype=np.float32)
         data[0:16] = camera.view_matrix.flatten()
         data[16:32] = camera.proj_matrix.flatten()
@@ -97,7 +103,8 @@ class Rasterizer(ComputePass):
         data[34:36] = COS4_SRGB_EXPONENT * self.natural_vignetting, 0.0
         self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
 
-    def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
+    def record(self, camera: Camera, contextual: IterationContextualVariables,
+               *, compact_box_mult: float = 1.0) -> None:
         self.upload_camera(camera)
         k, r = self._k, self.raster
         primitive, config = self._primitive, self.config
@@ -151,6 +158,7 @@ class Rasterizer(ComputePass):
                 mip_enabled=1 if config.mip_enabled else 0,
                 kernel_size=config.kernel_size,
                 z_near=config.z_near_cull,
+                compact_box_mult=compact_box_mult,
                 max_splats=capacity)
 
         if self._sh is not None:
@@ -188,7 +196,7 @@ class Rasterizer(ComputePass):
             self._dispatch(k.prepare_pair_args, "pair_dispatch_args", thread_count=[1, 1, 1],
                 count_buf=pair_count.storage, dispatch_args=args.storage,
                 record_words=1, max_splats=pairs.capacity)
-            self._dispatch_indirect(k.bin_emit, "bin_emit", args,
+            emit_kwargs = dict(
                 blend_data=r.blend_data.storage,
                 camera=self.camera_buffer,
                 depth_sorted_ids=depth_sorted_ids.storage,
@@ -197,7 +205,13 @@ class Rasterizer(ComputePass):
                 pair_total=pair_count.storage,
                 tile_keys=pairs.keys_lo.storage,
                 values=pairs.values.storage,
+                compact_box_mult=compact_box_mult,
                 max_sort_pairs=pairs.capacity)
+            if config.bin_emit_mode == "splat":
+                self._dispatch(k.bin_emit_splats, "bin_emit_splats",
+                               thread_count=[capacity, 1, 1], **emit_kwargs)
+            else:
+                self._dispatch_indirect(k.bin_emit, "bin_emit", args, **emit_kwargs)
 
         with self._marker_group("radix_sort"):
             # Pairs arrive front to back, so the stable sort only needs the tile index's bits.

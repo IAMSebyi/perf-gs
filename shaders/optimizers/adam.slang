@@ -114,7 +114,8 @@ void adamStep(
     if (any_bad) return;
 
     Gaussian3D g = gaussians[idx];
-    AdamMoments s = loadAdamMoments(adam_state[idx]);
+    AdamState old_state = adam_state[idx];
+    AdamMoments s = loadAdamMoments(old_state);
 
     g.mean = adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
                        cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2);
@@ -134,7 +135,11 @@ void adamStep(
                               cfg.lr_color, cfg.bias_correction1, cfg.bias_correction2);
 
     gaussians[idx] = g;
-    adam_state[idx] = storeAdamMoments(s, adamRoundingSeed(idx, cfg.step));
+    AdamState next_state = storeAdamMoments(s, adamRoundingSeed(idx, cfg.step));
+#ifdef TRACK_OPACITY_MOMENT_AGE
+    next_state.opacity_age = old_state.opacity_age + 1u;
+#endif
+    adam_state[idx] = next_state;
 
     grad_mean_x[idx] = fixed_t(0); grad_mean_y[idx] = fixed_t(0); grad_mean_z[idx] = fixed_t(0);
     grad_log_scale_x[idx] = fixed_t(0); grad_log_scale_y[idx] = fixed_t(0); grad_log_scale_z[idx] = fixed_t(0);

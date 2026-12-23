@@ -21,6 +21,10 @@ class RasterConfig:
     cluster_cull: bool = True
     mip_enabled: bool = False
     kernel_size: float = 0.3
+    # Training-only multiplier on the squared binning radius. Evaluation uses the full ellipse.
+    compact_box_mult: float = 1.0
+    compact_box_until: int = 0
+    bin_emit_mode: str = "pair"
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,12 @@ class LossConfig:
     alpha_weight: float = 0.0
     ssim_weight: float = 0.2
     l2_weight: float = 0.0
+    ssim_window: int = 11
+    ssim_window_until: int = 0
+
+    @property
+    def needs_ssim_maps(self) -> bool:
+        return self.ssim_window == 11 or self.ssim_window_until > 0
 
 
 @dataclass(frozen=True)
@@ -154,6 +164,7 @@ class ShaderSpecialization:
     splat_kernel: SplatKernel = SplatKernel.GAUSSIAN
     splat_profile_power: float = 1.0
     splat_profile_onset: float = 0.0
+    track_opacity_moment_age: bool = False
 
 
 @dataclass(frozen=True)
@@ -230,3 +241,4 @@ class StructureConfig:
     dense_scale: float = 0.0
     detailed_diagnostics: bool = False  # full eta readback only when requested
     rank_split_families: bool = False  # allocate scarce slots by screen gradient per child
+    optimizer_prune_fraction: float = 0.0

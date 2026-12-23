@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from _pipeline_testkit import TestPipeline
+from _gpu_testkit import get_slang_session
 from trainer.backend.compute.fixed_point import fixed_point_format
 from trainer.config.config import DensifyConfig, StructureConfig
 from trainer.data.dataset import simple_camera
@@ -115,6 +116,57 @@ def test_anisotropic_split_child_count(gpu_device) -> None:
     actions = _count_actions(p, pre_count)
     assert actions["n_split"] == 1, f"expected 1 split, got {actions}"
     assert _count(p) == 4, f"expected 4 grid children, got {_count(p)}"
+
+
+@pytest.mark.parametrize("bf16", [False, True])
+def test_optimizer_prune_ranks_eligible_gaussians_and_carries_state(gpu_device, bf16):
+    defines = {"TRACK_OPACITY_MOMENT_AGE": "1"}
+    if bf16:
+        defines["ADAM_MOMENTS_BF16"] = "1"
+    p = TestPipeline(device=gpu_device, width=64, height=64, max_splats=16,
+                     slang_session=get_slang_session(gpu_device, defines))
+    means = np.zeros((8, 3), dtype=np.float32)
+    means[:, 0] = np.arange(8) * 0.1
+    means[:, 2] = 3.0
+    p.set_primitive_from_numpy(
+        means=means, log_scales=np.log(np.full((8, 3), 0.1, dtype=np.float32)),
+        rot_quats=np.tile(np.array([1, 0, 0, 0], np.float32), (8, 1)),
+        opacities=np.full(8, 0.5, np.float32), color_logits=np.zeros((8, 3), np.float32),
+    )
+    # Parent 0 must be protected even with the smallest sensitivity. Its clone has fresh moments.
+    _set_eta(p, 0, n_total=10, n_high=10, eta_max=(2.0, 0.0, 0.0))
+    vis = np.zeros(16, np.uint32)
+    vis[:7] = 1  # 7 is unobserved, 6 is too young, 5 has zero second moment.
+    p.buffers.densification.visibility_count.copy_from_numpy(vis)
+    words = np.zeros((16, 15 if bf16 else 29), np.uint32)
+    v = np.array([0.00001, 0.001, 0.003, 0.002, 0.004, 0, 0.00001, 0.00001], np.float32)
+    # Equal ages initially except 2: it has a larger raw v, but a smaller bias-corrected score than 3.
+    words[:8, -1] = [100, 100, 400, 100, 100, 100, 2, 100]
+    words[:8, 10 if bf16 else 21] = v.view(np.uint32) & 0xFFFF0000 if bf16 else v.view(np.uint32)
+    p.buffers.adam.state.storage.copy_from_numpy(words.reshape(-1))
+    stats = p.structure_densifier.densify(StructureConfig(dense_scale=0.2, opacity_cap=0.0,
+                                                         optimizer_prune_fraction=0.25))
+    assert stats["optimizer_pruned"] == 2
+    p.device.wait_for_idle()
+    actions = p.buffers.densification.actions.to_numpy().reshape(-1)[:8]
+    assert actions[0] == 2
+    np.testing.assert_array_equal(np.flatnonzero(actions == 3), [1, 2])
+    assert p.primitives.count() == 7  # eight parents, one clone, two removals
+    records = p.primitives.read()
+    np.testing.assert_allclose(np.sort(records["mean"][:, 0]), means[[0, 0, 3, 4, 5, 6, 7], 0])
+    ages = np.frombuffer(p.buffers.adam.state.to_numpy().tobytes(), np.uint32).reshape(16, -1)[:7, -1]
+    np.testing.assert_array_equal(ages, [100, 100, 100, 100, 2, 100, 0])
+    # Opacity cap resets the age along with the second moment.
+    p.cap_opacity(0.8)
+    p.device.wait_for_idle()
+    ages = np.frombuffer(p.buffers.adam.state.to_numpy().tobytes(), np.uint32).reshape(16, -1)[:7, -1]
+    np.testing.assert_array_equal(ages, 0)
+    p.optimizer.zero_grad()
+    p.targets.set_image(np.zeros((64, 64, 3), dtype=np.float32))
+    p.train_step(simple_camera(width=64, height=64, eye=(0, 0, 0), target=(0, 0, 1)))
+    p.device.wait_for_idle()
+    ages = np.frombuffer(p.buffers.adam.state.to_numpy().tobytes(), np.uint32).reshape(16, -1)[:7, -1]
+    np.testing.assert_array_equal(ages, 1)
 
 
 def test_small_gaussian_clones_not_splits(gpu_device) -> None:

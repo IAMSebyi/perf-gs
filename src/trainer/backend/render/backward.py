@@ -94,6 +94,8 @@ class RasterBackward(ComputePass):
             "blend_weight_accum": self._tracking.blend_weight.storage,
             "track_blend_weight": int(track_blend_weight),
             "track_screen_grad": int(self.tracks_screen_gradient(contextual)),
+            "blend_weight_scale": (self._rasterizer.max_width * self._rasterizer.max_height)
+                                  / (self._rasterizer.width * self._rasterizer.height),
         }
         # The loss already applied the mask; the compacted backward skips unsampled pixels.
         backward_stbn = stbn_kwargs if self._stbn_compacted else {}
@@ -101,10 +103,11 @@ class RasterBackward(ComputePass):
         with self._marker_group("rasterize_backward"):
             if self.per_splat:
                 self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness)
-                with self._marker_group("projection_backward"):
-                    self._record_projection()
             else:
                 self._record_per_pixel()
+        if self.per_splat:
+            with self._marker_group("projection_backward"):
+                self._record_projection()
         if self._sh is not None:
             with self._marker_group("sh_backward"):
                 self._record_sh(contextual.sh_degree)

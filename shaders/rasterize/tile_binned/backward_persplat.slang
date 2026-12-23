@@ -174,6 +174,7 @@ void backwardRasterizePerSplat(
     // Densify-window sum of each splat's blend weight alpha * T; written only when track_blend_weight != 0.
     RWStructuredBuffer<fixed_t> blend_weight_accum,
     uniform uint track_blend_weight,
+    uniform float blend_weight_scale,
     // Screen-gradient tracking for densification (grad_2d_*_iter); off once densification ends.
     uniform uint track_screen_grad,
     // Visited pixel subset in [0, BACKWARD_PIXEL_STRIDE); the host rotates it per iteration.
@@ -465,7 +466,7 @@ void backwardRasterizePerSplat(
             {
                 // STBN visited visit_count of the tile's pixels; scale to all.
                 float coverage = float(TILE_AREA) / float(max(visit_count, 1u));
-                InterlockedAdd(blend_weight_accum[g_idx], toFixed(acc_weight * coverage));
+                InterlockedAdd(blend_weight_accum[g_idx], toFixed(acc_weight * coverage * blend_weight_scale));
             }
 
             // projection_backward.slang applies J^T once per gaussian to these tile sums.
@@ -525,6 +526,7 @@ void backwardRasterizePerBucket(
     RWStructuredBuffer<fixed_t> grad_2d_y_iter,
     RWStructuredBuffer<fixed_t> blend_weight_accum,
     uniform uint track_blend_weight,
+    uniform float blend_weight_scale,
     uniform uint track_screen_grad,
     uniform uint pixel_phase,
 #if STBN_ENABLED
@@ -797,7 +799,7 @@ void backwardRasterizePerBucket(
         if (track_blend_weight != 0u)
         {
             float coverage = float(TILE_AREA) / float(max(visit_count, 1u));
-            InterlockedAdd(blend_weight_accum[g_idx], toFixed(acc_weight * coverage));
+            InterlockedAdd(blend_weight_accum[g_idx], toFixed(acc_weight * coverage * blend_weight_scale));
         }
         InterlockedAdd(grad_mean2d_x[g_idx], toFixed(acc_mean2d.x));
         InterlockedAdd(grad_mean2d_y[g_idx], toFixed(acc_mean2d.y));

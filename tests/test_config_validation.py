@@ -39,6 +39,14 @@ def test_defaults_pass_in_every_mode(mode) -> None:
     {"densify_every": 0},
     {"densify_from": -1},
     {"densify_from": 2000, "densify_to": 1000},
+    {"compact_box_mult": 0.0},
+    {"compact_box_mult": 1.1},
+    {"compact_box_until": -1},
+    {"ssim_window_until": -1},
+    {"ssim_window_until": 100},
+    {"optimizer_prune_fraction": -0.1},
+    {"optimizer_prune_fraction": 1.0},
+    {"optimizer_prune_fraction": 0.1, "densify_mode": "simple"},
 ])
 def test_fatal_scalar_combinations_raise(overrides) -> None:
     with pytest.raises(ConfigError):

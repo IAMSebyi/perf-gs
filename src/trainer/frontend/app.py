@@ -139,6 +139,7 @@ class TrainingApplication:
         self.structure_textures: dict[int, Any] = {}
         self._stream_targets = False
         self._memory_summary: dict = {}
+        self.setup_wall_s = 0.0
         self.learning_rate_schedule: LearningRateSchedule | None = None
         self.extinction_hardness_schedule: ExtinctionHardnessSchedule | None = None
         self.appearance_schedule: AppearanceSchedule | None = None
@@ -148,12 +149,15 @@ class TrainingApplication:
         return cls(parse_args())
 
     def prepare_training_context(self) -> None:
+        started = time.perf_counter()
         self.profiling_enabled = apply_profile_session_overrides(self.args)
         self._create_device()
         self.prepare_run(self.args.scene)
+        self.setup_wall_s = time.perf_counter() - started
 
     def prepare_run(self, scene_dir, prepared=None) -> None:
         """Prepare scene, pipeline, textures, profiler and services for one run."""
+        started = time.perf_counter()
         self._prepare_scene(scene_dir, prepared)
         self._create_pipeline_for_scene(self._sceneContext)
         self._prepare_textures()
@@ -161,6 +165,7 @@ class TrainingApplication:
             self._create_viewer(self._sceneContext)
         self._start_profiler()
         self._create_training_services()
+        self.setup_wall_s = time.perf_counter() - started
 
     def _prepare_scene(self, scene_dir, prepared=None) -> None:
         """Load the scene and resolve what depends on it; not the device, pipeline or viewer."""
@@ -439,7 +444,8 @@ class TrainingApplication:
                      "height": scene.height, "sh_degree": args.sh_degree}
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
-                ppisp_view_count=ppisp_view_count, **shape)
+                ppisp_view_count=ppisp_view_count,
+                ssim_window=11 if args.ssim_window_until else args.ssim_window, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + target_bytes
@@ -735,6 +741,7 @@ class TrainingApplication:
                     "observation_total_s": result.observation_total_seconds,
                 },
                 process_started_at=_PROCESS_STARTED_AT,
+                setup_wall_s=self.setup_wall_s,
             )
             report["memory"].update(self._memory_summary)
             if result.stop_reason:
