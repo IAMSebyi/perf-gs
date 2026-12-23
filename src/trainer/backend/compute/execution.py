@@ -2,9 +2,9 @@
 
 """Execution constants shared with ``shaders/common/execution.slang``."""
 
-TILE_WIDTH = 16
+TILE_WIDTH = 8
 TILE_HEIGHT = 8
-TILE_AREA = 128
+TILE_AREA = 64
 CLUSTER_SIZE = 128
 RADIX_DIGITS = 256
 RADIX_KEYS_PER_THREAD = 8

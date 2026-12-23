@@ -5,9 +5,9 @@
 #ifndef TRAINER_EXECUTION_SLANG
 #define TRAINER_EXECUTION_SLANG
 
-static const uint TILE_WIDTH = 16;
+static const uint TILE_WIDTH = 8;
 static const uint TILE_HEIGHT = 8;
-static const uint TILE_AREA = 128;
+static const uint TILE_AREA = 64;
 static const uint CLUSTER_SIZE = 128;
 static const uint RADIX_DIGITS = 256;
 static const uint RADIX_KEYS_PER_THREAD = 8;
