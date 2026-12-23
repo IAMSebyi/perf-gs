@@ -1,0 +1,16 @@
+shaders/common/execution.slang
+  h_af746f1f05a814 8,10
+src/trainer/backend/compute/execution.py
+  h_af746f1f05a814 5,7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1d036eac07d9c40ba3bc96d8fe542447fda6a62b",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
