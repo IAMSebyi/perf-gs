@@ -1,0 +1,22 @@
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 48,124,126,136,175-185,237,342,345-348,376,379-382,437
+src/trainer/backend/optimize/adam.py
+  h_af746f1f05a814 183
+src/trainer/config/config.py
+  h_af746f1f05a814 93
+src/trainer/config/resolve.py
+  h_af746f1f05a814 107
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 142-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "288b5b9caa2ec1827db4f9347f201ff68a7ae359",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
