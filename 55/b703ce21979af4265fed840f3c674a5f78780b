@@ -1,0 +1,20 @@
+shaders/rasterize/cluster_cull.slang
+  h_af746f1f05a814 75-80
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 352-353
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 88-90,98-101,158-170
+src/trainer/frontend/app.py
+  h_af746f1f05a814 1179,1195,1212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "55b703ce21979af4265fed840f3c674a5f78780b",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
