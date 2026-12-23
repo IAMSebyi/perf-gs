@@ -1,0 +1,14 @@
+shaders/rasterize/tile_binned/forward_fast.slang
+  h_af746f1f05a814 18,174,176,178-195,197-199,201-205,208
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9b91d4a840ce61430628c6719d1f7a8f646315c2",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
