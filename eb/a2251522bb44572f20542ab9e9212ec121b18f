@@ -1,0 +1,16 @@
+tests/test_cli_defaults.py
+  h_af746f1f05a814 68
+tests/test_fast_raster.py
+  h_af746f1f05a814 168-222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eba2251522bb44572f20542ab9e9212ec121b18f",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
