@@ -145,6 +145,11 @@ class TrainingPipeline:
         self.stbn_config = stbn_config or StbnConfig()
         self.use_persplat_backward = use_persplat_backward
         self.use_flat_bucket_backward = use_flat_bucket_backward
+        if not viewer_only and self.raster_config.fused_binning and not self.use_persplat_backward:
+            raise ValueError(
+                "fused_binning requires use_persplat_backward=True "
+                "(per-pixel backward reads projected_2d which fused binning skips when write_structure_data=0)"
+            )
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._structure_probes = self._structure_aware and self.structure_config.probe_splitting

@@ -164,6 +164,8 @@ class StructureDensifier(Densifier):
             use_seed_aos=use_aos_flag,
             opacity_threshold=opacity_threshold,
             per_view_grad_thresh=float(per_view_grad_thresh),
+            eta_high_threshold=float(eta_high_threshold),
+            eta_low_threshold=float(eta_low_threshold),
             pass_idx=int(pass_idx) & 0xFFFF,
             max_splats=self._capacity)
 

@@ -86,6 +86,8 @@ void scoreStructureAware(
     uniform uint use_seed_aos,
     uniform float opacity_threshold,  // SADGS active-visibility test: sigmoid(opacity) > this (0.05)
     uniform float per_view_grad_thresh,
+    uniform float eta_high_threshold,
+    uniform float eta_low_threshold,
     uniform uint pass_idx,       // view index, for jitter decorrelation across views
     uniform uint max_splats)
 {
@@ -161,12 +163,14 @@ void scoreStructureAware(
 
     record_observations(
         gaussian_idx, eta_x, eta_y, eta_z, eta_max_scalar,
+        eta_high_threshold, eta_low_threshold,
         eta_n_high, eta_n_low, eta_max_x, eta_max_y, eta_max_z, eta_n_total
     );
     
 }
 
 void record_observations(uint gaussian_idx, float eta_x, float eta_y, float eta_z, float eta_max_scalar,
+    float eta_high_threshold, float eta_low_threshold,
     RWStructuredBuffer<uint> eta_n_high, RWStructuredBuffer<uint> eta_n_low,
     RWStructuredBuffer<uint> eta_max_x, RWStructuredBuffer<uint> eta_max_y, RWStructuredBuffer<uint> eta_max_z,
     RWStructuredBuffer<uint> eta_n_total
@@ -174,8 +178,8 @@ void record_observations(uint gaussian_idx, float eta_x, float eta_y, float eta_
 {
     InterlockedAdd(eta_n_total[gaussian_idx], 1u);
 
-    if (eta_max_scalar > ETA_HIGH) InterlockedAdd(eta_n_high[gaussian_idx], 1u);
-    else if (eta_max_scalar <= ETA_LOW) InterlockedAdd(eta_n_low[gaussian_idx], 1u);
+    if (eta_max_scalar > eta_high_threshold) InterlockedAdd(eta_n_high[gaussian_idx], 1u);
+    else if (eta_max_scalar <= eta_low_threshold) InterlockedAdd(eta_n_low[gaussian_idx], 1u);
 
     // Per-axis max over views feeds the anisotropic split decision.
     InterlockedMax(eta_max_x[gaussian_idx], uint(max(eta_x, 0.0) * ETA_FIXED_SCALE));

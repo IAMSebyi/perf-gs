@@ -135,6 +135,8 @@ class RasterBackward(ComputePass):
             self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness)
 
     def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
+        assert self._gradients.screen_x.shape[0] >= self._capacity, \
+            "record() requires full-capacity gradient buffers (use train_step() in fused mode)"
         variables = contextual.densification_variables
         track_blend_weight = variables is not None and variables.track_blend_weight
         if track_blend_weight and not self.per_splat:

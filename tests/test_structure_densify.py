@@ -882,7 +882,9 @@ def test_eta_max_scale_is_independent_of_int32_fixed_point(gpu_device) -> None:
         eta_n_high=b.eta.components["n_high"].storage, eta_n_low=b.eta.components["n_low"].storage,
         eta_max_x=b.eta.components["max_x"].storage, eta_max_y=b.eta.components["max_y"].storage,
         eta_max_z=b.eta.components["max_z"].storage, eta_n_total=b.eta.n_total.storage,
-        opacity_threshold=0.05, per_view_grad_thresh=0.0, pass_idx=0, max_splats=p.max_splats,
+        opacity_threshold=0.05, per_view_grad_thresh=0.0,
+        eta_high_threshold=1.0, eta_low_threshold=0.1,
+        pass_idx=0, max_splats=p.max_splats,
     )
     p.runtime.wait_for_idle()
     i32_eta = {k: int(_read_eta(p, 1)[k][0]) for k in ("max_x", "max_y", "max_z")}
