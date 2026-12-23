@@ -176,10 +176,12 @@ def test_fused_ssim_stbn_mask_and_weight(gpu_device):
     pipeline.forward_and_loss(camera)
     pipeline.device.wait_for_idle()
     dense = pipeline.buffers.loss.image_gradient.to_numpy().copy()
-    pipeline.forward_and_loss(camera, StbnVariables(slice_index=0, pixels_per_tile=32))
+    from trainer.backend.compute.execution import TILE_AREA
+    half_tile = TILE_AREA // 2
+    pipeline.forward_and_loss(camera, StbnVariables(slice_index=0, pixels_per_tile=half_tile))
     pipeline.device.wait_for_idle()
     sparse = pipeline.buffers.loss.image_gradient.to_numpy()
-    mask = selected_volume(StbnSpec(source="white", select_mode="tile_rank", fraction=0.5), 32)[0, :h, :w]
+    mask = selected_volume(StbnSpec(source="white", select_mode="tile_rank", fraction=0.5), half_tile)[0, :h, :w]
     np.testing.assert_allclose(sparse, np.where(mask[..., None], dense * 2.0, 0.0), atol=1e-6)
 
 
