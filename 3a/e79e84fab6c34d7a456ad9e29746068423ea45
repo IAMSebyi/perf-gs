@@ -2,6 +2,8 @@ shaders/densify/morton_sort.slang
   h_af746f1f05a814 71-107
 src/trainer/backend/densify/morton.py
   h_af746f1f05a814 45,87,96
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 95
 ---
 {
   "schema_version": "authorship/3.0.0",
