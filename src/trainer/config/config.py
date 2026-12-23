@@ -90,6 +90,7 @@ class OptimizerConfig:
     opacity_entropy_window: int = 100
     opacity_entropy_stride: int = 2
     scale_reg_decoupled: float = 0.0
+    sparse_adam: bool = False
 
 
 @dataclass(frozen=True)

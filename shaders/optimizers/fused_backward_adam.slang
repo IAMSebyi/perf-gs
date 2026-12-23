@@ -45,6 +45,7 @@ struct FusedAdamConfig
     uint  active_rest_floats;
     uint  max_splats;
     uint  step;
+    uint  sparse_adam;
 };
 
 float fused_adam_scalar(
@@ -120,9 +121,9 @@ float3[SH_REST_COEFFS] loadSHRestActiveRW(
     return rest;
 }
 
-void runFusedCore(
+bool runFusedCore(
     uint gid,
-    Gaussian3D g,
+    RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
     uint live_count,
     StructuredBuffer<CameraData> camera,
@@ -132,6 +133,7 @@ void runFusedCore(
     RWStructuredBuffer<uint> visibility_count_accum,
     RWStructuredBuffer<fixed_t> blend_weight_accum,
     FusedAdamConfig cfg,
+    out Gaussian3D g_loaded,
     out Gaussian3D g_out,
     out float3 g_color_out,
     out bool bad_grad,
@@ -170,6 +172,17 @@ void runFusedCore(
     if (cfg.track_blend_weight != 0u && sC.w != 0.0)
         blend_weight_accum[gid] = blend_weight_accum[gid] + toFixed(sC.w);
 
+    if (cfg.sparse_adam != 0u && !any_geom && !any_color)
+    {
+        g_loaded = (Gaussian3D)0;
+        g_out = (Gaussian3D)0;
+        g_color_out = float3(0.0);
+        bad_grad = false;
+        return false;
+    }
+
+    Gaussian3D g = gaussians[gid];
+    g_loaded = g;
     g_out = g;
     g_color_out = float3(sB.z, sB.w, sC.x);
     bad_grad = false;
@@ -221,6 +234,7 @@ void runFusedCore(
     g_out.log_scale = g_log_scale;
     g_out.rot_quat = g_rot;
     g_out.opacity = g_op;
+    return true;
 }
 
 void finishAdamMain(
@@ -325,13 +339,13 @@ void fusedBackwardStepAdam(
     if (gid >= live) return;
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
 
-    Gaussian3D g = gaussians[gid];
-    Gaussian3D grads;
+    Gaussian3D g, grads;
     float3 g_color;
     bool bad_grad, any_color;
-    runFusedCore(gid, g, adam_state, live, camera, seed_aos, filter_3D,
-                 grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
-                 cfg, grads, g_color, bad_grad, any_color);
+    if (!runFusedCore(gid, gaussians, adam_state, live, camera, seed_aos, filter_3D,
+                      grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
+                      cfg, g, grads, g_color, bad_grad, any_color))
+        return;
     finishAdamMain(gid, g, grads.mean, grads.log_scale, grads.rot_quat, grads.opacity,
                    g_color, live, gaussians, adam_state, cfg);
 }
@@ -359,13 +373,13 @@ void fusedBackwardStepAdamSH(
     if (gid >= live) return;
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
 
-    Gaussian3D g = gaussians[gid];
-    Gaussian3D grads;
+    Gaussian3D g, grads;
     float3 g_color;
     bool bad_grad, any_color;
-    runFusedCore(gid, g, adam_state, live, camera, seed_aos, filter_3D,
-                 grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
-                 cfg, grads, g_color, bad_grad, any_color);
+    if (!runFusedCore(gid, gaussians, adam_state, live, camera, seed_aos, filter_3D,
+                      grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
+                      cfg, g, grads, g_color, bad_grad, any_color))
+        return;
 
     uint active = min(cfg.active_rest_floats, cfg.rest_floats);
     uint fu = halfFeatUints(active);
@@ -420,7 +434,7 @@ void fusedBackwardStepAdamSH(
             features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
         }
     }
-    else if (active > 0u)
+    else if (cfg.sparse_adam == 0u && active > 0u)
     {
         // Still advance momentum decay (g = 0) to match adamStepRest.
         for (uint u = 0u; u < fu; ++u)

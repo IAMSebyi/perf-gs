@@ -139,6 +139,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--opacity-entropy-stride", type=int, default=OptimizerConfig.opacity_entropy_stride)
     parser.add_argument("--scale-reg-decoupled", type=float, default=OptimizerConfig.scale_reg_decoupled,
                         help="decoupled InstantGS scale shrink weight applied in Adam (0 = off).")
+    parser.add_argument("--sparse-adam", action="store_true", default=OptimizerConfig.sparse_adam,
+                        help="skip Adam updates for splats with zero gradient in the current view (--fused-backward-adam).")
     parser.add_argument("--res-downscales", type=float, nargs="*", default=None,
                         help="progressive training resolution downscale factors (e.g. 4 2).")
     parser.add_argument("--res-downscale-until", type=int, nargs="*", default=None,

@@ -104,6 +104,7 @@ class RunConfig:
                 opacity_entropy_window=int(args.opacity_entropy_window),
                 opacity_entropy_stride=int(args.opacity_entropy_stride),
                 scale_reg_decoupled=float(args.scale_reg_decoupled),
+                sparse_adam=bool(args.sparse_adam),
             ),
             appearance=AppearanceConfig(sh_degree=args.sh_degree,
                                         band_interval=_sh_band_interval(args, schedule.optimization_steps)),

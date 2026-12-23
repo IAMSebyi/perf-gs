@@ -180,6 +180,7 @@ class AdamOptimizer(ComputePass):
             "active_rest_floats": int(active_rest),
             "max_splats": int(self._capacity),
             "step": int(self.step_count),
+            "sparse_adam": 1 if cfg.sparse_adam else 0,
         }
         common = dict(
             gaussians=self._primitive.values.storage,
