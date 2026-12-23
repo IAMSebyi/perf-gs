@@ -220,3 +220,60 @@ def test_fused_binning_and_fused_backward_adam_match_reference() -> None:
     assert rel < 1e-3, f"fused step rel_l2={rel}"
     rel_s = np.linalg.norm(g_fused - g_sparse) / max(np.linalg.norm(g_fused), 1e-8)
     assert rel_s < 1e-3, f"sparse step rel_l2={rel_s}"
+
+
+def test_coopmat_backward_matches_reference() -> None:
+    dev = create_device(backend="vulkan", defines={"COMPOSITOR_HARDNESS_ONE": "1"})
+    if not (dev.has_feature(spy.Feature.atomic_float)
+            and dev.has_feature(spy.Feature.half)
+            and dev.has_feature(spy.Feature.cooperative_matrix)):
+        return
+    width, height, count = 61, 45, 48
+    params, target, cam = _scene_and_camera(width, height, count)
+    fmt = fixed_point_format(dev)
+    for track_sg, track_bw in ((True, True), (True, False), (False, False)):
+        ctx = IterationContextualVariables(
+            hardness_value=1.0,
+            sh_degree=0,
+            densification_variables=DensificationProperties(
+                track_blend_weight=track_bw,
+                track_screen_grad=track_sg,
+            ),
+        )
+        outs = {}
+        for coop in (False, True):
+            p = TrainingPipeline(
+                dev, width, height, max_splats=64, max_sort_pairs=4096,
+                raster_config=RasterConfig(
+                    mip_enabled=False, fast_backward=True,
+                    coopmat_backward=coop, cluster_cull=False,
+                ),
+                loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0, l2_weight=2.0),
+                appearance_config=AppearanceConfig(sh_degree=0),
+                densify_mode=DensificationMode.NONE,
+            )
+            p.set_gaussians(*params)
+            packed = p.targets.pack(target)
+            p.targets.upload(packed)
+            p.targets.select(packed)
+            p.optimizer.zero_grad()
+            p.densify_stats.clear()
+            with p.commands.recording("parity_coop"):
+                p.record_forward(cam, ctx)
+                p.record_loss(ctx)
+                p.backward.record(ctx, p._stbn_kwargs(ctx))
+            p.runtime.wait_for_idle()
+            d = {
+                k: buf.to_numpy().view(fmt.dtype)[:count].astype(np.float64) / fmt.scale
+                for k, buf in p.buffers.gradients.params.items()
+            }
+            if track_sg:
+                d["sx"] = p.buffers.gradients.screen_x.to_numpy().view(fmt.dtype)[:count].astype(np.float64) / fmt.scale
+                d["sy"] = p.buffers.gradients.screen_y.to_numpy().view(fmt.dtype)[:count].astype(np.float64) / fmt.scale
+            if track_bw:
+                d["bw"] = p.buffers.densification.blend_weight.to_numpy().view(fmt.dtype)[:count].astype(np.float64) / fmt.scale
+            outs[coop] = d
+        for name, ref in outs[False].items():
+            got = outs[True][name]
+            rel_l2 = np.linalg.norm(ref - got) / max(np.linalg.norm(ref), 1e-8)
+            assert rel_l2 < 1e-4, f"sg={track_sg} bw={track_bw} {name}: rel_l2={rel_l2}"

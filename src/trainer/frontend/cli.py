@@ -167,6 +167,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fast-backward", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.fast_backward,
                         help="InstantGS-style back-to-front half2 + atomic_float AoS backward (hardness==1, gaussian, no STBN).")
+    parser.add_argument("--coopmat-backward", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.coopmat_backward,
+                        help="Use Tensor-Core CoopMat m16n8k16 for moment reductions in fast backward (1 warp/wg, requires --fast-backward and cooperative_matrix).")
     parser.add_argument("--fused-backward-adam", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.fused_backward_adam,
                         help="Fuse projectionBackwardAoS + shBackward + accumulateIter + Adam into one kernel (requires --fast-backward, no opacity/scale reg).")
@@ -214,6 +217,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="accumulate an eta sample every N iters (SADGS iteration%%10==0). "
                          "eta_max is a running max, so sampling every iter (=1) inflates it "
                          "and oversizes splits. Default 10 matches SADGS.")
+    parser.add_argument("--screen-grad-every", type=int, default=1,
+                    help="track per-pixel screen gradient stats every N steps during densification "
+                         "(also forced on structure accumulation steps; 1 = every step).")
     parser.add_argument("--sad-structure-every", type=int, default=500,
                     help="DUAL SCHEDULE (paper Sec 4): run the aggressive structure-aware "
                          "densify every N iters (paper: 500), while the gentle AbsGS gradient "

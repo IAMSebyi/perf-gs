@@ -26,6 +26,7 @@ from trainer.config.config import IterationContextualVariables
 _LIVE_BUCKETS = "rasterize/tile_binned/live_buckets.slang"
 _PER_SPLAT = "rasterize/tile_binned/backward_persplat.slang"
 _FAST_BACKWARD = "rasterize/tile_binned/backward_fast.slang"
+_COOP_BACKWARD = "rasterize/tile_binned/backward_coop.slang"
 
 
 class RasterBackward(ComputePass):
@@ -57,6 +58,16 @@ class RasterBackward(ComputePass):
         "projection_backward_aos": ("rasterize/tile_binned/projection_backward.slang",
                                     "projectionBackwardAoS"),
     }
+    COOP_KERNELS = {
+        "tile_max_processed": (_LIVE_BUCKETS, "tileMaxProcessed"),
+        "scatter_live_buckets": (_LIVE_BUCKETS, "scatterLiveBuckets"),
+        "bucket_prepare_dispatch": (_LIVE_BUCKETS, "prepareBucketDispatchArgsSingle"),
+        "backward_fast": (_COOP_BACKWARD, "backwardCoopFast"),
+        "backward_fast_sg": (_COOP_BACKWARD, "backwardCoopFastSG"),
+        "backward_fast_notrack": (_COOP_BACKWARD, "backwardCoopFastNoTrack"),
+        "projection_backward_aos": ("rasterize/tile_binned/projection_backward.slang",
+                                    "projectionBackwardAoS"),
+    }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  rasterizer: Rasterizer, primitive: PrimitiveStorage,
@@ -66,7 +77,7 @@ class RasterBackward(ComputePass):
                  sh: SphericalHarmonicsResources | None, scan: PrefixScan,
                  capacity: int, max_sort_pairs: int, per_splat: bool = True,
                  per_bucket: bool = True, stbn_compacted: bool = False,
-                 fast_backward: bool = False) -> None:
+                 fast_backward: bool = False, coopmat_backward: bool = False) -> None:
         assert per_splat or not per_bucket, \
             "use_flat_bucket_backward=True requires use_persplat_backward=True"
         if rasterizer.config.mip_enabled and not per_splat:
@@ -77,7 +88,7 @@ class RasterBackward(ComputePass):
             assert per_splat and per_bucket and not stbn_compacted, \
                 "fast_backward requires per-splat per-bucket backward without STBN"
             assert gradients.seed_aos is not None, "fast_backward requires gradients.seed_aos"
-            variant = self.FAST_KERNELS
+            variant = self.COOP_KERNELS if coopmat_backward else self.FAST_KERNELS
         else:
             variant = (self.PER_BUCKET_KERNELS if per_bucket
                        else self.PER_SPLAT_KERNELS if per_splat else self.PER_PIXEL_KERNELS)

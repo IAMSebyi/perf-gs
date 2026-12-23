@@ -26,6 +26,7 @@ class RasterConfig:
     compact_box_until: int = 0
     bin_emit_mode: str = "pair"
     fast_backward: bool = False
+    coopmat_backward: bool = False
     fused_backward_adam: bool = False
     fused_binning: bool = False
     fused_binning_depth_bits: int = 12
@@ -198,6 +199,7 @@ class ScheduleConfig:
     densify_mode: DensificationMode
     sad_structure_every: int
     sad_accum_every: int
+    screen_grad_every: int
     preview_every: int
     log_every: int
     render_all_every: int

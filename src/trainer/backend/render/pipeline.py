@@ -155,6 +155,13 @@ class TrainingPipeline:
         )
         if not viewer_only and self.raster_config.fast_backward and not self._fast_backward:
             print("[fast-backward] unsupported for this run/device; falling back to per-bucket backward")
+        self._coopmat_backward = (
+            self._fast_backward
+            and bool(self.raster_config.coopmat_backward)
+            and device.has_feature(spy.Feature.cooperative_matrix)
+        )
+        if not viewer_only and self.raster_config.coopmat_backward and not self._coopmat_backward:
+            print("[coopmat-backward] unsupported for this run/device; using WaveActiveSum fast backward")
         self._fused_backward_adam = (
             self._fast_backward
             and bool(self.raster_config.fused_backward_adam)
@@ -251,7 +258,8 @@ class TrainingPipeline:
             scan=self.scan, capacity=capacity, max_sort_pairs=self.max_sort_pairs,
             per_splat=self.use_persplat_backward, per_bucket=self.use_flat_bucket_backward,
             stbn_compacted=self.stbn_config.backward_compacted,
-            fast_backward=self._fast_backward)
+            fast_backward=self._fast_backward,
+            coopmat_backward=self._coopmat_backward)
         self.regularizer = Regularizer(
             commands, kernels, primitive=b.primitive, gradients=b.gradients,
             cluster_visible=visible, config=self.regularization_config, capacity=capacity)
