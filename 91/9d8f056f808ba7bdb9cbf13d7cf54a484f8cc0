@@ -1,0 +1,16 @@
+shaders/mip/compute_3d_filter.slang
+  h_af746f1f05a814 6-9,24,48,51,63-68,73,75-77,79-80,82,84-99,102,105,108
+tests/test_mip_filter.py
+  h_af746f1f05a814 96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "919d8f056f808ba7bdb9cbf13d7cf54a484f8cc0",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
