@@ -109,7 +109,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
         fs.b_pad = packHalf2(bd.color.z, 0.0);
         gs_slots[lane] = fs;
     }
-    GroupMemoryBarrier();
+    GroupMemoryBarrierWithGroupSync();
 
     uint col = lane % TILE_WIDTH;
     uint row_group = lane / TILE_WIDTH;
@@ -117,7 +117,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     uint px_x = tile_origin_x + col;
     uint py_base = tile_origin_y + row_base;
 
-    half2 T_post[PAIRS_PER_LANE];
+    float2 T_post[PAIRS_PER_LANE];
     half2 rec[PAIRS_PER_LANE];
     half2 dlp_r[PAIRS_PER_LANE];
     half2 dlp_g[PAIRS_PER_LANE];
@@ -173,7 +173,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
                 }
             }
         }
-        T_post[p] = half2(T_init);
+        T_post[p] = T_init;
         rec[p] = half2(rec_init);
         dlp_r[p] = half2(dr);
         dlp_g[p] = half2(dg);
@@ -268,18 +268,19 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             [unroll]
             for (uint p = 0u; p < PAIRS_PER_LANE; ++p)
             {
-                half2 hp = half2(half(pow_p[p * 2u]), half(pow_p[p * 2u + 1u]));
-                bool v0 = (s_rev < live_end[p].x) && (hp.x >= h_min_p.x);
-                bool v1 = (s_rev < live_end[p].y) && (hp.y >= h_min_p.y);
-                bool unc0 = v0 && (hp.x <= h_max_p.x);
-                bool unc1 = v1 && (hp.y <= h_max_p.y);
-                half2 ha = exp2(min(hp, h_zero));
-                half2 alpha = half2(v0 ? (unc0 ? ha.x : h_alpha_max) : half(0.0),
-                                    v1 ? (unc1 ? ha.y : h_alpha_max) : half(0.0));
-                half2 reci = rcp(h_one - alpha);
-                half2 Tp = min(h_t_scale, T_post[p] * reci);
-                T_post[p] = Tp;
-                half2 aT = alpha * Tp;
+                float p0 = pow_p[p * 2u];
+                float p1 = pow_p[p * 2u + 1u];
+                bool v0 = (s_rev < live_end[p].x) && (p0 >= MIN_ALPHA_LOG2);
+                bool v1 = (s_rev < live_end[p].y) && (p1 >= MIN_ALPHA_LOG2);
+                bool unc0 = v0 && (p0 <= MAX_ALPHA_LOG2);
+                bool unc1 = v1 && (p1 <= MAX_ALPHA_LOG2);
+                float a0 = v0 ? (unc0 ? exp2(min(p0, 0.0)) : ALPHA_MAX) : 0.0;
+                float a1 = v1 ? (unc1 ? exp2(min(p1, 0.0)) : ALPHA_MAX) : 0.0;
+                float2 af = float2(a0, a1);
+                float2 Tp_f = min(float2(T_HALF_SCALE), T_post[p] / (float2(1.0) - af));
+                T_post[p] = Tp_f;
+                half2 alpha = half2(af);
+                half2 aT = half2(af * Tp_f);
                 half2 delta = (hr * dlp_r[p] + hg * dlp_g[p] + hb * dlp_b[p]) - rec[p];
                 rec[p] = alpha * delta + rec[p];
                 half2 d_ln_a = aT * delta;
@@ -325,7 +326,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
         }
         if (n_act == 0u) break;
 
-        GroupMemoryBarrier();
+        GroupMemoryBarrierWithGroupSync();
         CoopMat<float, MemoryScope.Subgroup, 16, 8, CoopMatMatrixUse.MatrixAccumulator> acc;
         acc.fill(0.0);
         [unroll]
@@ -336,7 +337,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             acc = coopMatMulAdd<float, false>(matW, matB, acc);
         }
         acc.Store<CoopMatMatrixLayout.RowMajor>(gs_M, 0u, 8u);
-        GroupMemoryBarrier();
+        GroupMemoryBarrierWithGroupSync();
 
         if (lane < n_act)
         {
@@ -385,7 +386,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
                 if (g11 != 0.0) InterlockedAdd(seed_aos[base + 11u], g11);
             }
         }
-        GroupMemoryBarrier();
+        GroupMemoryBarrierWithGroupSync();
     }
 }
 
