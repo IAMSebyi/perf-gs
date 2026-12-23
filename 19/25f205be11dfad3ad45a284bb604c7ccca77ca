@@ -1,0 +1,18 @@
+shaders/rasterize/tile_binned/backward_coop.slang
+  h_af746f1f05a814 112,120,176,271-283,329,340,389
+shaders/rasterize/tile_binned/backward_fast.slang
+  h_af746f1f05a814 132,188,259-271
+shaders/rasterize/tile_binned/forward_fast.slang
+  h_af746f1f05a814 38,64,66-67,71-72,74,97,104-106,108,110,113,115-128,130-139,142-144,146-147,149,151,153-176,178-181,183-185,187-189,191-200,202,204-213,215-221,225-226,229-230
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1925f205be11dfad3ad45a284bb604c7ccca77ca",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
