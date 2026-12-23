@@ -141,10 +141,18 @@ def build_parser() -> argparse.ArgumentParser:
                         help="decoupled InstantGS scale shrink weight applied in Adam (0 = off).")
     parser.add_argument("--sparse-adam", action="store_true", default=OptimizerConfig.sparse_adam,
                         help="skip Adam updates for splats with zero gradient in the current view (--fused-backward-adam).")
+    parser.add_argument("--ema-decay", type=float, default=0.0,
+                        help="post-densify EMA tail decay for opacity/log_scale (InstantGS uses 0.98; 0 = off).")
+    parser.add_argument("--ema-all-main", action="store_true", default=False,
+                        help="average all main Gaussian3D fields in --ema-decay (default: opacity and log_scale only).")
     parser.add_argument("--res-downscales", type=float, nargs="*", default=None,
                         help="progressive training resolution downscale factors (e.g. 4 2).")
     parser.add_argument("--res-downscale-until", type=int, nargs="*", default=None,
                         help="last step for each --res-downscales stage (e.g. 400 600).")
+    parser.add_argument("--batch-sizes", type=int, nargs="*", default=None,
+                        help="multi-view batch sizes per stage (e.g. 4 2; default: 1).")
+    parser.add_argument("--batch-size-until", type=int, nargs="*", default=None,
+                        help="last step for each batch size before the final one (e.g. 800).")
     parser.add_argument("--w-alpha", type=float, default=LossConfig.alpha_weight,
                     help="alpha loss weight; set > 0 for RGBA targets (e.g. 1.0)")
     _shared(parser, "lambda_ssim")

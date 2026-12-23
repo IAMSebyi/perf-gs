@@ -70,7 +70,8 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             ppisp_view_count: int = 0, ssim_window: int = 11,
                             structure_probes: bool = False,
                             fast_backward: bool = False,
-                            fused_backward_adam: bool = False) -> int:
+                            fused_backward_adam: bool = False,
+                            batch_grad_accum: bool = False) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
     sizes = {"max_splats": max_splats, "width": width, "height": height,
              "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
@@ -82,6 +83,7 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
         sizes["structure_probes"] = structure_probes
         sizes["fast_backward"] = fast_backward
         sizes["fused_backward_adam"] = fused_backward_adam
+        sizes["batch_grad_accum"] = batch_grad_accum
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
 
@@ -114,6 +116,7 @@ class TrainingPipeline:
         ppisp_views: Sequence[int] = (),
         optimizer_config: OptimizerConfig | None = None,
         structure_config: StructureConfig | None = None,
+        batch_grad_accum: bool = False,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
@@ -180,6 +183,7 @@ class TrainingPipeline:
         if not viewer_only and self.raster_config.fused_backward_adam and not self._fused_backward_adam:
             print("[fused-backward-adam] requires --fast-backward and zero opacity/scale reg; using separate passes")
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
+        self._batch_grad_accum = bool(batch_grad_accum) and not viewer_only
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
                      else StbnMask.for_config(device, self.stbn_config))
@@ -209,6 +213,14 @@ class TrainingPipeline:
                     buffer=self.buffers.gradients.seed_aos.storage,
                     count=count,
                 )
+        self._all_visible = None
+        if self._batch_grad_accum:
+            n_clusters = self.buffers.raster.cluster_visible.shape[0]
+            self._all_visible = spy.NDBuffer(
+                device=self.device, dtype="uint", shape=(n_clusters,),
+                usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
+            )
+            self._all_visible.copy_from_numpy(np.ones(n_clusters, dtype=np.uint32))
 
     def _allocation_sizes(self) -> dict:
         sizes = dict(max_splats=self.max_splats, width=self.width, height=self.height,
@@ -220,6 +232,7 @@ class TrainingPipeline:
             sizes["structure_probes"] = self._structure_probes
             sizes["fast_backward"] = self._fast_backward
             sizes["fused_backward_adam"] = self._fused_backward_adam
+            sizes["batch_grad_accum"] = self._batch_grad_accum
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:
@@ -487,6 +500,48 @@ class TrainingPipeline:
                                           scale_reg_decoupled=contextual.scale_reg_decoupled)
                     if slot is not None:
                         ppisp.record_step(slot, step, update=lrs.color != 0.0)
+
+    def train_step_batch_view(
+        self, camera: Camera, *, lrs: AdamLRs,
+        contextual: IterationContextualVariables,
+        first_view: bool, last_view: bool, total_pixels: float,
+    ) -> None:
+        """One view of a multi-view batch: accumulate grads, run Adam on last_view."""
+        assert self._batch_grad_accum and self._fast_backward and self._all_visible is not None
+        self.set_extinction_hardness(contextual.hardness_value)
+        self.set_active_sh_degree(contextual.sh_degree)
+        variables = contextual.densification_variables
+        group = self.commands.marker_group
+        with self.commands.recording("train_step_batch_view"):
+            with group("forward"):
+                self.record_forward(camera, contextual)
+            with group("loss"):
+                self.record_loss(contextual, rendered=self.buffers.raster.output_image)
+            with group("backward"):
+                self.backward.record_blend_only(contextual, self._stbn_kwargs(contextual))
+                self._record_structure_accum(contextual, use_seed_aos=True)
+            self.optimizer.accum_batch_view(
+                contextual.sh_degree,
+                camera_buffer=self.rasterizer.camera_buffer,
+                filter_3d=self.buffers.primitive.filter_3d,
+                densification=self.buffers.densification,
+                raster_config=self.raster_config,
+                track_screen_grad=self.backward.tracks_screen_gradient(contextual),
+                track_blend_weight=(variables is not None and variables.track_blend_weight),
+                frame_dim=camera.image_size,
+                first_view=first_view,
+                active_bits=self.buffers.raster.tile_count_by_depth,
+                use_active_bits=self.rasterizer.last_used_fused_binning,
+            )
+            if last_view:
+                with group("adam"):
+                    self.optimizer.record(
+                        lrs, contextual.sh_degree,
+                        pixels_per_step=total_pixels,
+                        opacity_entropy_weight=contextual.opacity_entropy_weight,
+                        scale_reg_decoupled=contextual.scale_reg_decoupled,
+                        cluster_visible_override=self._all_visible,
+                    )
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:

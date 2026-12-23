@@ -37,6 +37,8 @@ class AdamOptimizer(ComputePass):
         "clear_uint": ("optimizers/grad_utils.slang", "clearUintBuffer"),
         "fused_backward_adam": ("optimizers/fused_backward_adam.slang", "fusedBackwardStepAdam"),
         "fused_backward_adam_sh": ("optimizers/fused_backward_adam.slang", "fusedBackwardStepAdamSH"),
+        "accum_batch_grads": ("optimizers/accum_batch_grads.slang", "accumBatchViewGrads"),
+        "accum_batch_grads_sh": ("optimizers/accum_batch_grads.slang", "accumBatchViewGradsSH"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
@@ -62,11 +64,15 @@ class AdamOptimizer(ComputePass):
     def record(self, lrs: AdamLRs, sh_degree: int, *,
                pixels_per_step: float | None = None,
                opacity_entropy_weight: float | None = None,
-               scale_reg_decoupled: float | None = None) -> None:
+               scale_reg_decoupled: float | None = None,
+               cluster_visible_override=None) -> None:
         cfg = self.config
         pixels = self._pixels if pixels_per_step is None else pixels_per_step
         w_entropy = cfg.opacity_entropy if opacity_entropy_weight is None else opacity_entropy_weight
         w_scale = cfg.scale_reg_decoupled if scale_reg_decoupled is None else scale_reg_decoupled
+        vis_buf = (cluster_visible_override.storage
+                   if cluster_visible_override is not None
+                   else self._cluster_visible.storage)
         self.step_count += 1
         bc1 = 1.0 - cfg.beta1 ** float(self.step_count)
         bc2 = 1.0 - cfg.beta2 ** float(self.step_count)
@@ -84,7 +90,7 @@ class AdamOptimizer(ComputePass):
                 adam_state=self._adam.state.storage,
                 num_gaussians_counter=count.storage,
                 **self._gradients.param_kwargs(),
-                cluster_visible=self._cluster_visible.storage,
+                cluster_visible=vis_buf,
                 cfg={
                     "lr_mean": lrs.mean,
                     "lr_scale": lrs.scale,
@@ -112,7 +118,7 @@ class AdamOptimizer(ComputePass):
                 features_rest_grad=self._sh.features_rest_grad.storage,
                 adam_rest=self._sh.adam_rest.storage,
                 num_gaussians_counter=count.storage,
-                cluster_visible=self._cluster_visible.storage,
+                cluster_visible=vis_buf,
                 lr_rest=lrs.sh_rest,
                 bias_correction1=bc1,
                 bias_correction2=bc2,
@@ -209,6 +215,60 @@ class AdamOptimizer(ComputePass):
             else:
                 self._dispatch_indirect(
                     self._k.fused_backward_adam, "fused_backward_adam", args,
+                    **common)
+
+    def accum_batch_view(
+        self, sh_degree: int, *,
+        camera_buffer, filter_3d, densification,
+        raster_config, track_screen_grad: bool, track_blend_weight: bool,
+        frame_dim: tuple[int, int], first_view: bool,
+        active_bits=None, use_active_bits: bool = False,
+    ) -> None:
+        """Accumulate one view's seed_aos into grad_params (+ features_rest_grad)."""
+        assert self._gradients.seed_aos is not None
+        count = self._primitive.active_count
+        args = self._adam.dispatch_args
+        fw, fh = frame_dim
+        pixel_scale = float(self._pixels) / float(max(fw * fh, 1))
+        self._dispatch(self._k.prepare_args, "accum_prepare_args",
+            thread_count=[1, 1, 1],
+            count_buf=count.storage,
+            dispatch_args=args.storage,
+            max_splats=self._capacity)
+        common = dict(
+            gaussians=self._primitive.values.storage,
+            num_gaussians_counter=count.storage,
+            camera=camera_buffer,
+            seed_aos=self._gradients.seed_aos.storage,
+            filter_3D=filter_3d.storage,
+            grad_mean_2d_mag_accum=densification.grad_mean_2d_mag.storage,
+            visibility_count_accum=densification.visibility_count.storage,
+            blend_weight_accum=densification.blend_weight.storage,
+            **self._gradients.param_kwargs(),
+            cluster_visible=self._cluster_visible.storage,
+            active_bits=(active_bits.storage if active_bits is not None else self._cluster_visible.storage),
+            mip_enabled=1 if raster_config.mip_enabled else 0,
+            kernel_size=float(raster_config.kernel_size),
+            track_screen_grad=1 if track_screen_grad else 0,
+            track_blend_weight=1 if track_blend_weight else 0,
+            frame_dim=[float(fw), float(fh)],
+            pixel_scale=float(pixel_scale),
+            first_view=1 if first_view else 0,
+            use_active_bits=1 if (use_active_bits and active_bits is not None) else 0,
+            max_splats=int(self._capacity),
+        )
+        with self._marker_group("accum_batch_grads"):
+            if self._sh is not None:
+                self._dispatch_indirect(
+                    self._k.accum_batch_grads_sh, "accum_batch_grads_sh", args,
+                    features_rest=self._sh.features_rest.storage,
+                    features_rest_grad=self._sh.features_rest_grad.storage,
+                    active_sh_degree=int(sh_degree),
+                    rest_floats=int(self._sh.rest_floats),
+                    **common)
+            else:
+                self._dispatch_indirect(
+                    self._k.accum_batch_grads, "accum_batch_grads", args,
                     **common)
 
     def clear_state(self) -> None:

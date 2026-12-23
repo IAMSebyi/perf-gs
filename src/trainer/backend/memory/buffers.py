@@ -467,6 +467,7 @@ def allocate(
     structure_probes: bool = False,
     fast_backward: bool = False,
     fused_backward_adam: bool = False,
+    batch_grad_accum: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use."""
     types = _reflect_types(shared_data_module)
@@ -515,7 +516,8 @@ def allocate(
             moments=allocator.typed_buffer("ppisp.moments", "float", ppisp_view_count * PPISP_PARAMS * 2),
             gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )
-    grad_cap = 1 if (fused_backward_adam and ppisp_view_count == 0) else max_splats
+    stub_grads = fused_backward_adam and ppisp_view_count == 0 and not batch_grad_accum
+    grad_cap = 1 if stub_grads else max_splats
     grad_params = {name: allocator.fixed_buffer(f"grad_buffers[{name}]", grad_cap)
                    for name in GRAD_SCALAR_COMPONENTS}
     grad_seeds = ({} if fast_backward else
@@ -598,7 +600,7 @@ def allocate(
             features_rest=allocator.uint_buffer("sh.features_rest", max_splats * feat_uints),
             features_rest_grad=allocator.uint_buffer(
                 "sh.features_rest_grad",
-                1 if (fused_backward_adam and ppisp_view_count == 0) else max_splats * feat_uints),
+                1 if stub_grads else max_splats * feat_uints),
             # fp32 (or bf16-pair) moments: fp16 underflows the tiny SH v = g^2.
             adam_rest=allocator.uint_buffer("sh.adam_rest", max_splats * moment_planes),
             moment_planes=moment_planes,
