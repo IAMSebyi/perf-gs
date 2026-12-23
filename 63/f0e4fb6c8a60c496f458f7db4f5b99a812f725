@@ -1,0 +1,30 @@
+shaders/rasterize/tile_binned/backward_coop.slang
+  h_af746f1f05a814 1-424
+shaders/rasterize/tile_binned/live_buckets.slang
+  h_af746f1f05a814 105-118
+src/trainer/backend/render/backward.py
+  h_af746f1f05a814 29,61-70,80,91
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 158-164,261-262
+src/trainer/config/config.py
+  h_af746f1f05a814 29,202
+src/trainer/config/resolve.py
+  h_af746f1f05a814 92,164
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 170-172,220-222
+tests/test_cli_defaults.py
+  h_af746f1f05a814 83,96
+tests/test_fast_raster.py
+  h_af746f1f05a814 223-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "63f0e4fb6c8a60c496f458f7db4f5b99a812f725",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
