@@ -1,0 +1,28 @@
+shaders/mip/compute_3d_filter.slang
+  h_af746f1f05a814 6-9,24,48,51,63-68,73,75-77,79-80,82,84-99,102,105,108
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 469,518-519,599-601
+src/trainer/backend/optimize/adam.py
+  h_af746f1f05a814 227,229,231
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 206
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 91,208
+src/trainer/frontend/app.py
+  h_af746f1f05a814 427
+tests/test_mip_filter.py
+  h_af746f1f05a814 96
+tests/test_ssim_loss.py
+  h_af746f1f05a814 179-181,184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1a2aafaadc1753bbae7c7826d1e9781c374c1675",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
