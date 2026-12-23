@@ -1,0 +1,16 @@
+shaders/densify/morton_sort.slang
+  h_af746f1f05a814 71-107
+src/trainer/backend/densify/morton.py
+  h_af746f1f05a814 45,87,96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3ae79e84fab6c34d7a456ad9e29746068423ea45",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
