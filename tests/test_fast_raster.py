@@ -165,3 +165,58 @@ def test_fast_backward_specialized_variants_match_reference() -> None:
             cos = float(np.dot(ref, got) / max(np.linalg.norm(ref) * np.linalg.norm(got), 1e-12))
             assert cos > 0.9999, f"sg={track_sg} {name}: cos={cos}"
             assert rel_l2 < 1e-2, f"sg={track_sg} {name}: rel_l2={rel_l2}"
+
+
+def test_fused_binning_and_fused_backward_adam_match_reference() -> None:
+    from trainer.config.config import AdamLRs, OptimizerConfig
+
+    dev = create_device(backend="vulkan", defines={"COMPOSITOR_HARDNESS_ONE": "1"})
+    if not (dev.has_feature(spy.Feature.atomic_float) and dev.has_feature(spy.Feature.half)):
+        return
+    width, height, count = 61, 45, 48
+    params, target, cam = _scene_and_camera(width, height, count)
+    ctx = IterationContextualVariables(
+        hardness_value=1.0,
+        sh_degree=0,
+        densification_variables=DensificationProperties(
+            track_blend_weight=False,
+            track_screen_grad=True,
+        ),
+    )
+    lrs = AdamLRs(mean=1e-3, scale=5e-3, rot=1e-3, opacity=2e-2, color=2.5e-3, sh_rest=1e-4)
+
+    def run_steps(fast: bool, fused_adam: bool, fused_bin: bool, sparse_adam: bool):
+        p = TrainingPipeline(
+            dev, width, height, max_splats=64, max_sort_pairs=4096,
+            raster_config=RasterConfig(
+                mip_enabled=False, fast_backward=fast,
+                fused_backward_adam=fused_adam, fused_binning=fused_bin,
+                fused_binning_depth_bits=12, cluster_cull=False,
+            ),
+            loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0, l2_weight=2.0),
+            appearance_config=AppearanceConfig(sh_degree=0),
+            optimizer_config=OptimizerConfig(sparse_adam=sparse_adam),
+            densify_mode=DensificationMode.NONE,
+        )
+        p.set_gaussians(*params)
+        packed = p.targets.pack(target)
+        p.targets.upload(packed)
+        p.targets.select(packed)
+        p.train_step(cam, lrs=lrs, contextual=ctx)
+        p.runtime.wait_for_idle()
+        img = p.read_output_image().copy()
+        g = p.buffers.primitive.values.to_numpy().view(np.float32).reshape(64, -1)[:count].copy()
+        return img, g
+
+    img_ref, g_ref = run_steps(False, False, False, False)
+    img_fused, g_fused = run_steps(True, True, True, False)
+    img_sparse, g_sparse = run_steps(True, True, True, True)
+
+    assert np.abs(img_ref - img_fused).max() < 2e-3, f"img max_abs={np.abs(img_ref - img_fused).max()}"
+    assert np.all(np.isfinite(g_fused))
+    assert np.all(np.isfinite(g_sparse))
+    # First Adam step with zero initial moments: updated splats match closely.
+    rel = np.linalg.norm(g_ref - g_fused) / max(np.linalg.norm(g_ref), 1e-8)
+    assert rel < 1e-3, f"fused step rel_l2={rel}"
+    rel_s = np.linalg.norm(g_fused - g_sparse) / max(np.linalg.norm(g_fused), 1e-8)
+    assert rel_s < 1e-3, f"sparse step rel_l2={rel_s}"
