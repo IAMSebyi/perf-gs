@@ -1,0 +1,22 @@
+shaders/densify/score_structure_aware.slang
+  h_af746f1f05a814 89-90,166,173,181-182
+src/trainer/backend/densify/structure_densifier.py
+  h_af746f1f05a814 167-168
+src/trainer/backend/render/backward.py
+  h_af746f1f05a814 138-139
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 148-152
+tests/test_structure_densify.py
+  h_af746f1f05a814 885-887
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "33e39ab507eadd0bfd5bbbd4bb510c0b0abd2c4a",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
