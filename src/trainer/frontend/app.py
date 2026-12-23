@@ -1267,8 +1267,12 @@ class TrainingLoop:
 
     def _tracks_screen_grad(self, training_step: int) -> bool:
         """No densify tick reads the screen gradient after the last one."""
-        return (self.densify_mode != DensificationMode.NONE
-                and training_step <= self.args.densify_to)
+        if self.densify_mode == DensificationMode.NONE or training_step > self.args.densify_to:
+            return False
+        every = max(1, int(self.args.screen_grad_every))
+        if every == 1:
+            return True
+        return (training_step % every == 0) or self._should_accumulate_structure(training_step)
 
     def _record_psnr_curve_if_due(self, context: IterationContext) -> None:
         stream = self.runtime.artifacts.psnr_curve_json
