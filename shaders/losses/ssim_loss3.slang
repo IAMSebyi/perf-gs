@@ -120,12 +120,13 @@ void ssimGradient3(
             cm3 += w * map3[j];
         }
     }
-    float4 rendered = output_image[p];
-    float4 target = target_image[p];
-    float3 diff = rendered.rgb - target.rgb;
-    float3 grad_ssim = -(cm1 + rendered.rgb * cm2 + target.rgb * cm3);
+    uint center = (gtid.y + 2u) * IMAGE_WIDTH + (gtid.x + 2u);
+    float3 x_rgb = image_x[center];
+    float3 y_rgb = image_y[center];
+    float3 diff = x_rgb - y_rgb;
+    float3 grad_ssim = -(cm1 + x_rgb * cm2 + y_rgb * cm3);
     float3 grad_rgb = lambda_ssim * grad_ssim + (1.0 - lambda_ssim) * sign(diff);
     if (lambda_l2 > 0.0) grad_rgb += 2.0 * lambda_l2 * diff;
-    float grad_alpha = w_alpha > 0.0 ? w_alpha * sign(rendered.a - target.a) : 0.0;
+    float grad_alpha = w_alpha > 0.0 ? w_alpha * sign(output_image[p].a - target_image[p].a) : 0.0;
     dL_dC[p] = float4(grad_rgb, grad_alpha) * stbnWeight(stbn_tile_pixels);
 }

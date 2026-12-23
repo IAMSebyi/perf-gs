@@ -409,9 +409,17 @@ class TrainingApplication:
         """The Slang session compiling the shader specialization of the current args."""
         return self.slang_sessions.session_for(shader_specialization(self.args))
 
+    def _batch_schedule(self) -> tuple[list[int], list[int]]:
+        sizes = list(getattr(self.args, "batch_sizes", None) or [1])
+        until = list(getattr(self.args, "batch_size_until", None) or [])
+        if len(sizes) != len(until) + 1 or any(b < 1 for b in sizes):
+            raise ValueError(f"invalid --batch-sizes {sizes} / --batch-size-until {until}")
+        return sizes, until
+
     def _create_pipeline_for_scene(self, scene: SceneContext) -> None:
         """Build the training pipeline for a loaded scene (device must exist)."""
         session = self.slang_session()
+        sizes, _ = self._batch_schedule()
         self.pipeline = create_pipeline(
             device=self.device,
             gpu_lock=self.gpu_lock,
@@ -421,6 +429,7 @@ class TrainingApplication:
             config=self._config,
             initial_state=scene.colmapScene.initial_points,
             slang_session=session,
+            batch_grad_accum=max(sizes) > 1,
         )
         strength = getattr(self.args, "lens_strength", None)
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
@@ -456,13 +465,15 @@ class TrainingApplication:
                 and self._config.regularization.opacity_weight == 0.0
                 and self._config.regularization.scale_weight == 0.0
             )
+            sizes, _ = self._batch_schedule()
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
                 ppisp_view_count=ppisp_view_count,
                 ssim_window=11 if args.ssim_window_until else args.ssim_window,
                 structure_probes=bool(args.probe_splitting),
                 fast_backward=fast_bwd,
-                fused_backward_adam=fused_adam, **shape)
+                fused_backward_adam=fused_adam,
+                batch_grad_accum=max(sizes) > 1, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + target_bytes
@@ -552,9 +563,9 @@ class TrainingApplication:
                 return np.ascontiguousarray(arr)
 
             started = time.time()
-            packed = map_ordered(_resize_one, indices)
             owned = None
             if self._stream_targets:
+                packed = map_ordered(_resize_one, indices)
                 stage_targets = dict(zip(indices, packed))
                 owned = self.device.create_texture(
                     type=spy.TextureType.texture_2d, format=spy.Format.rgba8_unorm,
@@ -563,16 +574,31 @@ class TrainingApplication:
                     label=f"target_stage_{sw}x{sh}",
                 )
             else:
+                ds_kernel = pipeline.kernels.kernel("preprocess/downsample_box.slang", "downsampleBox")
+                src_dim = spy.uint2(scene.width, scene.height)
+                dst_dim = spy.uint2(sw, sh)
+                keep_alpha = 1 if use_alpha else 0
                 stage_targets = {}
-                for idx, arr in zip(indices, packed):
-                    tex = self.device.create_texture(
-                        type=spy.TextureType.texture_2d, format=spy.Format.rgba8_unorm,
-                        width=sw, height=sh,
-                        usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
-                        label=f"target_stage_{sw}x{sh}_{idx}",
-                    )
-                    tex.copy_from_numpy(arr)
-                    stage_targets[idx] = tex
+                for chunk_start in range(0, len(indices), 16):
+                    chunk = indices[chunk_start:chunk_start + 16]
+                    with pipeline.commands.recording("downsample_stages"):
+                        for idx in chunk:
+                            tex = self.device.create_texture(
+                                type=spy.TextureType.texture_2d, format=spy.Format.rgba8_unorm,
+                                width=sw, height=sh,
+                                usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                                label=f"target_stage_{sw}x{sh}_{idx}",
+                            )
+                            pipeline.commands.dispatch(
+                                ds_kernel, "downsample_box",
+                                thread_count=[sw, sh, 1],
+                                src_tex=self.target_textures[idx],
+                                dst_tex=tex,
+                                src_dim=src_dim,
+                                dst_dim=dst_dim,
+                                keep_alpha=keep_alpha,
+                            )
+                            stage_targets[idx] = tex
             stage_structures: dict[int, Any] = {}
             if self._densify_mode == DensificationMode.STRUCTURE_AWARE:
                 builder = StructureTensor(
@@ -984,6 +1010,14 @@ class TrainingLoop:
                              if pipeline.stbn_config.enabled else None)
 
         self.training_step = 0
+        self._batch_sizes = list(getattr(args, "batch_sizes", None) or [1])
+        self._batch_size_until = list(getattr(args, "batch_size_until", None) or [])
+        self._ema_decay = float(getattr(args, "ema_decay", 0.0) or 0.0)
+        self._ema_all_main = bool(getattr(args, "ema_all_main", False))
+        self._ema_buf = None
+        self._ema_initialized = False
+        self._ema_update_k = None
+        self._ema_commit_k = None
         self.gaussian_count = scene.initial_gaussian_count
         self.eval_time_total = 0.0
         self.psnr_curve_records: list[dict] = []
@@ -1164,11 +1198,96 @@ class TrainingLoop:
 
         self.runtime.queue_limiter.before_submit()
 
+    def _batch_size_for_step(self, step: int) -> int:
+        for size, until in zip(self._batch_sizes, self._batch_size_until):
+            if step <= until:
+                return size
+        return self._batch_sizes[-1]
+
     def _execute_training_step(self, context: IterationContext) -> None:
         pipeline = self.runtime.pipeline
-        with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):
-            pipeline.train_step(context.camera_entry.camera, lrs=context.learning_rates,
-                                contextual=context.iteration_contextual_variables)
+        batch_size = self._batch_size_for_step(context.step_number)
+        if batch_size <= 1:
+            with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):
+                pipeline.train_step(context.camera_entry.camera, lrs=context.learning_rates,
+                                    contextual=context.iteration_contextual_variables)
+        else:
+            stage = self._stage_for_step(context.step_number)
+            score = self._should_accumulate_structure(context.step_number)
+            extra_cams = [self.sampler.next() for _ in range(batch_size - 1)]
+            cam_indices = [context.camera_index] + extra_cams
+            views = []
+            for idx in cam_indices:
+                if stage is not None:
+                    cam = stage["cameras"][idx]
+                    aw, ah = stage["width"], stage["height"]
+                    ast = stage["structures"].get(idx)
+                    tgt = stage["targets"][idx]
+                    dst = stage["owned_target"]
+                else:
+                    cam = self.scene.colmapScene.images[idx].camera
+                    aw, ah = self.scene.width, self.scene.height
+                    ast = self.structure_textures.get(idx)
+                    tgt = self.target_textures[idx]
+                    dst = None
+                ctx_v = replace(
+                    context.iteration_contextual_variables,
+                    densification_variables=DensificationProperties(
+                        structure_tensor_texture=ast if score else None,
+                        structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * aw * ah * 3.0) if score else None},
+                        track_blend_weight=self._tracks_blend_weight(context.step_number),
+                        track_screen_grad=self._tracks_screen_grad(context.step_number),
+                    ),
+                    contextual_stbn=self._stbn_variables(idx),
+                )
+                views.append((cam, ctx_v, tgt, dst, aw * ah))
+            total_pixels = float(sum(v[4] for v in views))
+            with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):
+                for vi, (cam, ctx_v, tgt, dst, _) in enumerate(views):
+                    if vi > 0:
+                        self.runtime.queue_limiter.before_submit()
+                        if dst is not None:
+                            pipeline.targets.select(tgt, destination=dst)
+                        else:
+                            pipeline.targets.select(tgt)
+                    pipeline.train_step_batch_view(
+                        cam, lrs=context.learning_rates, contextual=ctx_v,
+                        first_view=(vi == 0), last_view=(vi == batch_size - 1),
+                        total_pixels=total_pixels,
+                    )
+                    if vi < batch_size - 1:
+                        self.runtime.queue_limiter.record(pipeline.last_submit_id)
+        if self._ema_decay > 0.0 and context.step_number > self.args.densify_to:
+            if self._ema_buf is None:
+                self._ema_buf = pipeline.device.create_buffer(
+                    size=pipeline.buffers.primitive.values.storage.size,
+                    usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
+                    label="ema_tail_buf",
+                )
+                self._ema_update_k = pipeline.kernels.kernel("optimizers/ema_tail.slang", "emaUpdate")
+                self._ema_commit_k = pipeline.kernels.kernel("optimizers/ema_tail.slang", "emaCommit")
+            with pipeline.commands.recording("ema_tail"):
+                pipeline.commands.dispatch(
+                    self._ema_update_k, "ema_update",
+                    thread_count=[pipeline.max_splats, 1, 1],
+                    gaussians=pipeline.buffers.primitive.values.storage,
+                    num_gaussians_counter=pipeline.buffers.primitive.active_count.storage,
+                    ema_buf=self._ema_buf,
+                    decay=self._ema_decay,
+                    init_only=0 if self._ema_initialized else 1,
+                    max_splats=pipeline.max_splats,
+                )
+                self._ema_initialized = True
+                if context.step_number == self.args.iters:
+                    pipeline.commands.dispatch(
+                        self._ema_commit_k, "ema_commit",
+                        thread_count=[pipeline.max_splats, 1, 1],
+                        gaussians=pipeline.buffers.primitive.values.storage,
+                        num_gaussians_counter=pipeline.buffers.primitive.active_count.storage,
+                        ema_buf=self._ema_buf,
+                        all_main=1 if self._ema_all_main else 0,
+                        max_splats=pipeline.max_splats,
+                    )
         self.runtime.queue_limiter.record(pipeline.last_submit_id)
         if context.step_number % self.args.stream_every == 0:
             self.runtime.viewer.push_snapshot(pipeline)
