@@ -88,6 +88,7 @@ class RunConfig:
                 compact_box_mult=args.compact_box_mult,
                 compact_box_until=args.compact_box_until,
                 bin_emit_mode=args.bin_emit_mode,
+                fast_backward=bool(args.fast_backward),
             ),
             loss=loss,
             regularization=RegularizationConfig(opacity_weight=args.opacity_reg,

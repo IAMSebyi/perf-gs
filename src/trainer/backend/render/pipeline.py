@@ -144,6 +144,17 @@ class TrainingPipeline:
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._structure_probes = self._structure_aware and self.structure_config.probe_splitting
+        self._fast_backward = (
+            not viewer_only
+            and bool(self.raster_config.fast_backward)
+            and self.use_persplat_backward
+            and self.use_flat_bucket_backward
+            and not self.stbn_config.enabled
+            and device.has_feature(spy.Feature.atomic_float)
+            and device.has_feature(spy.Feature.half)
+        )
+        if not viewer_only and self.raster_config.fast_backward and not self._fast_backward:
+            print("[fast-backward] unsupported for this run/device; falling back to per-bucket backward")
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
@@ -164,6 +175,16 @@ class TrainingPipeline:
             self.ppisp.reset()
         if self.structure_densifier is not None:
             self.structure_densifier.clear_scores()
+        if self._fast_backward and self.buffers.gradients.seed_aos is not None:
+            count = self.max_splats * 12
+            with self.commands.recording("clear_seed_aos"):
+                self.commands.dispatch(
+                    self.kernels.kernel(*AdamOptimizer.KERNELS["clear_uint"]),
+                    "clear_seed_aos",
+                    thread_count=[count, 1, 1],
+                    buffer=self.buffers.gradients.seed_aos.storage,
+                    count=count,
+                )
 
     def _allocation_sizes(self) -> dict:
         sizes = dict(max_splats=self.max_splats, width=self.width, height=self.height,
@@ -173,6 +194,7 @@ class TrainingPipeline:
             sizes["ppisp_view_count"] = len(self._ppisp_views)
             sizes["ssim_window"] = 11 if self.loss_config.needs_ssim_maps else 3
             sizes["structure_probes"] = self._structure_probes
+            sizes["fast_backward"] = self._fast_backward
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:
@@ -195,7 +217,8 @@ class TrainingPipeline:
             self.device, commands, kernels, primitive=b.primitive, raster=b.raster,
             sh=b.sh, scan=self.scan, sort=self.sort, config=self.raster_config,
             width=self.width, height=self.height, num_tiles_x=b.num_tiles_x,
-            num_tiles_y=b.num_tiles_y, capacity=capacity)
+            num_tiles_y=b.num_tiles_y, capacity=capacity,
+            fast_forward=self._fast_backward)
         self.targets = self.loss = self.backward = self.regularizer = None
         self.optimizer = self.densify_stats = self.mip_filter = self.opacity_reset = None
         self.simple_densifier = self.structure_densifier = self.morton = None
@@ -218,7 +241,8 @@ class TrainingPipeline:
             image_gradient=b.loss.image_gradient, tracking=b.densification, sh=b.sh,
             scan=self.scan, capacity=capacity, max_sort_pairs=self.max_sort_pairs,
             per_splat=self.use_persplat_backward, per_bucket=self.use_flat_bucket_backward,
-            stbn_compacted=self.stbn_config.backward_compacted)
+            stbn_compacted=self.stbn_config.backward_compacted,
+            fast_backward=self._fast_backward)
         self.regularizer = Regularizer(
             commands, kernels, primitive=b.primitive, gradients=b.gradients,
             cluster_visible=visible, config=self.regularization_config, capacity=capacity)

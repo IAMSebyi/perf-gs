@@ -78,6 +78,7 @@ EXPECTED_DEFAULTS = {
     "compact_box_mult": 1.0,
     "compact_box_until": 0,
     "bin_emit_mode": "pair",
+    "fast_backward": False,
     "profile_every": 0,
     "morton_every": 0,
     "cluster_cull": True,

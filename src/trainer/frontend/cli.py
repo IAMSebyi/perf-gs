@@ -162,6 +162,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="last training step using compact binning; 0 uses it for the whole run.")
     parser.add_argument("--bin-emit-mode", choices=("pair", "splat"), default=RasterConfig.bin_emit_mode,
                         help="emit each sorted tile pair independently or walk each depth-sorted splat once.")
+    parser.add_argument("--fast-backward", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.fast_backward,
+                        help="InstantGS-style back-to-front half2 + atomic_float AoS backward (hardness==1, gaussian, no STBN).")
     parser.add_argument("--profile-every", type=int, default=0,
                     help="profile one full step every N iters (0 to disable)")
     parser.add_argument("--morton-every", type=int, default=0,

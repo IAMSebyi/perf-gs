@@ -145,3 +145,9 @@ class AdamOptimizer(ComputePass):
                 thread_count=[self._capacity, 1, 1],
                 grad_buffer=buffer.storage,
                 max_splats=self._capacity)
+        if self._gradients.seed_aos is not None:
+            count = self._capacity * 12
+            self._dispatch(self._k.clear_uint, "seed_aos_clear",
+                thread_count=[count, 1, 1],
+                buffer=self._gradients.seed_aos.storage,
+                count=count)

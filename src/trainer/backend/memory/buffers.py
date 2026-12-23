@@ -176,6 +176,7 @@ class GradientResources:
     seeds: dict[str, spy.NDBuffer]    # GRAD_2D_SEED_COMPONENTS, blend -> projection
     screen_x: spy.NDBuffer            # this step's screen-space gradient
     screen_y: spy.NDBuffer
+    seed_aos: spy.NDBuffer | None = None  # 12 floats/splat AoS for --fast-backward
 
     def param_kwargs(self) -> dict:
         return {f"grad_{name}": buffer.storage for name, buffer in self.params.items()}
@@ -464,6 +465,7 @@ def allocate(
     ppisp_view_count: int = 0,
     ssim_window: int = 11,
     structure_probes: bool = False,
+    fast_backward: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use."""
     types = _reflect_types(shared_data_module)
@@ -514,8 +516,11 @@ def allocate(
         )
     grad_params = {name: allocator.fixed_buffer(f"grad_buffers[{name}]", max_splats)
                    for name in GRAD_SCALAR_COMPONENTS}
-    grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
-                  for name in GRAD_2D_SEED_COMPONENTS}
+    grad_seeds = ({} if fast_backward else
+                  {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
+                   for name in GRAD_2D_SEED_COMPONENTS})
+    seed_aos = (allocator.typed_buffer("gradients.seed_aos", "float", max_splats * 12)
+                if fast_backward else None)
     adam_state = allocator.typed_buffer("adam.state", types.adam, max_splats)
 
     grad_mean_2d_mag = allocator.fixed_buffer("densification.grad_mean_2d_mag", max_splats)
@@ -525,6 +530,7 @@ def allocate(
         params=grad_params, seeds=grad_seeds,
         screen_x=allocator.fixed_buffer("grad_2d_x_iter", max_splats),
         screen_y=allocator.fixed_buffer("grad_2d_y_iter", max_splats),
+        seed_aos=seed_aos,
     )
     filter_3d = allocator.typed_buffer("primitive.filter_3d", "float", max_splats)
     primitive = PrimitiveStorage(primitive_values, active_count, filter_3d, types.gaussian_layout)

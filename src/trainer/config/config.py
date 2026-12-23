@@ -25,6 +25,7 @@ class RasterConfig:
     compact_box_mult: float = 1.0
     compact_box_until: int = 0
     bin_emit_mode: str = "pair"
+    fast_backward: bool = False
 
 
 @dataclass(frozen=True)

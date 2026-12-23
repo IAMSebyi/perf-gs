@@ -25,12 +25,13 @@ from trainer.config.config import IterationContextualVariables
 
 _LIVE_BUCKETS = "rasterize/tile_binned/live_buckets.slang"
 _PER_SPLAT = "rasterize/tile_binned/backward_persplat.slang"
+_FAST_BACKWARD = "rasterize/tile_binned/backward_fast.slang"
 
 
 class RasterBackward(ComputePass):
     """Backpropagates dL/dC through the last frame the rasterizer recorded.
 
-    Blend variants: per-pixel (reference), per-splat, and warp-per-bucket (default, fastest).
+    Blend variants: per-pixel (reference), per-splat, warp-per-bucket (default), and fast AoS.
     """
 
     KERNELS = {
@@ -46,6 +47,14 @@ class RasterBackward(ComputePass):
         "bucket_prepare_dispatch": (_LIVE_BUCKETS, "prepareBucketDispatchArgs"),
         "backward_persbucket": (_PER_SPLAT, "backwardRasterizePerBucket"),
     }
+    FAST_KERNELS = {
+        "tile_max_processed": (_LIVE_BUCKETS, "tileMaxProcessed"),
+        "scatter_live_buckets": (_LIVE_BUCKETS, "scatterLiveBuckets"),
+        "bucket_prepare_dispatch": (_LIVE_BUCKETS, "prepareBucketDispatchArgs"),
+        "backward_fast": (_FAST_BACKWARD, "backwardRasterizeFast"),
+        "projection_backward_aos": ("rasterize/tile_binned/projection_backward.slang",
+                                    "projectionBackwardAoS"),
+    }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  rasterizer: Rasterizer, primitive: PrimitiveStorage,
@@ -54,15 +63,22 @@ class RasterBackward(ComputePass):
                  tracking: DensificationResources,
                  sh: SphericalHarmonicsResources | None, scan: PrefixScan,
                  capacity: int, max_sort_pairs: int, per_splat: bool = True,
-                 per_bucket: bool = True, stbn_compacted: bool = False) -> None:
+                 per_bucket: bool = True, stbn_compacted: bool = False,
+                 fast_backward: bool = False) -> None:
         assert per_splat or not per_bucket, \
             "use_flat_bucket_backward=True requires use_persplat_backward=True"
         if rasterizer.config.mip_enabled and not per_splat:
             raise RuntimeError(
                 "mip_enabled requires the per-splat backward: the per-pixel "
                 "backward does not propagate opacity-compensation gradients.")
-        variant = (self.PER_BUCKET_KERNELS if per_bucket
-                   else self.PER_SPLAT_KERNELS if per_splat else self.PER_PIXEL_KERNELS)
+        if fast_backward:
+            assert per_splat and per_bucket and not stbn_compacted, \
+                "fast_backward requires per-splat per-bucket backward without STBN"
+            assert gradients.seed_aos is not None, "fast_backward requires gradients.seed_aos"
+            variant = self.FAST_KERNELS
+        else:
+            variant = (self.PER_BUCKET_KERNELS if per_bucket
+                       else self.PER_SPLAT_KERNELS if per_splat else self.PER_PIXEL_KERNELS)
         super().__init__(commands, kernels, extra_kernels=(variant,))
         self._rasterizer = rasterizer
         self._primitive = primitive
@@ -77,6 +93,7 @@ class RasterBackward(ComputePass):
         self._max_sort_pairs = max_sort_pairs
         self.per_splat = per_splat
         self.per_bucket = per_bucket
+        self.fast_backward = fast_backward
         self._stbn_compacted = stbn_compacted
         self._pixel_phase = 0   # rotates the visited pixel subset (BACKWARD_PIXEL_STRIDE > 1)
 
@@ -100,6 +117,8 @@ class RasterBackward(ComputePass):
         # The loss already applied the mask; the compacted backward skips unsampled pixels.
         backward_stbn = stbn_kwargs if self._stbn_compacted else {}
         hardness = contextual.hardness_value
+        if self.fast_backward and hardness != 1.0:
+            raise RuntimeError("fast_backward requires extinction_hardness == 1.0")
         with self._marker_group("rasterize_backward"):
             if self.per_splat:
                 self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness)
@@ -107,7 +126,7 @@ class RasterBackward(ComputePass):
                 self._record_per_pixel()
         if self.per_splat:
             with self._marker_group("projection_backward"):
-                self._record_projection()
+                self._record_projection(tracking)
         if self._sh is not None:
             with self._marker_group("sh_backward"):
                 self._record_sh(contextual.sh_degree)
@@ -163,15 +182,35 @@ class RasterBackward(ComputePass):
                     live_bucket_total=live.live_bucket_total.storage,
                     dispatch_args=live.dispatch_args.storage,
                     max_buckets=max_raster_buckets(self._max_sort_pairs, num_tiles))
-            self._dispatch_indirect(k.backward_persbucket, "backward_persbucket",
-                args_buf=live.dispatch_args,
-                live_buckets=live.live_buckets.storage,
-                live_bucket_total=live.live_bucket_total.storage,
-                **self._blend_kwargs(),
-                **tracking,
-                pixel_phase=self._pixel_phase,
-                **backward_stbn,
-                extinction_hardness=hardness)
+            if self.fast_backward:
+                self._dispatch_indirect(k.backward_fast, "backward_fast",
+                    args_buf=live.dispatch_args,
+                    blend_data=r.blend_data.storage,
+                    tile_start=r.tile_start.storage,
+                    tile_end=r.tile_end.storage,
+                    sorted_gaussian_ids=self._rasterizer.sorted_values.storage,
+                    bucket_offsets=r.bucket_offsets.storage,
+                    live_buckets=live.live_buckets.storage,
+                    live_bucket_total=live.live_bucket_total.storage,
+                    raster_checkpoints=r.raster_checkpoints.storage,
+                    camera=self._rasterizer.camera_buffer,
+                    output_image=r.output_image,
+                    gaussian_count_per_pixel=r.gaussian_count_per_pixel,
+                    dL_dC_texture=self._image_gradient,
+                    seed_aos=self._gradients.seed_aos.storage,
+                    track_blend_weight=tracking["track_blend_weight"],
+                    blend_weight_scale=tracking["blend_weight_scale"],
+                    track_screen_grad=tracking["track_screen_grad"])
+            else:
+                self._dispatch_indirect(k.backward_persbucket, "backward_persbucket",
+                    args_buf=live.dispatch_args,
+                    live_buckets=live.live_buckets.storage,
+                    live_bucket_total=live.live_bucket_total.storage,
+                    **self._blend_kwargs(),
+                    **tracking,
+                    pixel_phase=self._pixel_phase,
+                    **backward_stbn,
+                    extinction_hardness=hardness)
         else:
             self._dispatch(k.backward_persplat, "backward_persplat",
                 thread_count=[num_tiles * TILE_AREA, 1, 1],
@@ -182,9 +221,41 @@ class RasterBackward(ComputePass):
                 extinction_hardness=hardness)
         self._pixel_phase += 1
 
-    def _record_projection(self) -> None:
+    def _record_projection(self, tracking: dict) -> None:
         grads = self._gradients.params
         config = self._rasterizer.config
+        if self.fast_backward:
+            self._dispatch(self._k.projection_backward_aos, "projection_backward_aos",
+                thread_count=[self._capacity, 1, 1],
+                gaussians=self._primitive.values.storage,
+                num_gaussians_counter=self._primitive.active_count.storage,
+                camera=self._rasterizer.camera_buffer,
+                seed_aos=self._gradients.seed_aos.storage,
+                grad_opacity=grads["opacity"].storage,
+                grad_color_r=grads["color_r"].storage,
+                grad_color_g=grads["color_g"].storage,
+                grad_color_b=grads["color_b"].storage,
+                grad_2d_x_iter=self._gradients.screen_x.storage,
+                grad_2d_y_iter=self._gradients.screen_y.storage,
+                blend_weight_accum=self._tracking.blend_weight.storage,
+                grad_mean_x=grads["mean_x"].storage,
+                grad_mean_y=grads["mean_y"].storage,
+                grad_mean_z=grads["mean_z"].storage,
+                grad_log_scale_x=grads["log_scale_x"].storage,
+                grad_log_scale_y=grads["log_scale_y"].storage,
+                grad_log_scale_z=grads["log_scale_z"].storage,
+                grad_rot_w=grads["rot_w"].storage,
+                grad_rot_x=grads["rot_x"].storage,
+                grad_rot_y=grads["rot_y"].storage,
+                grad_rot_z=grads["rot_z"].storage,
+                filter_3D=self._primitive.filter_3d.storage,
+                mip_enabled=1 if config.mip_enabled else 0,
+                kernel_size=config.kernel_size,
+                track_screen_grad=tracking["track_screen_grad"],
+                track_blend_weight=tracking["track_blend_weight"],
+                cluster_visible=self._raster.cluster_visible.storage,
+                max_splats=self._capacity)
+            return
         self._dispatch(self._k.projection_backward, "projection_backward",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,

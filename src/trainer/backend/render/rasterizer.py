@@ -44,6 +44,7 @@ class Rasterizer(ComputePass):
         "identify_tile_ranges": ("rasterize/tile_binned/tile_ranges.slang", "identifyTileRanges"),
         "bucket_count": ("rasterize/tile_binned/bucket_count.slang", "bucketCount"),
         "forward": ("rasterize/tile_binned/forward.slang", "forwardRasterize"),
+        "forward_fast": ("rasterize/tile_binned/forward_fast.slang", "forwardRasterizeFast"),
     }
     SH_KERNELS = {"sh_forward": ("rasterize/tile_binned/sh_forward.slang", "shForward")}
     CULL_KERNELS = {
@@ -56,7 +57,7 @@ class Rasterizer(ComputePass):
                  raster: RasterResources, sh: SphericalHarmonicsResources | None,
                  scan: PrefixScan, sort: RadixSort, config: RasterConfig,
                  width: int, height: int, num_tiles_x: int, num_tiles_y: int,
-                 capacity: int) -> None:
+                 capacity: int, fast_forward: bool = False) -> None:
         extra = []
         if sh is not None:
             extra.append(self.SH_KERNELS)
@@ -77,6 +78,7 @@ class Rasterizer(ComputePass):
         self.num_tiles_x = num_tiles_x
         self.num_tiles_y = num_tiles_y
         self._capacity = capacity
+        self._fast_forward = fast_forward
         self.camera_buffer = device.create_buffer(
             size=_CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
@@ -244,17 +246,31 @@ class Rasterizer(ComputePass):
                             out_buf=r.bucket_offsets, total_buf=r.bucket_offset_total)
 
         with self._marker_group("rasterize"):
-            # One warp per tile, two pixels per lane, two vertically adjacent tiles per workgroup.
-            self._dispatch(k.forward, "forward",
-                thread_count=[self.num_tiles_x * TILE_WIDTH,
-                              (self.num_tiles_y + 1) // 2 * TILE_HEIGHT, 1],
-                blend_data=r.blend_data.storage,
-                tile_start=r.tile_start.storage,
-                tile_end=r.tile_end.storage,
-                sorted_gaussian_ids=sorted_values.storage,
-                camera=self.camera_buffer,
-                bucket_offsets=r.bucket_offsets.storage,
-                raster_checkpoints=r.raster_checkpoints.storage,
-                output_image=r.output_image,
-                gaussian_count_per_pixel=r.gaussian_count_per_pixel,
-                extinction_hardness=contextual.hardness_value)
+            if self._fast_forward and contextual.hardness_value == 1.0:
+                # One warp per tile (4 tiles/workgroup), groupshared 32-splat buckets.
+                self._dispatch(k.forward_fast, "forward_fast",
+                    thread_count=[num_tiles * 32, 1, 1],
+                    blend_data=r.blend_data.storage,
+                    tile_start=r.tile_start.storage,
+                    tile_end=r.tile_end.storage,
+                    sorted_gaussian_ids=sorted_values.storage,
+                    camera=self.camera_buffer,
+                    bucket_offsets=r.bucket_offsets.storage,
+                    raster_checkpoints=r.raster_checkpoints.storage,
+                    output_image=r.output_image,
+                    gaussian_count_per_pixel=r.gaussian_count_per_pixel)
+            else:
+                # One warp per tile, two pixels per lane, two vertically adjacent tiles per workgroup.
+                self._dispatch(k.forward, "forward",
+                    thread_count=[self.num_tiles_x * TILE_WIDTH,
+                                  (self.num_tiles_y + 1) // 2 * TILE_HEIGHT, 1],
+                    blend_data=r.blend_data.storage,
+                    tile_start=r.tile_start.storage,
+                    tile_end=r.tile_end.storage,
+                    sorted_gaussian_ids=sorted_values.storage,
+                    camera=self.camera_buffer,
+                    bucket_offsets=r.bucket_offsets.storage,
+                    raster_checkpoints=r.raster_checkpoints.storage,
+                    output_image=r.output_image,
+                    gaussian_count_per_pixel=r.gaussian_count_per_pixel,
+                    extinction_hardness=contextual.hardness_value)
