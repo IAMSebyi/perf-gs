@@ -1,0 +1,18 @@
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 469,518-519,599-601
+src/trainer/backend/optimize/adam.py
+  h_af746f1f05a814 227,229,231
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ffb8fa92b4c3ead286566a3c15d2ef1640c01e5a",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
