@@ -1,0 +1,14 @@
+tests/test_ssim_loss.py
+  h_af746f1f05a814 179-181,184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "920684e2db7b702657b2c8f28e511694ee1f5226",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
