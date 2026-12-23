@@ -1,0 +1,38 @@
+shaders/densify/score_structure_aware.slang
+  h_af746f1f05a814 81,86,106-109,268,275,297-300
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 1-448
+shaders/rasterize/tile_binned/bin_fused.slang
+  h_af746f1f05a814 1-274
+shaders/rasterize/tile_binned/tile_ranges.slang
+  h_af746f1f05a814 59-112
+src/trainer/backend/densify/structure_densifier.py
+  h_af746f1f05a814 114-115,121-126,139,144,162,164
+src/trainer/backend/optimize/adam.py
+  h_af746f1f05a814 38-39,128-208
+src/trainer/backend/render/backward.py
+  h_af746f1f05a814 105-123
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 158-165,384-385,401,403-406,433-464
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 37-38,40-41,49-50,122-127,134-146,167-178,182,184-208,210-211,213,217-244,246-258,260-311
+src/trainer/config/config.py
+  h_af746f1f05a814 29-31
+src/trainer/config/resolve.py
+  h_af746f1f05a814 92-94
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 168-176
+tests/test_cli_defaults.py
+  h_af746f1f05a814 82-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "200046b7f3f51ed73186fe91030929b110863dec",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
