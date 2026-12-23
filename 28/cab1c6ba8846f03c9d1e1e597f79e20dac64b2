@@ -1,0 +1,36 @@
+shaders/densify/morton_sort.slang
+  h_af746f1f05a814 71-107
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 93-94,96,98-111,115-116,125,332,366,381-382,399
+shaders/rasterize/cluster_cull.slang
+  h_af746f1f05a814 75-80
+shaders/rasterize/tile_binned/backward_fast.slang
+  h_af746f1f05a814 15-16,48-50,65-67,289,298,312-314,316-317,333-335,342-375
+shaders/rasterize/tile_binned/forward_fast.slang
+  h_af746f1f05a814 18,174,176,178-195,197-199,201-205,208
+shaders/rasterize/tile_binned/live_buckets.slang
+  h_af746f1f05a814 89-104
+src/trainer/backend/densify/morton.py
+  h_af746f1f05a814 45,87,96
+src/trainer/backend/render/backward.py
+  h_af746f1f05a814 53,55-56,207-213
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 352-353
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 88-90,98-101,158-170
+src/trainer/frontend/app.py
+  h_af746f1f05a814 1179,1195,1212
+tests/test_fast_raster.py
+  h_af746f1f05a814 111-112,120-167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "28cab1c6ba8846f03c9d1e1e597f79e20dac64b2",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
