@@ -1,0 +1,20 @@
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 49,336,343,372,379
+shaders/rasterize/tile_binned/bin_fused.slang
+  h_af746f1f05a814 17,105,115,120-124,174-183,206,218,223-227,292-301
+src/trainer/backend/optimize/adam.py
+  h_af746f1f05a814 136-137,186,199
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 92,133,203,213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e404cd782bb23799675521d02632d2b5656cf81",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
