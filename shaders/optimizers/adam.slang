@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 // Adam optimizer step
+#include "../common/math.slang"
 #include "../common/types.slang"
 
 #include "common/execution.slang"
 
-static const float ADAM_BETA1 = 0.9;
-static const float ADAM_BETA2 = 0.999;
-static const float ADAM_EPSILON = 1e-8;
+static const float ENTROPY_PROB_CUTOFF = 1e-6;
+static const float PENALTY_LIMIT = 10.0;
 
 struct AdamConfig
 {
@@ -18,41 +18,54 @@ struct AdamConfig
     float lr_color;
     float bias_correction1;
     float bias_correction2;
+    float beta1;
+    float beta2;
+    float eps;
+    float w_opacity_entropy;
+    float w_scale_decoupled;
     uint step;  // seeds bf16 stochastic rounding
 };
 
 float adam_scalar(
     float param, float grad,
     inout float m, inout float v,
-    float lr, float bc1, float bc2)
+    float lr, float bc1, float bc2,
+    float beta1, float beta2, float eps)
 {
-    m = ADAM_BETA1 * m + (1.0 - ADAM_BETA1) * grad;
-    v = ADAM_BETA2 * v + (1.0 - ADAM_BETA2) * grad * grad;
+    m = beta1 * m + (1.0 - beta1) * grad;
+    v = beta2 * v + (1.0 - beta2) * grad * grad;
     float m_hat = m / bc1;
     float v_hat = v / bc2;
-    return param - lr * m_hat / (sqrt(v_hat) + ADAM_EPSILON);
+    return param - lr * m_hat / (sqrt(v_hat) + eps);
 }
 
-
 float3 adam_vec3(float3 p, float3 g, inout float3 m, inout float3 v,
-                 float lr, float bc1, float bc2)
+                 float lr, float bc1, float bc2,
+                 float beta1, float beta2, float eps)
 {
     return float3(
-        adam_scalar(p.x, g.x, m.x, v.x, lr, bc1, bc2),
-        adam_scalar(p.y, g.y, m.y, v.y, lr, bc1, bc2),
-        adam_scalar(p.z, g.z, m.z, v.z, lr, bc1, bc2)
+        adam_scalar(p.x, g.x, m.x, v.x, lr, bc1, bc2, beta1, beta2, eps),
+        adam_scalar(p.y, g.y, m.y, v.y, lr, bc1, bc2, beta1, beta2, eps),
+        adam_scalar(p.z, g.z, m.z, v.z, lr, bc1, bc2, beta1, beta2, eps)
     );
 }
 
 float4 adam_vec4(float4 p, float4 g, inout float4 m, inout float4 v,
-                 float lr, float bc1, float bc2)
+                 float lr, float bc1, float bc2,
+                 float beta1, float beta2, float eps)
 {
     return float4(
-        adam_scalar(p.x, g.x, m.x, v.x, lr, bc1, bc2),
-        adam_scalar(p.y, g.y, m.y, v.y, lr, bc1, bc2),
-        adam_scalar(p.z, g.z, m.z, v.z, lr, bc1, bc2),
-        adam_scalar(p.w, g.w, m.w, v.w, lr, bc1, bc2)
+        adam_scalar(p.x, g.x, m.x, v.x, lr, bc1, bc2, beta1, beta2, eps),
+        adam_scalar(p.y, g.y, m.y, v.y, lr, bc1, bc2, beta1, beta2, eps),
+        adam_scalar(p.z, g.z, m.z, v.z, lr, bc1, bc2, beta1, beta2, eps),
+        adam_scalar(p.w, g.w, m.w, v.w, lr, bc1, bc2, beta1, beta2, eps)
     );
+}
+
+float decoupled_penalty(float raw, float lr, float penalty_grad, float v_post, float bc2, float eps)
+{
+    float inv_denom = 1.0 / (sqrt(v_post / bc2) + eps);
+    return raw - lr * clamp(penalty_grad * inv_denom, -PENALTY_LIMIT, PENALTY_LIMIT);
 }
 
 [shader("compute")]
@@ -118,21 +131,48 @@ void adamStep(
     AdamMoments s = loadAdamMoments(old_state);
 
     g.mean = adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
-                       cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2);
+                       cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2,
+                       cfg.beta1, cfg.beta2, cfg.eps);
 
+    float3 old_scale = g.log_scale;
     g.log_scale = adam_vec3(g.log_scale, g_log_scale, s.log_scale_m, s.log_scale_v,
-                            cfg.lr_scale, cfg.bias_correction1, cfg.bias_correction2);
+                            cfg.lr_scale, cfg.bias_correction1, cfg.bias_correction2,
+                            cfg.beta1, cfg.beta2, cfg.eps);
+    if (cfg.w_scale_decoupled > 0.0)
+    {
+        g.log_scale.x = decoupled_penalty(g.log_scale.x, cfg.lr_scale,
+            cfg.w_scale_decoupled * exp(old_scale.x), s.log_scale_v.x, cfg.bias_correction2, cfg.eps);
+        g.log_scale.y = decoupled_penalty(g.log_scale.y, cfg.lr_scale,
+            cfg.w_scale_decoupled * exp(old_scale.y), s.log_scale_v.y, cfg.bias_correction2, cfg.eps);
+        g.log_scale.z = decoupled_penalty(g.log_scale.z, cfg.lr_scale,
+            cfg.w_scale_decoupled * exp(old_scale.z), s.log_scale_v.z, cfg.bias_correction2, cfg.eps);
+    }
 
     g.rot_quat = adam_vec4(g.rot_quat, g_rot, s.rot_m, s.rot_v,
-                           cfg.lr_rot, cfg.bias_correction1, cfg.bias_correction2);
+                           cfg.lr_rot, cfg.bias_correction1, cfg.bias_correction2,
+                           cfg.beta1, cfg.beta2, cfg.eps);
 
     normalizeGaussian3D(g);
 
+    float old_opacity_raw = g.opacity;
     g.opacity = adam_scalar(g.opacity, g_op, s.opacity_m, s.opacity_v,
-                            cfg.lr_opacity, cfg.bias_correction1, cfg.bias_correction2);
+                            cfg.lr_opacity, cfg.bias_correction1, cfg.bias_correction2,
+                            cfg.beta1, cfg.beta2, cfg.eps);
+    if (cfg.w_opacity_entropy > 0.0)
+    {
+        float p = sigmoid(old_opacity_raw);
+        if (p > ENTROPY_PROB_CUTOFF && p < 1.0 - ENTROPY_PROB_CUTOFF)
+        {
+            float inv_count = 1.0 / max(float(num_gaussians_counter[0]), 1.0);
+            float entropy = cfg.w_opacity_entropy * inv_count * (p * (1.0 - p) * -old_opacity_raw);
+            g.opacity = decoupled_penalty(g.opacity, cfg.lr_opacity,
+                entropy, s.opacity_v, cfg.bias_correction2, cfg.eps);
+        }
+    }
 
     g.sh0 = adam_vec3(g.sh0, g_color, s.color_m, s.color_v,
-                              cfg.lr_color, cfg.bias_correction1, cfg.bias_correction2);
+                      cfg.lr_color, cfg.bias_correction1, cfg.bias_correction2,
+                      cfg.beta1, cfg.beta2, cfg.eps);
 
     gaussians[idx] = g;
     AdamState next_state = storeAdamMoments(s, adamRoundingSeed(idx, cfg.step));
@@ -166,6 +206,9 @@ void adamStepRest(
     uniform float lr_rest,
     uniform float bias_correction1,
     uniform float bias_correction2,
+    uniform float beta1,
+    uniform float beta2,
+    uniform float eps,
     uniform float pixels_per_step,
     uniform uint rest_floats,
     uniform uint active_rest_floats,
@@ -197,7 +240,9 @@ void adamStepRest(
             float2 mv = loadRestMoments(adam_rest, s, idx, max_splats);
             float m = mv.x;
             float v = mv.y;
-            p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, g, m, v, lr_rest, bias_correction1, bias_correction2);
+            p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, g, m, v,
+                                      lr_rest, bias_correction1, bias_correction2,
+                                      beta1, beta2, eps);
             storeRestMoments(adam_rest, s, idx, max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
         }
         features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);

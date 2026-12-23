@@ -177,3 +177,19 @@ void mortonScatterAdamRestPlanes(
         adam_rest_out[plane * max_splats + i] =
             adam_rest_in[(first_plane + plane) * max_splats + src];
 }
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void mortonScatterProbeSlot(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> probe_slot_in,
+    StructuredBuffer<uint> sorted_values,
+    StructuredBuffer<uint> count_buf,
+    RWStructuredBuffer<uint> probe_slot_out,
+    uniform uint max_splats)
+{
+    uint i = dtid.x;
+    if (i >= max_splats) return;
+    if (i >= count_buf[0]) return;
+    probe_slot_out[i] = probe_slot_in[sorted_values[i]];
+}

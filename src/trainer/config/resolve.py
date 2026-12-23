@@ -12,6 +12,7 @@ from trainer.config.config import (
     AppearanceConfig,
     DensifyConfig,
     LossConfig,
+    OptimizerConfig,
     RasterConfig,
     RegularizationConfig,
     ScheduleConfig,
@@ -66,6 +67,7 @@ class RunConfig:
     # Scale and rotation LR multipliers at the first and the last step.
     scale_rotation_lr_decay: tuple[float, float]
     ppisp: bool = False
+    optimizer: OptimizerConfig = OptimizerConfig()
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -90,6 +92,15 @@ class RunConfig:
             loss=loss,
             regularization=RegularizationConfig(opacity_weight=args.opacity_reg,
                                                 scale_weight=args.scale_reg),
+            optimizer=OptimizerConfig(
+                beta1=float(args.adam_beta1),
+                beta2=float(args.adam_beta2),
+                eps=float(args.adam_eps),
+                opacity_entropy=float(args.opacity_entropy),
+                opacity_entropy_window=int(args.opacity_entropy_window),
+                opacity_entropy_stride=int(args.opacity_entropy_stride),
+                scale_reg_decoupled=float(args.scale_reg_decoupled),
+            ),
             appearance=AppearanceConfig(sh_degree=args.sh_degree,
                                         band_interval=_sh_band_interval(args, schedule.optimization_steps)),
             stbn=_stbn(args),
@@ -113,6 +124,12 @@ class RunConfig:
                 dense_scale=args.grow_scale3d * scene_extent,
                 rank_split_families=args.preset in ("quality", "quality+"),
                 optimizer_prune_fraction=args.optimizer_prune_fraction,
+                probe_splitting=bool(args.probe_splitting),
+                probe_radius=float(args.probe_radius),
+                probe_split_ratio=float(args.probe_split_ratio),
+                probe_loss_ratio=float(args.probe_loss_ratio),
+                eta_high_threshold=float(args.sad_eta_high),
+                eta_low_threshold=float(args.sad_eta_low),
                 detailed_diagnostics=bool(args.densify_diag),
             ),
             base_lrs=base_lrs,
@@ -152,6 +169,8 @@ def _schedule(args: argparse.Namespace, mode: DensificationMode) -> ScheduleConf
         prune_blend_from=int(args.prune_blend_from),
         render_all_on_preview=bool(args.evaluation),
         until_convergence=args.preset == "quality+",
+        res_downscales=tuple(float(s) for s in (args.res_downscales or ())),
+        res_downscale_until=tuple(int(u) for u in (args.res_downscale_until or ())),
     )
 
 

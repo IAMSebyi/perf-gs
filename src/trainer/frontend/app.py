@@ -265,6 +265,7 @@ class TrainingApplication:
         self.targets = None
         self.target_textures = {}
         self.structure_textures = {}
+        self.stage_caches = []
         self.scene_context = None
         self.config = None              # re-resolved by _prepare_scene
         self.profiler = None            # already closed by _run_training_and_post
@@ -445,7 +446,8 @@ class TrainingApplication:
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
                 ppisp_view_count=ppisp_view_count,
-                ssim_window=11 if args.ssim_window_until else args.ssim_window, **shape)
+                ssim_window=11 if args.ssim_window_until else args.ssim_window,
+                structure_probes=bool(args.probe_splitting), **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + target_bytes
@@ -498,6 +500,94 @@ class TrainingApplication:
             }
 
         self.structure_textures = self._structure_fields()
+        self.stage_caches = self._prepare_stage_caches()
+
+    def _prepare_stage_caches(self) -> list[dict[str, Any]]:
+        """Precompute downscaled target/structure caches for progressive resolution."""
+        schedule = getattr(self._config, "schedule", None)
+        if schedule is None or not schedule.res_downscales:
+            return []
+        scales = schedule.res_downscales
+        cutoffs = schedule.res_downscale_until
+        from PIL import Image
+        from trainer.data.dataset import Camera
+
+        pipeline = self._pipeline
+        scene = self._sceneContext
+        indices = scene.train_indices
+        targets_srgb = self._targets.srgb
+        use_alpha = self.args.w_alpha > 0
+        caches: list[dict[str, Any]] = []
+        for scale, until in zip(scales, cutoffs):
+            if scale <= 1.0 or until < 1:
+                continue
+            sw = max(1, int(round(scene.width / scale)))
+            sh = max(1, int(round(scene.height / scale)))
+
+            def _resize_one(idx: int) -> np.ndarray:
+                img = targets_srgb[idx]
+                if not use_alpha and img.shape[-1] == 4:
+                    img = img[..., :3]
+                u8 = np.clip(np.rint(img.astype(np.float32) * 255.0), 0, 255).astype(np.uint8)
+                pil = Image.fromarray(u8).resize((sw, sh), Image.Resampling.BOX)
+                arr = np.asarray(pil, dtype=np.uint8)
+                if arr.shape[-1] == 3:
+                    alpha = np.full((sh, sw, 1), 255, dtype=np.uint8)
+                    arr = np.concatenate([arr, alpha], axis=-1)
+                return np.ascontiguousarray(arr)
+
+            started = time.time()
+            packed = map_ordered(_resize_one, indices)
+            owned = None
+            if self._stream_targets:
+                stage_targets = dict(zip(indices, packed))
+                owned = self.device.create_texture(
+                    type=spy.TextureType.texture_2d, format=spy.Format.rgba8_unorm,
+                    width=sw, height=sh,
+                    usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                    label=f"target_stage_{sw}x{sh}",
+                )
+            else:
+                stage_targets = {}
+                for idx, arr in zip(indices, packed):
+                    tex = self.device.create_texture(
+                        type=spy.TextureType.texture_2d, format=spy.Format.rgba8_unorm,
+                        width=sw, height=sh,
+                        usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                        label=f"target_stage_{sw}x{sh}_{idx}",
+                    )
+                    tex.copy_from_numpy(arr)
+                    stage_targets[idx] = tex
+            stage_structures: dict[int, Any] = {}
+            if self._densify_mode == DensificationMode.STRUCTURE_AWARE:
+                builder = StructureTensor(
+                    self.device, sw, sh,
+                    commands=pipeline.commands, kernels=pipeline.kernels,
+                )
+                if self._stream_targets:
+                    stage_structures = dict.fromkeys(indices, builder)
+                else:
+                    stage_structures = builder.build_textures(stage_targets)
+            cameras = {
+                idx: Camera(
+                    view_matrix=scene.colmapScene.images[idx].camera.view_matrix,
+                    proj_matrix=scene.colmapScene.images[idx].camera.proj_matrix,
+                    image_size=(sw, sh),
+                )
+                for idx in indices
+            }
+            print(f"[stage] prepared {len(indices)} views at {sw}x{sh} (until iter {until}) "
+                  f"in {time.time() - started:.2f}s", flush=True)
+            caches.append({
+                "until": int(until),
+                "width": sw,
+                "height": sh,
+                "targets": stage_targets,
+                "structures": stage_structures,
+                "cameras": cameras,
+                "owned_target": owned,
+            })
+        return caches
 
     def _structure_fields(self) -> dict[int, Any]:
         """Structure-tensor field of each training view, built from its target.
@@ -608,6 +698,7 @@ class TrainingApplication:
             extinction_hardness_scheduler=self.extinction_hardness_schedule, # same for this
             appearance_scheduler=self._appearance_schedule,
             paths=self.paths,
+            stage_caches=getattr(self, "stage_caches", ()),
         )
 
     def _write_resolved_config(self) -> None:
@@ -821,6 +912,7 @@ class TrainingLoop:
         extinction_hardness_scheduler: ExtinctionHardnessSchedule | None = None,
         appearance_scheduler: AppearanceSchedule | None = None,
         paths: RunPaths,
+        stage_caches: Any = (),
     ) -> None:
         self.args = args
         self.scene = scene
@@ -828,9 +920,11 @@ class TrainingLoop:
         self.runtime = runtime
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
+        self.optimizer_config = config.optimizer
         self.ppisp_enabled = config.ppisp
         self.target_textures = target_textures
         self.structure_textures = structure_textures
+        self.stage_caches = list(stage_caches)
         self.learning_rates = learning_rate_scheduler
         self.extinction_hardness_schedule: ExtinctionHardnessSchedule | None = extinction_hardness_scheduler
         self.appearance_schedule: AppearanceSchedule | None = appearance_scheduler
@@ -845,6 +939,15 @@ class TrainingLoop:
             rng,
         )
         self.schedule = TrainingSchedule(config.schedule)
+        self._entropy_steps: set[int] = set()
+        if config.optimizer.opacity_entropy > 0.0:
+            window = max(0, config.optimizer.opacity_entropy_window)
+            stride = max(1, config.optimizer.opacity_entropy_stride)
+            last_iter = int(args.iters)
+            for s in range(1, last_iter):
+                if self.schedule.events_at(s).structure:
+                    for j in range(s + 1, min(last_iter, s + window + 1), stride):
+                        self._entropy_steps.add(j)
         growth_end = config.schedule.densify_to
         schedule_steps = config.schedule.optimization_steps
         score_steps = (200 if config.schedule.until_convergence and growth_end >= schedule_steps
@@ -975,10 +1078,24 @@ class TrainingLoop:
               f"{monitor.stale_checks}/3 checks below the improvement threshold", flush=True)
         return plateau
 
+    def _stage_for_step(self, step: int) -> dict[str, Any] | None:
+        for stage in self.stage_caches:
+            if step <= stage["until"]:
+                return stage
+        return None
+
     def _next_iteration(self) -> IterationContext:
         self.training_step += 1
         camera_index = self.sampler.next()
+        stage = self._stage_for_step(self.training_step)
         camera_entry = self.scene.colmapScene.images[camera_index]
+        if stage is not None:
+            camera_entry = replace(camera_entry, camera=stage["cameras"][camera_index])
+            active_w, active_h = stage["width"], stage["height"]
+            active_structure = stage["structures"].get(camera_index)
+        else:
+            active_w, active_h = self.scene.width, self.scene.height
+            active_structure = self.structure_textures.get(camera_index)
         score = self._should_accumulate_structure(self.training_step)
         lr_step = min(self.training_step, self.schedule.config.optimization_steps)
         learning_rates = self.learning_rates.at(lr_step - 1)
@@ -986,6 +1103,13 @@ class TrainingLoop:
             pipeline = self.runtime.pipeline
             learning_rates, pipeline.loss.config = self.learning_rates.short_objective(
                 lr_step, learning_rates, pipeline.loss_config)
+        elif self.args.lr_recipe == LearningRateRecipe.INSTANTGS:
+            learning_rates = self.learning_rates.instantgs_rates(
+                lr_step, learning_rates, self.scene.extent)
+        entropy_weight = (self.optimizer_config.opacity_entropy
+                          if self.training_step in self._entropy_steps else 0.0)
+        scale_reg_dec = (self.optimizer_config.scale_reg_decoupled
+                         if self.training_step <= self.args.densify_to else 0.0)
 
         return IterationContext(
             step_number=self.training_step,
@@ -998,19 +1122,27 @@ class TrainingLoop:
                 hardness_value=(self.extinction_hardness_schedule.at(self.training_step) if self.extinction_hardness_schedule is not None else 1.0),
                 sh_degree=(self.appearance_schedule.at(self.training_step) if self.appearance_schedule is not None else int(self.args.sh_degree)),
                 densification_variables=DensificationProperties(
-                    structure_tensor_texture=self.structure_textures[camera_index] if score else None,
+                    structure_tensor_texture=active_structure if score else None,
                     # TODO: normalize the hyperparameters instead of rescaling this threshold here.
-                    structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * self.scene.width * self.scene.height * 3.0) if score else None},
+                    structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * active_w * active_h * 3.0) if score else None},
                     track_blend_weight=self._tracks_blend_weight(self.training_step),
                     track_screen_grad=self._tracks_screen_grad(self.training_step),
                 ),
                 contextual_stbn=self._stbn_variables(camera_index),
                 ppisp_view_index=camera_index if self.ppisp_enabled else None,
+                opacity_entropy_weight=entropy_weight,
+                scale_reg_decoupled=scale_reg_dec,
             ),
         )
 
     def _prepare_iteration(self, context: IterationContext) -> None:
-        self.runtime.pipeline.targets.select(self.target_textures[context.camera_index])
+        stage = self._stage_for_step(context.step_number)
+        if stage is not None:
+            self.runtime.pipeline.targets.select(
+                stage["targets"][context.camera_index],
+                destination=stage["owned_target"])
+        else:
+            self.runtime.pipeline.targets.select(self.target_textures[context.camera_index])
 
         if context.step_number == 1:
             print(f"[determinism] iter 1 cam_idx={context.camera_index} (should match across same-seed runs)")

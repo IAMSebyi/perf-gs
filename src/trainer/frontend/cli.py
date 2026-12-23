@@ -12,6 +12,7 @@ from trainer.common.lens import parse_strength
 from trainer.config.config import (
     DensifyConfig,
     LossConfig,
+    OptimizerConfig,
     RasterConfig,
     RegularizationConfig,
     StbnConfig,
@@ -129,6 +130,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--opacity-reg", type=float,
                         default=RegularizationConfig.opacity_weight)
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
+    parser.add_argument("--adam-beta1", type=float, default=OptimizerConfig.beta1)
+    parser.add_argument("--adam-beta2", type=float, default=OptimizerConfig.beta2)
+    parser.add_argument("--adam-eps", type=float, default=OptimizerConfig.eps)
+    parser.add_argument("--opacity-entropy", type=float, default=OptimizerConfig.opacity_entropy,
+                        help="decoupled InstantGS opacity entropy weight (0 = off).")
+    parser.add_argument("--opacity-entropy-window", type=int, default=OptimizerConfig.opacity_entropy_window)
+    parser.add_argument("--opacity-entropy-stride", type=int, default=OptimizerConfig.opacity_entropy_stride)
+    parser.add_argument("--scale-reg-decoupled", type=float, default=OptimizerConfig.scale_reg_decoupled,
+                        help="decoupled InstantGS scale shrink weight applied in Adam (0 = off).")
+    parser.add_argument("--res-downscales", type=float, nargs="*", default=None,
+                        help="progressive training resolution downscale factors (e.g. 4 2).")
+    parser.add_argument("--res-downscale-until", type=int, nargs="*", default=None,
+                        help="last step for each --res-downscales stage (e.g. 400 600).")
     parser.add_argument("--w-alpha", type=float, default=LossConfig.alpha_weight,
                     help="alpha loss weight; set > 0 for RGBA targets (e.g. 1.0)")
     _shared(parser, "lambda_ssim")
@@ -228,6 +242,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sad-reset-decay", type=float, default=DensifyConfig.reset_decay,
                     help="RELATIVE-reset multiplier (SADGS opacity_reset_decay=0.1). "
                          "Only used with --sad-relative-reset.")
+    parser.add_argument("--probe-splitting", action=argparse.BooleanOptionalAction, default=False,
+                        help="InstantGS selective 3x3x3 probe-guided child creation during structure splits.")
+    parser.add_argument("--probe-radius", type=float, default=StructureConfig.probe_radius)
+    parser.add_argument("--probe-split-ratio", type=float, default=StructureConfig.probe_split_ratio)
+    parser.add_argument("--probe-loss-ratio", type=float, default=StructureConfig.probe_loss_ratio)
+    parser.add_argument("--sad-eta-high", type=float, default=StructureConfig.eta_high_threshold)
+    parser.add_argument("--sad-eta-low", type=float, default=StructureConfig.eta_low_threshold)
     parser.add_argument("--densify-diag", action="store_true",
                     help="when a structure-aware densify tick overflows --max-splats, "
                          "also print its split-gate breakdown (view counts, high-view "

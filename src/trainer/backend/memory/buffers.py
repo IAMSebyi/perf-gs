@@ -247,6 +247,14 @@ class StructureSplitResources:
     split_factor_y: spy.NDBuffer
     split_factor_z: spy.NDBuffer
     children_sum: spy.NDBuffer        # [requested tail growth, optimizer-pruned count]
+    probe_slot: spy.NDBuffer | None = None
+    probe_slot_scratch: spy.NDBuffer | None = None
+    probe_seen_high: spy.NDBuffer | None = None
+    probe_lossgrad: spy.NDBuffer | None = None
+    probe_keep_bits: spy.NDBuffer | None = None
+
+    def swap_probe_slots(self) -> None:
+        self.probe_slot, self.probe_slot_scratch = self.probe_slot_scratch, self.probe_slot
 
 
 @dataclass
@@ -455,6 +463,7 @@ def allocate(
     *,
     ppisp_view_count: int = 0,
     ssim_window: int = 11,
+    structure_probes: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use."""
     types = _reflect_types(shared_data_module)
@@ -559,6 +568,16 @@ def allocate(
             split_factor_y=allocator.uint_buffer("split_factor_y", max_splats),
             split_factor_z=allocator.uint_buffer("split_factor_z", max_splats),
             children_sum=allocator.uint_buffer("densify_children_sum", 2),
+            probe_slot=(allocator.uint_buffer("structure.probe_slot", max_splats)
+                        if structure_probes else None),
+            probe_slot_scratch=(allocator.uint_buffer("structure.probe_slot_scratch", max_splats)
+                                if structure_probes else None),
+            probe_seen_high=(allocator.uint_buffer("structure.probe_seen_high", max_splats * 27)
+                             if structure_probes else None),
+            probe_lossgrad=(allocator.typed_buffer("structure.probe_lossgrad", "float", max_splats * 27)
+                            if structure_probes else None),
+            probe_keep_bits=(allocator.uint_buffer("structure.probe_keep_bits", max_splats)
+                             if structure_probes else None),
         )
 
     sh = None

@@ -40,6 +40,7 @@ class Rasterizer(ComputePass):
         "bin_emit": ("rasterize/tile_binned/bin_emit.slang", "binEmit"),
         "bin_emit_splats": ("rasterize/tile_binned/bin_emit.slang", "binEmitSplats"),
         "prepare_pair_args": ("densify/copy_active.slang", "prepareActiveCopyArgs"),
+        "prepare_depth_args": ("densify/densify_dispatch.slang", "prepareDensifyArgs"),
         "identify_tile_ranges": ("rasterize/tile_binned/tile_ranges.slang", "identifyTileRanges"),
         "bucket_count": ("rasterize/tile_binned/bucket_count.slang", "bucketCount"),
         "forward": ("rasterize/tile_binned/forward.slang", "forwardRasterize"),
@@ -193,9 +194,6 @@ class Rasterizer(ComputePass):
         pair_count = self._scan.resources.total
         with self._marker_group("bin_emit"):
             args = r.depth_sort.dispatch_args  # depth sort is finished for this frame
-            self._dispatch(k.prepare_pair_args, "pair_dispatch_args", thread_count=[1, 1, 1],
-                count_buf=pair_count.storage, dispatch_args=args.storage,
-                record_words=1, max_splats=pairs.capacity)
             emit_kwargs = dict(
                 blend_data=r.blend_data.storage,
                 camera=self.camera_buffer,
@@ -208,9 +206,17 @@ class Rasterizer(ComputePass):
                 compact_box_mult=compact_box_mult,
                 max_sort_pairs=pairs.capacity)
             if config.bin_emit_mode == "splat":
-                self._dispatch(k.bin_emit_splats, "bin_emit_splats",
-                               thread_count=[capacity, 1, 1], **emit_kwargs)
+                self._dispatch(k.prepare_depth_args, "depth_dispatch_args", thread_count=[1, 1, 1],
+                    count_buf=r.depth_count.storage, dispatch_args=args.storage,
+                    max_splats=capacity)
+                self._dispatch_indirect(k.bin_emit_splats, "bin_emit_splats", args, **emit_kwargs)
+                self._dispatch(k.prepare_pair_args, "pair_dispatch_args", thread_count=[1, 1, 1],
+                    count_buf=pair_count.storage, dispatch_args=args.storage,
+                    record_words=1, max_splats=pairs.capacity)
             else:
+                self._dispatch(k.prepare_pair_args, "pair_dispatch_args", thread_count=[1, 1, 1],
+                    count_buf=pair_count.storage, dispatch_args=args.storage,
+                    record_words=1, max_splats=pairs.capacity)
                 self._dispatch_indirect(k.bin_emit, "bin_emit", args, **emit_kwargs)
 
         with self._marker_group("radix_sort"):

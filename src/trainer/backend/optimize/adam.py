@@ -17,14 +17,12 @@ from trainer.backend.memory.buffers import (
 )
 from trainer.common.sh import sh_rest_coeffs
 
+from trainer.config.config import OptimizerConfig
+
 if TYPE_CHECKING:
     import slangpy as spy
 
     from trainer.config.config import AdamLRs
-
-# Must match optimizers/adam.slang.
-_BETA1 = 0.9
-_BETA2 = 0.999
 
 
 class AdamOptimizer(ComputePass):
@@ -43,7 +41,8 @@ class AdamOptimizer(ComputePass):
                  primitive: PrimitiveStorage, adam: AdamResources,
                  gradients: GradientResources, sh: SphericalHarmonicsResources | None,
                  cluster_visible: spy.NDBuffer, capacity: int,
-                 width: int, height: int) -> None:
+                 width: int, height: int,
+                 config: OptimizerConfig | None = None) -> None:
         super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
@@ -52,16 +51,23 @@ class AdamOptimizer(ComputePass):
         self._cluster_visible = cluster_visible
         self._capacity = capacity
         self._pixels = float(width * height)
+        self.config = config or OptimizerConfig()
         self.step_count = 0
 
     def reset(self) -> None:
         self.step_count = 0
 
-    def record(self, lrs: AdamLRs, sh_degree: int, *, pixels_per_step: float | None = None) -> None:
+    def record(self, lrs: AdamLRs, sh_degree: int, *,
+               pixels_per_step: float | None = None,
+               opacity_entropy_weight: float | None = None,
+               scale_reg_decoupled: float | None = None) -> None:
+        cfg = self.config
         pixels = self._pixels if pixels_per_step is None else pixels_per_step
+        w_entropy = cfg.opacity_entropy if opacity_entropy_weight is None else opacity_entropy_weight
+        w_scale = cfg.scale_reg_decoupled if scale_reg_decoupled is None else scale_reg_decoupled
         self.step_count += 1
-        bc1 = 1.0 - _BETA1 ** float(self.step_count)
-        bc2 = 1.0 - _BETA2 ** float(self.step_count)
+        bc1 = 1.0 - cfg.beta1 ** float(self.step_count)
+        bc2 = 1.0 - cfg.beta2 ** float(self.step_count)
         count = self._primitive.active_count
         args = self._adam.dispatch_args
 
@@ -85,6 +91,11 @@ class AdamOptimizer(ComputePass):
                     "lr_color": lrs.color,
                     "bias_correction1": bc1,
                     "bias_correction2": bc2,
+                    "beta1": cfg.beta1,
+                    "beta2": cfg.beta2,
+                    "eps": cfg.eps,
+                    "w_opacity_entropy": float(w_entropy),
+                    "w_scale_decoupled": float(w_scale),
                     "step": self.step_count,
                 },
                 pixels_per_step=pixels)
@@ -103,6 +114,9 @@ class AdamOptimizer(ComputePass):
                 lr_rest=lrs.sh_rest,
                 bias_correction1=bc1,
                 bias_correction2=bc2,
+                beta1=cfg.beta1,
+                beta2=cfg.beta2,
+                eps=cfg.eps,
                 pixels_per_step=pixels,
                 rest_floats=rest_floats,
                 active_rest_floats=active_rest,

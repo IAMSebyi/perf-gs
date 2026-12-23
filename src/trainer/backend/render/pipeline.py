@@ -39,9 +39,11 @@ from trainer.config.config import (
     AppearanceConfig,
     IterationContextualVariables,
     LossConfig,
+    OptimizerConfig,
     RasterConfig,
     RegularizationConfig,
     StbnConfig,
+    StructureConfig,
 )
 from trainer.config.config_types import DensificationMode
 from trainer.data.dataset import Camera
@@ -65,7 +67,8 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
 def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             height: int, sh_degree: int, structure_aware: bool = False,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
-                            ppisp_view_count: int = 0, ssim_window: int = 11) -> int:
+                            ppisp_view_count: int = 0, ssim_window: int = 11,
+                            structure_probes: bool = False) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
     sizes = {"max_splats": max_splats, "width": width, "height": height,
              "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
@@ -74,6 +77,7 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
         sizes["structure_aware"] = structure_aware
         sizes["ppisp_view_count"] = ppisp_view_count
         sizes["ssim_window"] = ssim_window
+        sizes["structure_probes"] = structure_probes
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
 
@@ -104,6 +108,8 @@ class TrainingPipeline:
         densify_mode: DensificationMode = DensificationMode.SIMPLE,
         slang_session: spy.SlangSession | None = None,
         ppisp_views: Sequence[int] = (),
+        optimizer_config: OptimizerConfig | None = None,
+        structure_config: StructureConfig | None = None,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
@@ -126,6 +132,8 @@ class TrainingPipeline:
         self.raster_config = raster_config
         self.loss_config = loss_config or LossConfig()
         self.regularization_config = regularization_config or RegularizationConfig()
+        self.optimizer_config = optimizer_config or OptimizerConfig()
+        self.structure_config = structure_config or StructureConfig()
         rest = (initial_state or {}).get("features_rest")
         if appearance_config is None and rest is not None and "active_sh_degree" in initial_state:
             appearance_config = AppearanceConfig(sh_degree=sh_degree_from_rest_floats(rest.shape[1]))
@@ -135,6 +143,7 @@ class TrainingPipeline:
         self.use_flat_bucket_backward = use_flat_bucket_backward
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
+        self._structure_probes = self._structure_aware and self.structure_config.probe_splitting
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
@@ -163,6 +172,7 @@ class TrainingPipeline:
             sizes["structure_aware"] = self._structure_aware
             sizes["ppisp_view_count"] = len(self._ppisp_views)
             sizes["ssim_window"] = 11 if self.loss_config.needs_ssim_maps else 3
+            sizes["structure_probes"] = self._structure_probes
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:
@@ -215,7 +225,7 @@ class TrainingPipeline:
         self.optimizer = AdamOptimizer(
             commands, kernels, primitive=b.primitive, adam=b.adam, gradients=b.gradients,
             sh=b.sh, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height)
+            width=self.width, height=self.height, config=self.optimizer_config)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
@@ -228,17 +238,20 @@ class TrainingPipeline:
         self.simple_densifier = SimpleDensifier(
             commands, kernels, primitive=b.primitive, adam=b.adam,
             resources=b.densification, eta=b.eta, sh=b.sh, scan=self.scan, arena=arena,
-            width=self.width, height=self.height, capacity=capacity)
+            width=self.width, height=self.height, capacity=capacity,
+            structure=b.structure)
         if b.eta is not None:
             self.structure_densifier = StructureDensifier(
                 commands, kernels, primitive=b.primitive, adam=b.adam,
                 resources=b.densification, eta=b.eta, split=b.structure,
                 gradients=b.gradients, raster=b.raster, sh=b.sh, scan=self.scan,
                 arena=arena, opacity=self.opacity_reset, width=self.width,
-                height=self.height, capacity=capacity)
+                height=self.height, capacity=capacity,
+                optimizer_beta2=self.optimizer_config.beta2)
         self.morton = MortonReorder(
             commands, kernels, primitive=b.primitive, adam=b.adam, eta=b.eta, sh=b.sh,
-            sort=self.sort, scan=self.scan, arena=arena, capacity=capacity)
+            sort=self.sort, scan=self.scan, arena=arena, capacity=capacity,
+            structure=b.structure)
         self.removal_pruner = RemovalPruner(
             commands, kernels, rasterizer=self.rasterizer, raster=b.raster,
             scores=b.densification.blend_weight, primitives=self.primitives,
@@ -348,7 +361,12 @@ class TrainingPipeline:
                 kwargs["pass_idx"] = self.iteration
             with self.commands.marker_group("structure_accum"):
                 self.structure_densifier.accumulate_scores(
-                    structure, self.rasterizer.camera_buffer, **kwargs)
+                    structure, self.rasterizer.camera_buffer,
+                    loss_gradient=self.buffers.loss.image_gradient,
+                    eta_high_threshold=self.structure_config.eta_high_threshold,
+                    eta_low_threshold=self.structure_config.eta_low_threshold,
+                    probe_radius=self.structure_config.probe_radius,
+                    **kwargs)
         if self.backward.tracks_screen_gradient(contextual):
             with self.commands.marker_group("accumulate_iter"):
                 self.densify_stats.accumulate((self.rasterizer.width, self.rasterizer.height))
@@ -382,7 +400,9 @@ class TrainingPipeline:
             with group("regularization"):
                 self.regularizer.record(scale=pixels / (self.width * self.height))
             with group("adam"):
-                self.optimizer.record(lrs, contextual.sh_degree, pixels_per_step=pixels)
+                self.optimizer.record(lrs, contextual.sh_degree, pixels_per_step=pixels,
+                                      opacity_entropy_weight=contextual.opacity_entropy_weight,
+                                      scale_reg_decoupled=contextual.scale_reg_decoupled)
                 if slot is not None:
                     ppisp.record_step(slot, step, update=lrs.color != 0.0)
 

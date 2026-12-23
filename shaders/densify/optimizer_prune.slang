@@ -21,6 +21,7 @@ void scoreOptimizerPrune(
     StructuredBuffer<uint> pre_count,
     RWStructuredBuffer<uint> keys,
     RWStructuredBuffer<uint> ids,
+    uniform float beta2,
     uniform uint capacity)
 {
     uint i = dtid.x;
@@ -32,9 +33,9 @@ void scoreOptimizerPrune(
     if (action[i] == ACTION_KEEP && visibility_count[i] > 0u &&
         state.opacity_age >= MIN_MOMENT_AGE && v > 0.0 && isfinite(v))
     {
-        // Adam's beta2 is 0.999. The age follows the state through compaction
-        // and Morton reordering, and resets with opacity moments and new children.
-        float corrected = v / (1.0 - pow(0.999, float(state.opacity_age)));
+        // The age follows the state through compaction and Morton reordering,
+        // and resets with opacity moments and new children.
+        float corrected = v / (1.0 - pow(beta2, float(state.opacity_age)));
         float transmittance = 1.0 - sigmoid(gaussians[i].opacity);
         float score = corrected / max(transmittance * transmittance, 1e-6);
         if (isfinite(score)) key = asuint(score);

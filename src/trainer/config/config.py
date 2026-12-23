@@ -77,6 +77,18 @@ class RegularizationConfig:
 
 
 @dataclass(frozen=True)
+class OptimizerConfig:
+    """Adam hyperparameters and decoupled InstantGS-style penalties."""
+    beta1: float = 0.9
+    beta2: float = 0.999
+    eps: float = 1e-8
+    opacity_entropy: float = 0.0
+    opacity_entropy_window: int = 100
+    opacity_entropy_stride: int = 2
+    scale_reg_decoupled: float = 0.0
+
+
+@dataclass(frozen=True)
 class StbnConfig:
     """Spatiotemporal-blue-noise pixel subsampling policy (off at 1.0).
 
@@ -136,6 +148,8 @@ class IterationContextualVariables:
     densification_variables: DensificationProperties | None = None
     contextual_stbn: StbnVariables | None = None
     ppisp_view_index: int | None = None
+    opacity_entropy_weight: float = 0.0
+    scale_reg_decoupled: float = 0.0
 
 
 @dataclass
@@ -197,6 +211,8 @@ class ScheduleConfig:
     # Previews also render every camera; --no-evaluation vetoes that.
     render_all_on_preview: bool = True
     until_convergence: bool = False
+    res_downscales: tuple[float, ...] = ()
+    res_downscale_until: tuple[int, ...] = ()
 
     @property
     def optimization_steps(self) -> int:
@@ -242,3 +258,9 @@ class StructureConfig:
     detailed_diagnostics: bool = False  # full eta readback only when requested
     rank_split_families: bool = False  # allocate scarce slots by screen gradient per child
     optimizer_prune_fraction: float = 0.0
+    probe_splitting: bool = False
+    probe_radius: float = 1.0
+    probe_split_ratio: float = 0.6
+    probe_loss_ratio: float = 0.7
+    eta_high_threshold: float = 1.0
+    eta_low_threshold: float = 0.1

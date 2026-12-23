@@ -169,6 +169,78 @@ def test_optimizer_prune_ranks_eligible_gaussians_and_carries_state(gpu_device, 
     np.testing.assert_array_equal(ages, 1)
 
 
+def test_probe_splitting_selective_children_and_preserve_parent(gpu_device) -> None:
+    """Only lattice cells passing both probe thresholds emit children; if all
+    27 probes reject, the parent stays untouched instead of vanishing."""
+    p = TestPipeline(
+        device=gpu_device, width=64, height=64, max_splats=16,
+        structure_config=StructureConfig(probe_splitting=True),
+    )
+    means = np.array([[0.0, 0.0, 3.0], [0.5, 0.0, 3.0]], dtype=np.float32)
+    p.set_primitive_from_numpy(
+        means=means,
+        log_scales=np.log(np.full((2, 3), 0.1, dtype=np.float32)),
+        rot_quats=np.tile(np.array([1, 0, 0, 0], np.float32), (2, 1)),
+        opacities=np.full(2, 0.9, np.float32),
+        color_logits=np.zeros((2, 3), np.float32),
+    )
+    b = p.buffers
+    # Both parents ask for 2x2x1 = 4 cells (cx in {0,2}, cy in {0,2}, cz=1).
+    for buf, vals in (
+        (b.eta.n_total, [10, 10]),
+        (b.eta.components["n_high"], [10, 10]),
+        (b.eta.components["max_x"], [int(4.0 * 65536), int(4.0 * 65536)]),
+        (b.eta.components["max_y"], [int(4.0 * 65536), int(4.0 * 65536)]),
+        (b.eta.components["max_z"], [0, 0]),
+    ):
+        arr = np.zeros(p.max_splats, np.uint32)
+        arr[:2] = vals
+        buf.copy_from_numpy(arr)
+    fmt = fixed_point_format(p.device)
+    vis = np.zeros(p.max_splats, np.uint32)
+    vis[:2] = 1
+    b.densification.visibility_count.copy_from_numpy(vis)
+    mag = np.zeros(p.max_splats, fmt.dtype)
+    mag[:2] = int(1.0 * fmt.scale)
+    b.densification.grad_mean_2d_mag.copy_from_numpy(mag)
+
+    slots = np.full(p.max_splats, 0xFFFFFFFF, np.uint32)
+    slots[:2] = [0, 1]
+    b.structure.probe_slot.copy_from_numpy(slots)
+    seen_high = np.zeros(p.max_splats * 27, np.uint32)
+    lossgrad = np.zeros(p.max_splats * 27, np.float32)
+    # Parent 0: only 2 of the 4 corner cells (0,0,1) and (2,2,1) pass -> 2 children.
+    cell_a = 0 * 9 + 0 * 3 + 1
+    cell_b = 2 * 9 + 2 * 3 + 1
+    cell_c = 0 * 9 + 2 * 3 + 1
+    cell_d = 2 * 9 + 0 * 3 + 1
+    for cid in (cell_a, cell_b):
+        seen_high[cid] = (10 << 16) | 10
+        lossgrad[cid] = 10.0
+    for cid in (cell_c, cell_d):
+        seen_high[cid] = (0 << 16) | 10
+        lossgrad[cid] = 10.0
+    # Parent 1: all 4 cells observed with zero high votes -> 0 kept -> parent preserved.
+    for cid in (cell_a, cell_b, cell_c, cell_d):
+        seen_high[27 + cid] = (0 << 16) | 10
+        lossgrad[27 + cid] = 10.0
+    b.structure.probe_seen_high.copy_from_numpy(seen_high)
+    b.structure.probe_lossgrad.copy_from_numpy(lossgrad)
+
+    p.structure_densifier.densify(StructureConfig(
+        tau_split=0.8, tau_prune=0.8, split_power=0.5, max_split_factor=2,
+        dense_scale=0.0, probe_splitting=True, probe_split_ratio=0.6, probe_loss_ratio=0.7,
+    ))
+    p.device.wait_for_idle()
+    # Parent 0 -> 2 children (net +1); Parent 1 -> kept as 1 (net +0). Total = 3.
+    assert _count(p) == 3, f"expected 3 survivors, got {_count(p)}"
+    records = p.primitives.read()
+    xs = np.sort(records["mean"][:, 0])
+    # Parent 0 split children sit on diagonal x = -/+ offset; parent 1 stays at x = 0.5.
+    assert xs[2] == pytest.approx(0.5, abs=1e-5)
+    assert xs[0] < 0.0 < xs[1] < 0.5
+
+
 def test_small_gaussian_clones_not_splits(gpu_device) -> None:
     """A triggered SMALL gaussian (max scale <= dense_scale) should CLONE
     (exact duplicate, +1) rather than anisotropically split — SADGS routes the

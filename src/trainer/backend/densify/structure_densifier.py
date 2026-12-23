@@ -45,6 +45,14 @@ class StructureDensifier(Densifier):
         "split": (_SPLIT, "splitAnisotropic"),
         "split_sh": (_SPLIT, "splitAnisotropicSH"),
     }
+    PROBE_KERNELS = {
+        "init_probe_slots": (_SCORE, "initProbeSlots"),
+        "clear_probe_buffers": (_SCORE, "clearProbeBuffers"),
+        "score_probes": (_SCORE, "scoreStructureAwareProbes"),
+        "decide_actions_probes": ("densify/decide_actions_structure.slang", "decideActionsStructureProbes"),
+        "split_probes": (_SPLIT, "splitAnisotropicProbes"),
+        "split_sh_probes": (_SPLIT, "splitAnisotropicSHProbes"),
+    }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  primitive: PrimitiveStorage, adam: AdamResources,
@@ -52,11 +60,17 @@ class StructureDensifier(Densifier):
                  split: StructureSplitResources, gradients: GradientResources,
                  raster: RasterResources, sh: SphericalHarmonicsResources | None,
                  scan: PrefixScan, arena: ArenaCommitter, opacity: OpacityReset,
-                 width: int, height: int, capacity: int) -> None:
+                 width: int, height: int, capacity: int,
+                 optimizer_beta2: float = 0.999) -> None:
+        self._has_probes = split.probe_slot is not None
+        if self._has_probes:
+            self._probe_k = kernels.load(self.PROBE_KERNELS)
+        else:
+            self._probe_k = None
         super().__init__(
             commands, kernels, primitive=primitive, adam=adam, resources=resources,
             eta=eta, sh=sh, scan=scan, arena=arena, width=width, height=height,
-            capacity=capacity,
+            capacity=capacity, structure=split,
         )
         self._eta: EtaResources = eta
         self._fixed_point = fixed_point_format(kernels.session)
@@ -64,6 +78,7 @@ class StructureDensifier(Densifier):
         self._gradient_resources = gradients
         self._raster_resources = raster
         self._opacity = opacity
+        self._optimizer_beta2 = float(optimizer_beta2)
         self._optimizer_prune = None
         if "TRACK_OPACITY_MOMENT_AGE" in kernels.session.desc.compiler_options.defines:
             self._optimizer_prune = RadixSort(commands, kernels, raster.depth_sort)
@@ -76,15 +91,56 @@ class StructureDensifier(Densifier):
             thread_count=[self._capacity, 1, 1],
             **self._eta.kwargs(),
             max_splats=self._capacity)
+        if self._has_probes:
+            s = self._split_resources
+            self._dispatch(self._probe_k.init_probe_slots, "init_probe_slots",
+                thread_count=[self._capacity, 1, 1],
+                num_gaussians_counter=self._primitive.active_count.storage,
+                probe_slot=s.probe_slot.storage,
+                max_splats=self._capacity)
+            total_cells = self._capacity * 27
+            self._dispatch(self._probe_k.clear_probe_buffers, "clear_probe_buffers",
+                thread_count=[total_cells, 1, 1],
+                probe_seen_high=s.probe_seen_high.storage,
+                probe_lossgrad=s.probe_lossgrad.storage,
+                total_cells=total_cells)
 
     def accumulate_scores(self, structure_tensor: spy.Texture, camera: spy.Buffer,
                           pass_idx: int, opacity_threshold: float = 0.05,
-                          per_view_grad_thresh: float = 0.0) -> None:
+                          per_view_grad_thresh: float = 0.0, *,
+                          loss_gradient: spy.Texture | None = None,
+                          eta_high_threshold: float = 1.0,
+                          eta_low_threshold: float = 0.1,
+                          probe_radius: float = 1.0) -> None:
         """Fold this view's eta sample into the accumulators.
 
         Must run after the backward and before the statistics accumulation clears the screen
         gradient. The opacity/gradient gates matter: ungated, densification explodes.
         """
+        if self._has_probes and loss_gradient is not None:
+            s = self._split_resources
+            self._dispatch(self._probe_k.score_probes, "score_structure_aware_probes",
+                thread_count=[self._capacity, 1, 1],
+                gaussians=self._primitive.values.storage,
+                num_gaussians_counter=self._primitive.active_count.storage,
+                camera=camera,
+                structure_tensor=structure_tensor,
+                dL_dC_texture=loss_gradient,
+                tile_count_per_gaussian=self._raster_resources.tile_count_per_gaussian.storage,
+                grad_2d_x_iter=self._gradient_resources.screen_x.storage,
+                grad_2d_y_iter=self._gradient_resources.screen_y.storage,
+                **self._eta.kwargs(),
+                probe_slot=s.probe_slot.storage,
+                probe_seen_high=s.probe_seen_high.storage,
+                probe_lossgrad=s.probe_lossgrad.storage,
+                opacity_threshold=opacity_threshold,
+                per_view_grad_thresh=float(per_view_grad_thresh),
+                eta_high_threshold=float(eta_high_threshold),
+                eta_low_threshold=float(eta_low_threshold),
+                probe_radius=float(probe_radius),
+                pass_idx=int(pass_idx) & 0xFFFF,
+                max_splats=self._capacity)
+            return
         self._dispatch(self._k.score, "score_structure_aware",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
@@ -115,9 +171,8 @@ class StructureDensifier(Densifier):
             self._snapshot_count(primitive.active_count, r.pre_count)
             self._prepare_dispatch(r.pre_count)
 
-            # Decide: action + per-axis split factors; selected parents go to the scan scratch.
-            self._dispatch_indirect(k.decide_actions, "decide_actions_structure",
-                r.dispatch_args,
+            use_probes = self._has_probes and cfg.probe_splitting
+            decide_kwargs = dict(
                 densify_children_sum=split.children_sum.storage,
                 gaussians=primitive.values.storage,
                 num_gaussians_counter=primitive.active_count.storage,
@@ -145,11 +200,24 @@ class StructureDensifier(Densifier):
                 max_splats=capacity,
                 selected_parents=r.valid_mask.storage,
                 selected_count=selected_count.storage)
+            if use_probes:
+                self._dispatch_indirect(self._probe_k.decide_actions_probes, "decide_actions_structure_probes",
+                    r.dispatch_args,
+                    probe_slot=split.probe_slot.storage,
+                    probe_seen_high=split.probe_seen_high.storage,
+                    probe_lossgrad=split.probe_lossgrad.storage,
+                    probe_keep_bits=split.probe_keep_bits.storage,
+                    probe_split_ratio=float(cfg.probe_split_ratio),
+                    probe_loss_ratio=float(cfg.probe_loss_ratio),
+                    **decide_kwargs)
+            else:
+                self._dispatch_indirect(k.decide_actions, "decide_actions_structure",
+                    r.dispatch_args, **decide_kwargs)
 
             if cfg.optimizer_prune_fraction > 0.0:
                 self._record_optimizer_prune(cfg.optimizer_prune_fraction)
 
-            if cfg.rank_split_families:
+            if cfg.rank_split_families and not use_probes:
                 # The depth sort has finished and clears its own histogram on next use.
                 histogram = self._raster_resources.depth_sort.global_hist.storage
                 self._dispatch(k.clear_uint, "clear_family_histogram",
@@ -185,12 +253,18 @@ class StructureDensifier(Densifier):
                 selected_count=selected_count.storage,
                 ks_scale_power=float(cfg.ks_scale_power),
                 max_splats=capacity)
+            if use_probes:
+                split_kwargs["probe_keep_bits"] = split.probe_keep_bits.storage
+                split_kernel = self._probe_k.split_sh_probes if sh is not None else self._probe_k.split_probes
+            else:
+                split_kernel = k.split_sh if sh is not None else k.split
             if sh is not None:
                 split_kwargs.update(features_rest=sh.features_rest.storage,
                                     adam_rest=sh.adam_rest.storage,
                                     rest_floats=sh.rest_floats)
-            self._dispatch_indirect(k.split_sh if sh is not None else k.split,
-                "split_anisotropic", r.dispatch_args, **split_kwargs)
+            self._dispatch_indirect(split_kernel,
+                "split_anisotropic_probes" if use_probes else "split_anisotropic",
+                r.dispatch_args, **split_kwargs)
             self._snapshot_count(primitive.active_count, r.post_count)
 
             # Prune: the selected-parent scratch becomes the keep mask, then compact in place.
@@ -211,7 +285,7 @@ class StructureDensifier(Densifier):
                 gaussians=self._primitive.values.storage, adam_state=self._adam.state.storage,
                 action=r.actions.storage, visibility_count=r.visibility_count.storage,
                 pre_count=r.pre_count.storage, keys=sort.keys_lo.storage, ids=sort.values.storage,
-                capacity=self._capacity)
+                beta2=self._optimizer_beta2, capacity=self._capacity)
             keys, _, ids = sorter.sort(r.pre_count, key_bits=32)
             self._dispatch_indirect(self._apply_optimizer_prune, "apply_optimizer_prune", r.dispatch_args,
                 sorted_keys=keys.storage, sorted_ids=ids.storage, pre_count=r.pre_count.storage,
