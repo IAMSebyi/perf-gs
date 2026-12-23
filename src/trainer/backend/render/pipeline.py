@@ -349,6 +349,8 @@ class TrainingPipeline:
         if opacity_logits is not None:
             records["opacity"] = opacity_logits
         self.primitives.write(records)
+        if hasattr(self, "rasterizer") and self.rasterizer is not None:
+            self.rasterizer.invalidate_cluster_aabbs()
 
     def resize(self, max_splats: int, max_sort_pairs: int | None = None) -> None:
         """Re-allocate a render-only pipeline for ``max_splats``; contents are lost."""

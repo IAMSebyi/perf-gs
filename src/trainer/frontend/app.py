@@ -1176,6 +1176,7 @@ class TrainingLoop:
             outcome = self.runtime.densifier.run(
                 context.step_number, events, self.gaussian_count)
             self.gaussian_count = outcome.count
+            pipeline.rasterizer.invalidate_cluster_aabbs()
             self.runtime.reporter.report_densify(outcome)
 
         if events.opacity_reset:
@@ -1191,6 +1192,7 @@ class TrainingLoop:
             if step + 1 == self.image_prune_steps.stop:
                 stats = pipeline.removal_pruner.prune(self.args.final_splat_fraction)
                 self.gaussian_count = stats["final_count"]
+                pipeline.rasterizer.invalidate_cluster_aabbs()
                 self.runtime.reporter.report_densify(DensifyOutcome(step, self.gaussian_count, "image_prune", stats))
                 morton_due |= self.deferred_morton
                 mip_due |= pipeline.raster_config.mip_enabled
@@ -1207,6 +1209,7 @@ class TrainingLoop:
                 carry_eta=(self.densify_mode == DensificationMode.STRUCTURE_AWARE),
             )
             pipeline.densify_stats.clear()
+            pipeline.rasterizer.invalidate_cluster_aabbs()
 
             if pipeline.last_submit_id:
                 self.runtime.queue_limiter.record(pipeline.last_submit_id)

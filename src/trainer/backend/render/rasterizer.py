@@ -85,12 +85,19 @@ class Rasterizer(ComputePass):
         self.num_tiles_y = num_tiles_y
         self._capacity = capacity
         self._fast_forward = fast_forward
+        self._cluster_aabb_dirty = True
+        self._cluster_aabb_age = 0
+        self._cluster_aabb_refresh_every = 16
         self.camera_buffer = device.create_buffer(
             size=_CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
             label="camera_data",
         )
         self.sorted_values = sort.resources.values
+
+    def invalidate_cluster_aabbs(self) -> None:
+        """Mark cached cluster AABBs stale after any primitive mutation or reorder."""
+        self._cluster_aabb_dirty = True
 
     @property
     def num_tiles(self) -> int:
@@ -148,14 +155,19 @@ class Rasterizer(ComputePass):
         if config.cluster_cull:
             num_clusters = (capacity + CLUSTER_SIZE - 1) // CLUSTER_SIZE
             with self._marker_group("cluster_cull"):
-                self._dispatch(k.build_cluster_aabb, "build_cluster_aabb",
-                    thread_count=[num_clusters * CLUSTER_SIZE, 1, 1],
-                    gaussians=primitive.values.storage,
-                    num_gaussians_counter=primitive.active_count.storage,
-                    cluster_aabb_min=r.cluster_aabb_min.storage,
-                    cluster_aabb_max=r.cluster_aabb_max.storage,
-                    max_splats=capacity,
-                    num_clusters=num_clusters)
+                if self._cluster_aabb_dirty or self._cluster_aabb_age >= self._cluster_aabb_refresh_every:
+                    self._dispatch(k.build_cluster_aabb, "build_cluster_aabb",
+                        thread_count=[num_clusters * CLUSTER_SIZE, 1, 1],
+                        gaussians=primitive.values.storage,
+                        num_gaussians_counter=primitive.active_count.storage,
+                        cluster_aabb_min=r.cluster_aabb_min.storage,
+                        cluster_aabb_max=r.cluster_aabb_max.storage,
+                        max_splats=capacity,
+                        num_clusters=num_clusters)
+                    self._cluster_aabb_dirty = False
+                    self._cluster_aabb_age = 0
+                else:
+                    self._cluster_aabb_age += 1
                 self._dispatch(k.cull_clusters_frustum, "cull_clusters_frustum",
                     thread_count=[num_clusters, 1, 1],
                     cluster_aabb_min=r.cluster_aabb_min.storage,

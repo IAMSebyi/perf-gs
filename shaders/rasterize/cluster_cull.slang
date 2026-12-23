@@ -72,8 +72,12 @@ void buildClusterAABB(
     }
 
     if (t == 0) {
-        cluster_aabb_min[c] = float4(g_bmin[0], 0.0);
-        cluster_aabb_max[c] = float4(g_bmax[0], 0.0);
+        float3 bmin0 = g_bmin[0];
+        float3 bmax0 = g_bmax[0];
+        // Small conservative pad so cached AABBs stay valid between periodic rebuilds.
+        float3 pad = max(float3(0.05), (bmax0 - bmin0) * 0.02);
+        cluster_aabb_min[c] = float4(bmin0 - pad, 0.0);
+        cluster_aabb_max[c] = float4(bmax0 + pad, 0.0);
     }
 }
 
