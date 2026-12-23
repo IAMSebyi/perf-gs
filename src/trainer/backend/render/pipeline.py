@@ -203,6 +203,7 @@ class TrainingPipeline:
             sizes["ssim_window"] = 11 if self.loss_config.needs_ssim_maps else 3
             sizes["structure_probes"] = self._structure_probes
             sizes["fast_backward"] = self._fast_backward
+            sizes["fused_backward_adam"] = self._fused_backward_adam
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:

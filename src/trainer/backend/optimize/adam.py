@@ -224,10 +224,11 @@ class AdamOptimizer(ComputePass):
         Training steps never need it: projection and Adam reset what they consume.
         """
         for buffer in (*self._gradients.params.values(), *self._gradients.seeds.values()):
+            buf_len = int(buffer.shape[0])
             self._dispatch(self._k.clear_grad, "grad_clear",
-                thread_count=[self._capacity, 1, 1],
+                thread_count=[buf_len, 1, 1],
                 grad_buffer=buffer.storage,
-                max_splats=self._capacity)
+                max_splats=buf_len)
         if self._gradients.seed_aos is not None:
             count = self._capacity * 12
             self._dispatch(self._k.clear_uint, "seed_aos_clear",
