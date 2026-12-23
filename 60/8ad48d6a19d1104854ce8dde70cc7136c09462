@@ -1,0 +1,48 @@
+shaders/common/execution.slang
+  h_af746f1f05a814 8,10
+shaders/rasterize/tile_binned/backward_fast.slang
+  h_af746f1f05a814 1-341
+shaders/rasterize/tile_binned/backward_persplat.slang
+  h_af746f1f05a814 636,639-642,702-706
+shaders/rasterize/tile_binned/forward_fast.slang
+  h_af746f1f05a814 1-208
+shaders/rasterize/tile_binned/projection_backward.slang
+  h_af746f1f05a814 117-244
+src/trainer/backend/compute/execution.py
+  h_af746f1f05a814 5,7
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 179,468,519-523,533
+src/trainer/backend/optimize/adam.py
+  h_af746f1f05a814 148-153
+src/trainer/backend/render/backward.py
+  h_af746f1f05a814 28,34,50-57,66-67,74-81,96,120-121,129,185-213,224,227-258
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 147-157,178-187,197,220-221,244-245
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 47,60,81,249-276
+src/trainer/config/config.py
+  h_af746f1f05a814 28
+src/trainer/config/resolve.py
+  h_af746f1f05a814 91
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 165-167
+tests/test_backward_persplat.py
+  h_af746f1f05a814 60,68-70
+tests/test_cli_defaults.py
+  h_af746f1f05a814 81
+tests/test_fast_raster.py
+  h_af746f1f05a814 1-118
+tests/test_stbn.py
+  h_af746f1f05a814 271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "608ad48d6a19d1104854ce8dde70cc7136c09462",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
