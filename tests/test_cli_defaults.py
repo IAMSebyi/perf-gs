@@ -65,6 +65,7 @@ EXPECTED_DEFAULTS = {
     "opacity_entropy_window": 100,
     "opacity_entropy_stride": 2,
     "scale_reg_decoupled": 0.0,
+    "sparse_adam": False,
     "res_downscales": None,
     "res_downscale_until": None,
     "w_alpha": 0.0,
