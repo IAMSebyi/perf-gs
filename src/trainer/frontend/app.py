@@ -424,6 +424,7 @@ class TrainingApplication:
         )
         strength = getattr(self.args, "lens_strength", None)
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
+        self._pipeline.rasterizer.depth_scale = max(0.5, float(scene.extent) * 0.4)
         self._pipeline.mip_filter.set_cameras(
             [scene.colmapScene.images[i].camera for i in scene.train_indices])
 

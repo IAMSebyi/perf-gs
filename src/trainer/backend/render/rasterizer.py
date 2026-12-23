@@ -88,6 +88,7 @@ class Rasterizer(ComputePass):
         self._cluster_aabb_dirty = True
         self._cluster_aabb_age = 0
         self._cluster_aabb_refresh_every = 16
+        self.depth_scale: float = 2.0
         self.camera_buffer = device.create_buffer(
             size=_CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
@@ -204,7 +205,7 @@ class Rasterizer(ComputePass):
                     z_near=config.z_near_cull,
                     compact_box_mult=compact_box_mult,
                     depth_bits=depth_bits,
-                    depth_scale=2.0,
+                    depth_scale=self.depth_scale,
                     write_structure_data=write_struct,
                     max_sort_pairs=pairs.capacity,
                     max_splats=capacity,
