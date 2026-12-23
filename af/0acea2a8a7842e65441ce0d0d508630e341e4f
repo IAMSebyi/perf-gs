@@ -1,0 +1,19 @@
+shaders/densify/optimizer_prune.slang
+  s_3dbff85616a249::t_1134bf104ed1b8 24,36-38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "af0acea2a8a7842e65441ce0d0d508630e341e4f",
+  "prompts": {},
+  "sessions": {
+    "s_3dbff85616a249": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a319-3298-7761-8e93-2f750f8aa7a3",
+        "model": "unknown"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
