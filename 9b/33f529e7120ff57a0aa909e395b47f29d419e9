@@ -1,0 +1,133 @@
+tests/test_cli_defaults.py
+  s_3dbff85616a249::t_2cec847621bc2d 63,69-71,78
+  s_3dbff85616a249::t_b54e4fbf2b93d5 64
+shaders/losses/ssim_loss3.slang
+  s_3dbff85616a249::t_5a06f5f74b7aa6 1-126,130-131
+  s_3dbff85616a249::t_947aa03b1a5bbd 127-129
+src/trainer/backend/render/backward.py
+  s_3dbff85616a249::t_0a5b96f49e8bf2 108-110
+  s_3dbff85616a249::t_b6760cd3977dc5 97-98
+src/trainer/config/validation.py
+  s_3dbff85616a249::t_3f0220911b336c 39-42
+  s_3dbff85616a249::t_b54e4fbf2b93d5 37-38
+  s_3dbff85616a249::t_f61af3576e0a31 33-36
+shaders/densify/optimizer_prune.slang
+  s_3dbff85616a249::t_77fd1f6fa15115 55,64-67
+  s_3dbff85616a249::t_3f0220911b336c 1-54,56-61,68
+  s_3dbff85616a249::t_b28efac98e9b27 62-63
+src/trainer/backend/memory/buffers.py
+  s_3dbff85616a249::t_947aa03b1a5bbd 191-193,457,494-496
+  s_3dbff85616a249::t_77fd1f6fa15115 249,561
+src/trainer/backend/optimize/adam.py
+  s_3dbff85616a249::t_b6760cd3977dc5 60-61,90,106
+tests/test_resource_modes.py
+  s_3dbff85616a249::t_77fd1f6fa15115 50-58
+shaders/primitives/gaussian/types.slang
+  s_3dbff85616a249::t_3f0220911b336c 58-60,88-90,97-99,111-113
+src/trainer/config/resolve.py
+  s_3dbff85616a249::t_f61af3576e0a31 86-87
+  s_3dbff85616a249::t_90ec7101cce56a 88
+  s_3dbff85616a249::t_3f0220911b336c 47,115
+  s_3dbff85616a249::t_b54e4fbf2b93d5 166-167,170-171
+src/trainer/frontend/evaluation/run_report.py
+  s_3dbff85616a249::t_d696b2fe97efee 291,314
+shaders/rasterize/tile_binned/bin_count.slang
+  s_3dbff85616a249::t_f61af3576e0a31 42,98
+shaders/rasterize/tile_binned/splat_tiles.slang
+  s_3dbff85616a249::t_f61af3576e0a31 26,29
+  s_3dbff85616a249::t_90ec7101cce56a 48-58
+docs/instantgs-implementation-plan.md
+  s_3dbff85616a249::t_582c211afd0064 39,53-60,78-79,83-84
+  s_3dbff85616a249::t_22bd84418fcad6 80,86-94,105
+  s_3dbff85616a249::t_8cbaf2fd35e2e1 46,49
+  s_3dbff85616a249::t_fdf81a88e35e66 20-25
+  s_3dbff85616a249::t_a2a14385049280 1-19,26-38,40-45,47-48,50-52,61-64
+  s_3dbff85616a249::t_0a24fb9d98dc86 65-76,81,85,95-104
+  s_3dbff85616a249::t_40d58df87f8a27 77,82
+src/trainer/frontend/factory.py
+  s_3dbff85616a249::t_3f0220911b336c 36-37
+shaders/optimizers/adam.slang
+  s_3dbff85616a249::t_3f0220911b336c 117-118,138-142
+tests/test_ssim_loss.py
+  s_3dbff85616a249::t_b54e4fbf2b93d5 184-203
+  s_3dbff85616a249::t_947aa03b1a5bbd 51,90-91,124-126,134-135,151-152,157-159,164-165
+  s_3dbff85616a249::t_77fd1f6fa15115 21-22,166-183
+  s_3dbff85616a249::t_520b5814f17920 32-33,42,54,123,136
+tests/test_structure_densify.py
+  s_3dbff85616a249::t_77fd1f6fa15115 147-149,164-169
+  s_3dbff85616a249::t_a81c2ad936d61c 20,121-146,150-163,170-171
+tests/test_cluster_cull.py
+  s_3dbff85616a249::t_9bb38bdbd30b91 87-118,146-147
+  s_3dbff85616a249::t_0a5b96f49e8bf2 20-21
+  s_3dbff85616a249::t_6b7a887ccb1759 23,119-145
+shaders/rasterize/tile_binned/backward_persplat.slang
+  s_3dbff85616a249::t_b6760cd3977dc5 177,469,529,802
+src/trainer/backend/densify/statistics.py
+  s_3dbff85616a249::t_b6760cd3977dc5 54,57-58,67-68
+src/trainer/backend/render/pipeline.py
+  s_3dbff85616a249::t_b6760cd3977dc5 336-337,354,366-368,383,385,402,410,413-414
+  s_3dbff85616a249::t_b54e4fbf2b93d5 165
+  s_3dbff85616a249::t_947aa03b1a5bbd 68,76
+  s_3dbff85616a249::t_f61af3576e0a31 325-329,393
+src/trainer/backend/densify/structure_densifier.py
+  s_3dbff85616a249::t_77fd1f6fa15115 112,218-219,229-230,245
+  s_3dbff85616a249::t_3f0220911b336c 11,67-71,149-151,204-217,220
+src/trainer/frontend/cli.py
+  s_3dbff85616a249::t_f61af3576e0a31 135-136,145-148
+  s_3dbff85616a249::t_3f0220911b336c 178-180
+  s_3dbff85616a249::t_90ec7101cce56a 149-150
+  s_3dbff85616a249::t_b54e4fbf2b93d5 137-138
+src/trainer/config/config.py
+  s_3dbff85616a249::t_3f0220911b336c 167,244
+  s_3dbff85616a249::t_b54e4fbf2b93d5 65-69
+  s_3dbff85616a249::t_90ec7101cce56a 27
+  s_3dbff85616a249::t_f61af3576e0a31 24-26,64
+src/trainer/frontend/app.py
+  s_3dbff85616a249::t_b54e4fbf2b93d5 447
+  s_3dbff85616a249::t_78bdfda6f25015 448
+  s_3dbff85616a249::t_d696b2fe97efee 142,152,156,160,168,744
+src/trainer/backend/render/losses.py
+  s_3dbff85616a249::t_78bdfda6f25015 49-50
+  s_3dbff85616a249::t_5a06f5f74b7aa6 27,32-33,52-58
+  s_3dbff85616a249::t_b54e4fbf2b93d5 43,51
+  s_3dbff85616a249::t_b6760cd3977dc5 44,46-48
+src/trainer/backend/optimize/regularization.py
+  s_3dbff85616a249::t_b6760cd3977dc5 30,44-45
+shaders/rasterize/tile_binned/bin_emit.slang
+  s_3dbff85616a249::t_f61af3576e0a31 25,46
+  s_3dbff85616a249::t_90ec7101cce56a 54-97
+src/trainer/frontend/profiling/stage_timing.py
+  s_3dbff85616a249::t_0a5b96f49e8bf2 28
+  s_3dbff85616a249::t_5a06f5f74b7aa6 36
+src/trainer/backend/render/ppisp.py
+  s_3dbff85616a249::t_b6760cd3977dc5 39-41
+src/trainer/backend/render/rasterizer.py
+  s_3dbff85616a249::t_90ec7101cce56a 41,199,210-214
+  s_3dbff85616a249::t_b6760cd3977dc5 75,91-92,95-98
+  s_3dbff85616a249::t_f61af3576e0a31 106-107,161,208
+tests/test_config_validation.py
+  s_3dbff85616a249::t_b54e4fbf2b93d5 45-46
+  s_3dbff85616a249::t_520b5814f17920 42-44
+  s_3dbff85616a249::t_947aa03b1a5bbd 47-49
+shaders/densify/accumulate_iter.slang
+  s_3dbff85616a249::t_b6760cd3977dc5 21,40
+scripts/running/instantgs_ablation.py
+  s_3dbff85616a249::t_d696b2fe97efee 12,33-34,45,71-75,77-80
+  s_3dbff85616a249::t_d5005e2febfe6f 1-11,13-32,35-44,46-70,76,81-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9b33f529e7120ff57a0aa909e395b47f29d419e9",
+  "prompts": {},
+  "sessions": {
+    "s_3dbff85616a249": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a319-3298-7761-8e93-2f750f8aa7a3",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
