@@ -1,0 +1,28 @@
+shaders/optimizers/accum_batch_grads.slang
+  h_af746f1f05a814 1-317
+shaders/optimizers/ema_tail.slang
+  h_af746f1f05a814 1-64
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 470,519-520,603
+src/trainer/backend/optimize/adam.py
+  h_af746f1f05a814 40-41,67-68,73-75,93,121,220-273
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 73-74,86,119,186,216-223,235,504-545
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 144-147,152-155
+src/trainer/frontend/factory.py
+  h_af746f1f05a814 91-92,112
+tests/test_cli_defaults.py
+  h_af746f1f05a814 69-70,73-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d85b2c8e7df07f22382642477b961cf42ebccc35",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
