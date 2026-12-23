@@ -89,6 +89,7 @@ class Rasterizer(ComputePass):
         self._cluster_aabb_age = 0
         self._cluster_aabb_refresh_every = 16
         self.depth_scale: float = 2.0
+        self.last_used_fused_binning: bool = False
         self.camera_buffer = device.create_buffer(
             size=_CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
@@ -129,6 +130,7 @@ class Rasterizer(ComputePass):
 
         tile_bits = max(1, (num_tiles - 1).bit_length())
         use_fused_binning = (config.fused_binning and tile_bits <= 24)
+        self.last_used_fused_binning = use_fused_binning
         pairs = self._sort.resources
         pair_count = self._scan.resources.total
         args = r.depth_sort.dispatch_args
@@ -198,6 +200,7 @@ class Rasterizer(ComputePass):
                     pair_total=pair_count.storage,
                     tile_keys=pairs.keys_lo.storage,
                     values=pairs.values.storage,
+                    active_bits=r.tile_count_by_depth.storage,
                     cluster_visible=r.cluster_visible.storage,
                     filter_3D=primitive.filter_3d.storage,
                     mip_enabled=1 if config.mip_enabled else 0,
@@ -207,6 +210,7 @@ class Rasterizer(ComputePass):
                     depth_bits=depth_bits,
                     depth_scale=self.depth_scale,
                     write_structure_data=write_struct,
+                    emit_active_bits=1,
                     max_sort_pairs=pairs.capacity,
                     max_splats=capacity,
                 )

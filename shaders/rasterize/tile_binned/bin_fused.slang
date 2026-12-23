@@ -14,6 +14,7 @@
 
 groupshared uint gs_warp_total[8];  // ceil(256 / 32)
 groupshared uint gs_block_base;
+groupshared uint gs_act_word[8];    // 256 splats = 8 contiguous uint32 bitmask words
 
 uint reserveBlockPairs(uint tid, uint count, RWStructuredBuffer<uint> pair_total)
 {
@@ -101,6 +102,7 @@ void binProjectEmit(
     RWStructuredBuffer<uint> pair_total,
     RWStructuredBuffer<uint> tile_keys,
     RWStructuredBuffer<uint> values,
+    RWStructuredBuffer<uint> active_bits,
     StructuredBuffer<uint> cluster_visible,
     StructuredBuffer<float> filter_3D,
     uniform uint mip_enabled,
@@ -110,10 +112,16 @@ void binProjectEmit(
     uniform uint depth_bits,
     uniform float depth_scale,
     uniform uint write_structure_data,
+    uniform uint emit_active_bits,
     uniform uint max_sort_pairs,
     uniform uint max_splats)
 {
     uint gid = dtid.x;
+    uint tid = gtid.x;
+    if (emit_active_bits != 0u && tid < 8u)
+        gs_act_word[tid] = 0u;
+    if (emit_active_bits != 0u)
+        GroupMemoryBarrierWithGroupSync();
     uint live = min(num_gaussians_counter[0], max_splats);
     uint count = 0u;
     float depth_vs = 0.0;
@@ -163,7 +171,16 @@ void binProjectEmit(
         }
     }
 
-    uint off = reserveBlockPairs(gtid.x, count, pair_total);
+    if (emit_active_bits != 0u && count > 0u)
+        InterlockedOr(gs_act_word[tid >> 5u], 1u << (tid & 31u));
+    uint off = reserveBlockPairs(tid, count, pair_total);
+    if (emit_active_bits != 0u && tid < 8u)
+    {
+        uint word_idx = ((gid - tid) >> 5u) + tid;
+        uint bit_words = (max_splats + 31u) >> 5u;
+        if (word_idx < bit_words)
+            active_bits[word_idx] = gs_act_word[tid];
+    }
     if (count == 0u) return;
 
     uint tiles_x = (uint(camera[0].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
@@ -186,6 +203,7 @@ void binProjectEmitSH(
     RWStructuredBuffer<uint> pair_total,
     RWStructuredBuffer<uint> tile_keys,
     RWStructuredBuffer<uint> values,
+    RWStructuredBuffer<uint> active_bits,
     StructuredBuffer<uint> cluster_visible,
     StructuredBuffer<float> filter_3D,
     uniform uint active_sh_degree,
@@ -197,10 +215,16 @@ void binProjectEmitSH(
     uniform uint depth_bits,
     uniform float depth_scale,
     uniform uint write_structure_data,
+    uniform uint emit_active_bits,
     uniform uint max_sort_pairs,
     uniform uint max_splats)
 {
     uint gid = dtid.x;
+    uint tid = gtid.x;
+    if (emit_active_bits != 0u && tid < 8u)
+        gs_act_word[tid] = 0u;
+    if (emit_active_bits != 0u)
+        GroupMemoryBarrierWithGroupSync();
     uint live = min(num_gaussians_counter[0], max_splats);
     uint count = 0u;
     float depth_vs = 0.0;
@@ -265,7 +289,16 @@ void binProjectEmitSH(
         }
     }
 
-    uint off = reserveBlockPairs(gtid.x, count, pair_total);
+    if (emit_active_bits != 0u && count > 0u)
+        InterlockedOr(gs_act_word[tid >> 5u], 1u << (tid & 31u));
+    uint off = reserveBlockPairs(tid, count, pair_total);
+    if (emit_active_bits != 0u && tid < 8u)
+    {
+        uint word_idx = ((gid - tid) >> 5u) + tid;
+        uint bit_words = (max_splats + 31u) >> 5u;
+        if (word_idx < bit_words)
+            active_bits[word_idx] = gs_act_word[tid];
+    }
     if (count == 0u) return;
 
     uint tiles_x = (uint(camera[0].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;

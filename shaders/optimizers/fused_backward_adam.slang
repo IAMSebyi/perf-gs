@@ -46,6 +46,7 @@ struct FusedAdamConfig
     uint  max_splats;
     uint  step;
     uint  sparse_adam;
+    uint  use_active_bits;
 };
 
 float fused_adam_scalar(
@@ -332,12 +333,14 @@ void fusedBackwardStepAdam(
     RWStructuredBuffer<uint> visibility_count_accum,
     RWStructuredBuffer<fixed_t> blend_weight_accum,
     StructuredBuffer<uint> cluster_visible,
+    StructuredBuffer<uint> active_bits,
     uniform FusedAdamConfig cfg)
 {
     uint gid = dtid.x;
     uint live = min(num_gaussians_counter[0], cfg.max_splats);
     if (gid >= live) return;
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
+    if (cfg.use_active_bits != 0u && ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) == 0u) return;
 
     Gaussian3D g, grads;
     float3 g_color;
@@ -366,12 +369,14 @@ void fusedBackwardStepAdamSH(
     RWStructuredBuffer<uint> visibility_count_accum,
     RWStructuredBuffer<fixed_t> blend_weight_accum,
     StructuredBuffer<uint> cluster_visible,
+    StructuredBuffer<uint> active_bits,
     uniform FusedAdamConfig cfg)
 {
     uint gid = dtid.x;
     uint live = min(num_gaussians_counter[0], cfg.max_splats);
     if (gid >= live) return;
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
+    if (cfg.use_active_bits != 0u && ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) == 0u) return;
 
     Gaussian3D g, grads;
     float3 g_color;

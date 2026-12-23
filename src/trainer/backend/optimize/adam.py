@@ -133,6 +133,8 @@ class AdamOptimizer(ComputePass):
         pixels_per_step: float,
         opacity_entropy_weight: float,
         scale_reg_decoupled: float,
+        active_bits=None,
+        use_active_bits: bool = False,
     ) -> None:
         """Fused projectionBackwardAoS + shBackward + accumulateIter + adamStep + adamStepRest."""
         assert self._gradients.seed_aos is not None
@@ -181,6 +183,7 @@ class AdamOptimizer(ComputePass):
             "max_splats": int(self._capacity),
             "step": int(self.step_count),
             "sparse_adam": 1 if cfg.sparse_adam else 0,
+            "use_active_bits": 1 if (use_active_bits and cfg.sparse_adam and active_bits is not None) else 0,
         }
         common = dict(
             gaussians=self._primitive.values.storage,
@@ -193,6 +196,7 @@ class AdamOptimizer(ComputePass):
             visibility_count_accum=densification.visibility_count.storage,
             blend_weight_accum=densification.blend_weight.storage,
             cluster_visible=self._cluster_visible.storage,
+            active_bits=(active_bits.storage if active_bits is not None else self._cluster_visible.storage),
             cfg=fused_cfg,
         )
         with self._marker_group("fused_backward_adam"):
