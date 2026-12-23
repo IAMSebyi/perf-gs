@@ -1,0 +1,14 @@
+tests/test_cli_defaults.py
+  h_af746f1f05a814 68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "22da63447b9bacf5dce928e56f5cea1383ff5307",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
