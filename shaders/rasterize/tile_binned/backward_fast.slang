@@ -12,7 +12,8 @@
 #include "checkpoint.slang"
 #include "common/execution.slang"
 
-static const uint NUM_WARPS = TILE_AREA / RASTER_BUCKET_SIZE;
+// 2 warps/wg (64 threads) cuts workgroup barrier tail-stall and improves occupancy vs 4 warps/wg.
+static const uint NUM_WARPS = 2u;
 static const uint PAIRS_PER_LANE = TILE_AREA / (RASTER_BUCKET_SIZE * 2u);  // 1 on 8x8, 2 on 16x8
 static const uint ROWS_PER_LANE = PAIRS_PER_LANE * 2u;
 static const uint SEED_AOS_STRIDE = 12u;
@@ -44,11 +45,9 @@ struct FastSlot
 
 groupshared FastSlot gs_slots[NUM_WARPS][RASTER_BUCKET_SIZE];
 
-[shader("compute")]
-[numthreads(TILE_AREA, 1, 1)]
-void backwardRasterizeFast(
-    uint3 gid: SV_GroupID,
-    uint3 gtid: SV_GroupThreadID,
+void _backwardRasterizeFastImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
+    uint3 gid,
+    uint3 gtid,
     StructuredBuffer<BlendData> blend_data,
     StructuredBuffer<uint> tile_start,
     StructuredBuffer<uint> tile_end,
@@ -63,9 +62,9 @@ void backwardRasterizeFast(
     RWTexture2D<float4> dL_dC_texture,
     // 12 floats/splat AoS: [0..1] mean2d, [2..4] conic, [5] amp, [6..8] color, [9..10] abs, [11] bw
     RWStructuredBuffer<float> seed_aos,
-    uniform uint track_blend_weight,
-    uniform float blend_weight_scale,
-    uniform uint track_screen_grad)
+    uint track_blend_weight,
+    float blend_weight_scale,
+    uint track_screen_grad)
 {
     uint tid = gtid.x;
     uint lane = WaveGetLaneIndex() % RASTER_BUCKET_SIZE;
@@ -287,7 +286,7 @@ void backwardRasterizeFast(
             cg_sum += float(aT.x * dlp_g[p].x + aT.y * dlp_g[p].y);
             cb_sum += float(aT.x * dlp_b[p].x + aT.y * dlp_b[p].y);
 
-            if (track_screen_grad != 0u)
+            if (TRACK_SG && track_screen_grad != 0u)
             {
                 float dpy0 = fr0 - dy_b;
                 float dpy1 = fr1 - dy_b;
@@ -296,7 +295,7 @@ void backwardRasterizeFast(
                 ay_lane += abs(w0) * abs(conic.y * dpx + conic.z * dpy0)
                          + abs(w1) * abs(conic.y * dpx + conic.z * dpy1);
             }
-            if (track_blend_weight != 0u)
+            if (TRACK_BW && track_blend_weight != 0u)
                 bw_lane += float(aT.x + aT.y);
         }
 
@@ -310,11 +309,12 @@ void backwardRasterizeFast(
         float sum_r = WaveActiveSum(cr_sum);
         float sum_g = WaveActiveSum(cg_sum);
         float sum_b = WaveActiveSum(cb_sum);
-        float sum_ax = (track_screen_grad != 0u) ? WaveActiveSum(ax_lane) : 0.0;
-        float sum_ay = (track_screen_grad != 0u) ? WaveActiveSum(ay_lane) : 0.0;
-        float sum_bw = (track_blend_weight != 0u) ? WaveActiveSum(bw_lane) : 0.0;
+        float sum_ax = (TRACK_SG && track_screen_grad != 0u) ? WaveActiveSum(ax_lane) : 0.0;
+        float sum_ay = (TRACK_SG && track_screen_grad != 0u) ? WaveActiveSum(ay_lane) : 0.0;
+        float sum_bw = (TRACK_BW && track_blend_weight != 0u) ? WaveActiveSum(bw_lane) : 0.0;
 
-        if (lane < SEED_AOS_STRIDE)
+        uint emit_lanes = (TRACK_BW ? 12u : (TRACK_SG ? 11u : 9u));
+        if (lane < emit_lanes)
         {
             float s_dx = m10 - dx_b * m00;
             float s_dy = m01 - dy_b * m00;
@@ -330,12 +330,46 @@ void backwardRasterizeFast(
             case 6u:  out_val = sum_r * (SH_C0 * GRAD_UNSCALE); break;
             case 7u:  out_val = sum_g * (SH_C0 * GRAD_UNSCALE); break;
             case 8u:  out_val = sum_b * (SH_C0 * GRAD_UNSCALE); break;
-            case 9u:  out_val = (track_screen_grad != 0u) ? (sum_ax * GRAD_UNSCALE) : 0.0; break;
-            case 10u: out_val = (track_screen_grad != 0u) ? (sum_ay * GRAD_UNSCALE) : 0.0; break;
-            case 11u: out_val = (track_blend_weight != 0u) ? (sum_bw * BW_UNSCALE * blend_weight_scale) : 0.0; break;
+            case 9u:  out_val = (TRACK_SG && track_screen_grad != 0u) ? (sum_ax * GRAD_UNSCALE) : 0.0; break;
+            case 10u: out_val = (TRACK_SG && track_screen_grad != 0u) ? (sum_ay * GRAD_UNSCALE) : 0.0; break;
+            case 11u: out_val = (TRACK_BW && track_blend_weight != 0u) ? (sum_bw * BW_UNSCALE * blend_weight_scale) : 0.0; break;
             }
             if (out_val != 0.0)
                 InterlockedAdd(seed_aos[fs.gid * SEED_AOS_STRIDE + lane], out_val);
         }
     }
 }
+
+#define DEFINE_FAST_BWD_ENTRY(NAME, TSG, TBW)                                           \
+[shader("compute")]                                                                     \
+[numthreads(RASTER_BUCKET_SIZE * NUM_WARPS, 1, 1)]                                     \
+void NAME(                                                                              \
+    uint3 gid: SV_GroupID,                                                              \
+    uint3 gtid: SV_GroupThreadID,                                                       \
+    StructuredBuffer<BlendData> blend_data,                                             \
+    StructuredBuffer<uint> tile_start,                                                  \
+    StructuredBuffer<uint> tile_end,                                                    \
+    StructuredBuffer<uint> sorted_gaussian_ids,                                         \
+    StructuredBuffer<uint> bucket_offsets,                                              \
+    StructuredBuffer<uint2> live_buckets,                                               \
+    StructuredBuffer<uint> live_bucket_total,                                           \
+    StructuredBuffer<uint2> raster_checkpoints,                                         \
+    StructuredBuffer<CameraData> camera,                                                \
+    RWTexture2D<float4> output_image,                                                   \
+    RWTexture2D<uint> gaussian_count_per_pixel,                                         \
+    RWTexture2D<float4> dL_dC_texture,                                                  \
+    RWStructuredBuffer<float> seed_aos,                                                 \
+    uniform uint track_blend_weight,                                                    \
+    uniform float blend_weight_scale,                                                   \
+    uniform uint track_screen_grad)                                                     \
+{                                                                                       \
+    _backwardRasterizeFastImpl<TSG, TBW>(                                               \
+        gid, gtid, blend_data, tile_start, tile_end, sorted_gaussian_ids,               \
+        bucket_offsets, live_buckets, live_bucket_total, raster_checkpoints,            \
+        camera, output_image, gaussian_count_per_pixel, dL_dC_texture, seed_aos,        \
+        track_blend_weight, blend_weight_scale, track_screen_grad);                     \
+}
+
+DEFINE_FAST_BWD_ENTRY(backwardRasterizeFast,        true,  true)
+DEFINE_FAST_BWD_ENTRY(backwardRasterizeFastSG,      true,  false)
+DEFINE_FAST_BWD_ENTRY(backwardRasterizeFastNoTrack, false, false)

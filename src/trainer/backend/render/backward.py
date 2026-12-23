@@ -50,8 +50,10 @@ class RasterBackward(ComputePass):
     FAST_KERNELS = {
         "tile_max_processed": (_LIVE_BUCKETS, "tileMaxProcessed"),
         "scatter_live_buckets": (_LIVE_BUCKETS, "scatterLiveBuckets"),
-        "bucket_prepare_dispatch": (_LIVE_BUCKETS, "prepareBucketDispatchArgs"),
+        "bucket_prepare_dispatch": (_LIVE_BUCKETS, "prepareBucketDispatchArgsFast"),
         "backward_fast": (_FAST_BACKWARD, "backwardRasterizeFast"),
+        "backward_fast_sg": (_FAST_BACKWARD, "backwardRasterizeFastSG"),
+        "backward_fast_notrack": (_FAST_BACKWARD, "backwardRasterizeFastNoTrack"),
         "projection_backward_aos": ("rasterize/tile_binned/projection_backward.slang",
                                     "projectionBackwardAoS"),
     }
@@ -202,7 +204,13 @@ class RasterBackward(ComputePass):
                     dispatch_args=live.dispatch_args.storage,
                     max_buckets=max_raster_buckets(self._max_sort_pairs, num_tiles))
             if self.fast_backward:
-                self._dispatch_indirect(k.backward_fast, "backward_fast",
+                if tracking["track_blend_weight"]:
+                    fast_k, fast_label = k.backward_fast, "backward_fast"
+                elif tracking["track_screen_grad"]:
+                    fast_k, fast_label = k.backward_fast_sg, "backward_fast_sg"
+                else:
+                    fast_k, fast_label = k.backward_fast_notrack, "backward_fast_notrack"
+                self._dispatch_indirect(fast_k, fast_label,
                     args_buf=live.dispatch_args,
                     blend_data=r.blend_data.storage,
                     tile_start=r.tile_start.storage,

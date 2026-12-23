@@ -108,7 +108,8 @@ def test_fast_forward_and_backward_match_reference_odd_dims() -> None:
 
     img_ref, cnt_ref, grad_ref = outputs[False]
     img_fast, cnt_fast, grad_fast = outputs[True]
-    assert np.abs(img_ref - img_fast).max() < 5e-4
+    # half2 exp2 in forward_fast adds ~5e-4 max error (~0.13 of an 8-bit code value).
+    assert np.abs(img_ref - img_fast).max() < 1e-3, f"max_abs={np.abs(img_ref - img_fast).max()}"
     assert np.array_equal(cnt_ref, cnt_fast)
     for name, ref in grad_ref.items():
         got = grad_fast[name]
@@ -116,3 +117,51 @@ def test_fast_forward_and_backward_match_reference_odd_dims() -> None:
         cos = float(np.dot(ref, got) / max(np.linalg.norm(ref) * np.linalg.norm(got), 1e-12))
         assert cos > 0.9999, f"{name}: cos={cos}"
         assert rel_l2 < 1e-2, f"{name}: rel_l2={rel_l2}"
+
+
+def test_fast_backward_specialized_variants_match_reference() -> None:
+    dev = create_device(backend="vulkan", defines={"COMPOSITOR_HARDNESS_ONE": "1"})
+    if not (dev.has_feature(spy.Feature.atomic_float) and dev.has_feature(spy.Feature.half)):
+        return
+    width, height, count = 61, 45, 48
+    params, target, cam = _scene_and_camera(width, height, count)
+    fmt = fixed_point_format(dev)
+    for track_sg in (True, False):
+        ctx = IterationContextualVariables(
+            hardness_value=1.0,
+            sh_degree=0,
+            densification_variables=DensificationProperties(
+                track_blend_weight=False,
+                track_screen_grad=track_sg,
+            ),
+        )
+        outs = {}
+        for fast in (False, True):
+            pipeline = TrainingPipeline(
+                dev, width, height, max_splats=64, max_sort_pairs=4096,
+                raster_config=RasterConfig(mip_enabled=False, fast_backward=fast, cluster_cull=False),
+                loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0, l2_weight=2.0),
+                appearance_config=AppearanceConfig(sh_degree=0),
+                densify_mode=DensificationMode.NONE,
+            )
+            pipeline.set_gaussians(*params)
+            packed = pipeline.targets.pack(target)
+            pipeline.targets.upload(packed)
+            pipeline.targets.select(packed)
+            pipeline.optimizer.zero_grad()
+            pipeline.densify_stats.clear()
+            with pipeline.commands.recording("parity_spec"):
+                pipeline.record_forward(cam, ctx)
+                pipeline.record_loss(ctx)
+                pipeline.backward.record(ctx, pipeline._stbn_kwargs(ctx))
+            pipeline.runtime.wait_for_idle()
+            outs[fast] = {
+                k: buf.to_numpy().view(fmt.dtype)[:count].astype(np.float64) / fmt.scale
+                for k, buf in pipeline.buffers.gradients.params.items()
+            }
+        for name, ref in outs[False].items():
+            got = outs[True][name]
+            rel_l2 = np.linalg.norm(ref - got) / max(np.linalg.norm(ref), 1e-8)
+            cos = float(np.dot(ref, got) / max(np.linalg.norm(ref) * np.linalg.norm(got), 1e-12))
+            assert cos > 0.9999, f"sg={track_sg} {name}: cos={cos}"
+            assert rel_l2 < 1e-2, f"sg={track_sg} {name}: rel_l2={rel_l2}"
