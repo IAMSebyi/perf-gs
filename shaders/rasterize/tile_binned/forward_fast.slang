@@ -15,6 +15,7 @@
 
 static const uint FWD_TILES_PER_GROUP = 4u;
 static const uint FWD_PIXELS_PER_LANE = TILE_AREA / RASTER_BUCKET_SIZE;  // 2 on 8x8, 4 on 16x8
+static const uint FWD_PAIRS_PER_LANE = FWD_PIXELS_PER_LANE / 2u;
 
 static const float FWD_T_EARLY_BREAK = 1e-4;
 static const float FWD_ALPHA_MAX = 0.99;
@@ -170,26 +171,41 @@ void forwardRasterizeFast(
             uint local_index = bucket_begin + s;
 
             bool new_lane_active = false;
+            const half2 h_zero = half2(half(0.0));
             [unroll]
-            for (uint r = 0u; r < FWD_PIXELS_PER_LANE; ++r)
+            for (uint p = 0u; p < FWD_PAIRS_PER_LANE; ++p)
             {
-                if (active[r])
+                uint r0 = p * 2u;
+                uint r1 = r0 + 1u;
+                half2 hp = half2(half(pow_p[r0]), half(pow_p[r1]));
+                half2 ha = exp2(min(hp, h_zero));
+                if (active[r0] && pow_p[r0] >= FWD_MIN_ALPHA_LOG2)
                 {
-                    if (pow_p[r] >= FWD_MIN_ALPHA_LOG2)
+                    float alpha = (pow_p[r0] >= FWD_MAX_ALPHA_LOG2)
+                        ? FWD_ALPHA_MAX : float(ha.x);
+                    if (alpha >= FWD_ALPHA_MIN)
                     {
-                        float alpha = (pow_p[r] >= FWD_MAX_ALPHA_LOG2)
-                            ? FWD_ALPHA_MAX : exp2(pow_p[r]);
-                        if (alpha >= FWD_ALPHA_MIN)
-                        {
-                            float w = alpha * T[r];
-                            C[r] += col_rgb * w;
-                            T[r] *= (1.0 - alpha);
-                            processed[r] = local_index + 1u;
-                            active[r] = (T[r] >= FWD_T_EARLY_BREAK);
-                        }
+                        float w = alpha * T[r0];
+                        C[r0] += col_rgb * w;
+                        T[r0] *= (1.0 - alpha);
+                        processed[r0] = local_index + 1u;
+                        active[r0] = (T[r0] >= FWD_T_EARLY_BREAK);
                     }
-                    new_lane_active = new_lane_active || active[r];
                 }
+                if (active[r1] && pow_p[r1] >= FWD_MIN_ALPHA_LOG2)
+                {
+                    float alpha = (pow_p[r1] >= FWD_MAX_ALPHA_LOG2)
+                        ? FWD_ALPHA_MAX : float(ha.y);
+                    if (alpha >= FWD_ALPHA_MIN)
+                    {
+                        float w = alpha * T[r1];
+                        C[r1] += col_rgb * w;
+                        T[r1] *= (1.0 - alpha);
+                        processed[r1] = local_index + 1u;
+                        active[r1] = (T[r1] >= FWD_T_EARLY_BREAK);
+                    }
+                }
+                new_lane_active = new_lane_active || active[r0] || active[r1];
             }
             lane_active = new_lane_active;
             if (!WaveActiveAnyTrue(lane_active))
