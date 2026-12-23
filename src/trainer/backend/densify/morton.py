@@ -42,6 +42,7 @@ class MortonReorder(ComputePass):
     KERNELS = {
         "snapshot_count": ("densify/densify_dispatch.slang", "snapshotCount"),
         "encode": (_MORTON, "mortonEncode"),
+        "encode30": (_MORTON, "mortonEncode30"),
         "scatter_gaussian": (_MORTON, "mortonScatterGaussian"),
         "scatter_adam": (_MORTON, "mortonScatterAdam"),
         "scatter_features": (_MORTON, "mortonScatterFeatures"),
@@ -83,17 +84,16 @@ class MortonReorder(ComputePass):
                 thread_count=[1, 1, 1],
                 src=primitive.active_count.storage,
                 dst=count.storage)
-            self._dispatch(k.encode, "morton_encode",
+            self._dispatch(k.encode30, "morton_encode30",
                 thread_count=[capacity, 1, 1],
                 gaussians=primitive.values.storage,
                 count_buf=count.storage,
                 keys_lo=pairs.keys_lo.storage,
-                keys_hi=pairs.keys_hi.storage,
                 values=pairs.values.storage,
                 world_min=spy.math.float3(*world_min.tolist()),
                 inv_extent=spy.math.float3(*inv_extent.tolist()),
                 max_splats=capacity)
-            _, _, order = self._sort.sort(count)
+            _, _, order = self._sort.sort(count, key_bits=30)
 
             self._dispatch(k.scatter_gaussian, "morton_scatter_gaussian",
                 thread_count=[capacity, 1, 1],
