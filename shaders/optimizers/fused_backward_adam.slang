@@ -90,38 +90,39 @@ float fused_decoupled_penalty(float raw, float lr, float penalty_grad, float v_p
 }
 
 float3[SH_REST_COEFFS] loadSHRestActiveRW(
-    RWStructuredBuffer<uint> features_rest, uint gid, uint rest_floats, uint active_coeffs)
+    RWStructuredBuffer<uint> features_rest, uint gid, uint rest_floats, uint active_coeffs,
+    out uint packed_raw[SH_FEAT_UINTS_MAX])
 {
-    float3 rest[SH_REST_COEFFS];
+    float scalars[SH_REST_FLOATS];
     uint base = gid * halfFeatUints(rest_floats);
-    uint n_coeffs = min(rest_floats / 3u, active_coeffs);
+    uint fu_all = halfFeatUints(rest_floats);
+    uint active_scalars = min(active_coeffs * 3u, rest_floats);
+    uint fu_act = halfFeatUints(active_scalars);
+    [ForceUnroll]
+    for (uint u = 0u; u < uint(SH_FEAT_UINTS_MAX); ++u)
+    {
+        uint raw = (u < fu_act) ? features_rest[base + u] : 0u;
+        packed_raw[u] = raw;
+        float2 p = unpackHalf2x(raw);
+        uint s0 = u * 2u;
+        if (s0 < uint(SH_REST_FLOATS)) scalars[s0] = p.x;
+        if (s0 + 1u < uint(SH_REST_FLOATS)) scalars[s0 + 1u] = p.y;
+    }
+    float3 rest[SH_REST_COEFFS];
     [ForceUnroll]
     for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
     {
-        if (k < n_coeffs)
-        {
-            uint s = k * 3u;
-            uint u0 = features_rest[base + s / 2u];
-            float c0 = ((s & 1u) != 0u) ? f16tof32(u0 >> 16u) : f16tof32(u0 & 0xFFFFu);
-            uint s1 = s + 1u;
-            uint u1 = features_rest[base + s1 / 2u];
-            float c1 = ((s1 & 1u) != 0u) ? f16tof32(u1 >> 16u) : f16tof32(u1 & 0xFFFFu);
-            uint s2 = s + 2u;
-            uint u2 = features_rest[base + s2 / 2u];
-            float c2 = ((s2 & 1u) != 0u) ? f16tof32(u2 >> 16u) : f16tof32(u2 & 0xFFFFu);
-            rest[k] = float3(c0, c1, c2);
-        }
+        if (k < active_coeffs && (k * 3u + 2u) < rest_floats)
+            rest[k] = float3(scalars[k * 3u], scalars[k * 3u + 1u], scalars[k * 3u + 2u]);
         else
-        {
             rest[k] = float3(0.0);
-        }
     }
     return rest;
 }
 
 void runFusedCore(
     uint gid,
-    RWStructuredBuffer<Gaussian3D> gaussians,
+    Gaussian3D g,
     RWStructuredBuffer<AdamState> adam_state,
     uint live_count,
     StructuredBuffer<CameraData> camera,
@@ -169,7 +170,6 @@ void runFusedCore(
     if (cfg.track_blend_weight != 0u && sC.w != 0.0)
         blend_weight_accum[gid] = blend_weight_accum[gid] + toFixed(sC.w);
 
-    Gaussian3D g = gaussians[gid];
     g_out = g;
     g_color_out = float3(sB.z, sB.w, sC.x);
     bad_grad = false;
@@ -329,7 +329,7 @@ void fusedBackwardStepAdam(
     Gaussian3D grads;
     float3 g_color;
     bool bad_grad, any_color;
-    runFusedCore(gid, gaussians, adam_state, live, camera, seed_aos, filter_3D,
+    runFusedCore(gid, g, adam_state, live, camera, seed_aos, filter_3D,
                  grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
                  cfg, grads, g_color, bad_grad, any_color);
     finishAdamMain(gid, g, grads.mean, grads.log_scale, grads.rot_quat, grads.opacity,
@@ -363,7 +363,7 @@ void fusedBackwardStepAdamSH(
     Gaussian3D grads;
     float3 g_color;
     bool bad_grad, any_color;
-    runFusedCore(gid, gaussians, adam_state, live, camera, seed_aos, filter_3D,
+    runFusedCore(gid, g, adam_state, live, camera, seed_aos, filter_3D,
                  grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
                  cfg, grads, g_color, bad_grad, any_color);
 
@@ -378,7 +378,8 @@ void fusedBackwardStepAdamSH(
         float3 cam = cameraCenterWorld(camera[0].view_matrix);
         int deg = int(cfg.active_sh_degree);
         uint active_coeffs = uint((deg + 1) * (deg + 1) - 1);
-        float3 rest[SH_REST_COEFFS] = loadSHRestActiveRW(features_rest, gid, cfg.rest_floats, active_coeffs);
+        uint packed_raw[SH_FEAT_UINTS_MAX];
+        float3 rest[SH_REST_COEFFS] = loadSHRestActiveRW(features_rest, gid, cfg.rest_floats, active_coeffs, packed_raw);
         float3 rgb_raw = shColorFromMean(g.sh0, rest, g.mean, cam, deg);
         float3 mask = float3(rgb_raw.x > 0.0 ? 1.0 : 0.0,
                              rgb_raw.y > 0.0 ? 1.0 : 0.0,
@@ -395,7 +396,7 @@ void fusedBackwardStepAdamSH(
 
         for (uint u = 0u; u < fu; ++u)
         {
-            float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
+            float2 p_pair = unpackHalf2x(packed_raw[u]);
             float p_out[2] = { p_pair.x, p_pair.y };
             [unroll]
             for (uint lane = 0u; lane < 2u; ++lane)
