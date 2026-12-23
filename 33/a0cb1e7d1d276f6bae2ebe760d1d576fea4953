@@ -1,0 +1,14 @@
+docs/instantgs-benchmarks-2026-12-23.md
+  h_af746f1f05a814 1-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "33a0cb1e7d1d276f6bae2ebe760d1d576fea4953",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
