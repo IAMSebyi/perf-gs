@@ -78,10 +78,12 @@ void scoreStructureAware(
     StructuredBuffer<uint> tile_count_per_gaussian,
     StructuredBuffer<fixed_t> grad_2d_x_iter,
     StructuredBuffer<fixed_t> grad_2d_y_iter,
+    StructuredBuffer<float> seed_aos,
     RWStructuredBuffer<uint> eta_n_high, RWStructuredBuffer<uint> eta_n_low,
     RWStructuredBuffer<uint> eta_max_x, RWStructuredBuffer<uint> eta_max_y, RWStructuredBuffer<uint> eta_max_z,
     // Count of views in which this gaussian was on-screen / valid.
     RWStructuredBuffer<uint> eta_n_total,
+    uniform uint use_seed_aos,
     uniform float opacity_threshold,  // SADGS active-visibility test: sigmoid(opacity) > this (0.05)
     uniform float per_view_grad_thresh,
     uniform uint pass_idx,       // view index, for jitter decorrelation across views
@@ -101,8 +103,10 @@ void scoreStructureAware(
 
     if (per_view_grad_thresh > 0.0)
     {
-        float gx = fromFixed(grad_2d_x_iter[gaussian_idx]) * (frame_dim.x * 0.5);
-        float gy = fromFixed(grad_2d_y_iter[gaussian_idx]) * (frame_dim.y * 0.5);
+        float raw_x = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 9u] : fromFixed(grad_2d_x_iter[gaussian_idx]);
+        float raw_y = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 10u] : fromFixed(grad_2d_y_iter[gaussian_idx]);
+        float gx = raw_x * (frame_dim.x * 0.5);
+        float gy = raw_y * (frame_dim.y * 0.5);
         if (sqrt(gx * gx + gy * gy) < per_view_grad_thresh) return;
     }
 
@@ -261,12 +265,14 @@ void scoreStructureAwareProbes(
     StructuredBuffer<uint> tile_count_per_gaussian,
     StructuredBuffer<fixed_t> grad_2d_x_iter,
     StructuredBuffer<fixed_t> grad_2d_y_iter,
+    StructuredBuffer<float> seed_aos,
     RWStructuredBuffer<uint> eta_n_high, RWStructuredBuffer<uint> eta_n_low,
     RWStructuredBuffer<uint> eta_max_x, RWStructuredBuffer<uint> eta_max_y, RWStructuredBuffer<uint> eta_max_z,
     RWStructuredBuffer<uint> eta_n_total,
     StructuredBuffer<uint> probe_slot,
     RWStructuredBuffer<uint> probe_seen_high,
     RWStructuredBuffer<float> probe_lossgrad,
+    uniform uint use_seed_aos,
     uniform float opacity_threshold,
     uniform float per_view_grad_thresh,
     uniform float eta_high_threshold,
@@ -288,8 +294,10 @@ void scoreStructureAwareProbes(
 
     if (per_view_grad_thresh > 0.0)
     {
-        float gx = fromFixed(grad_2d_x_iter[gaussian_idx]) * (frame_dim.x * 0.5);
-        float gy = fromFixed(grad_2d_y_iter[gaussian_idx]) * (frame_dim.y * 0.5);
+        float raw_x = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 9u] : fromFixed(grad_2d_x_iter[gaussian_idx]);
+        float raw_y = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 10u] : fromFixed(grad_2d_y_iter[gaussian_idx]);
+        float gx = raw_x * (frame_dim.x * 0.5);
+        float gy = raw_y * (frame_dim.y * 0.5);
         if (sqrt(gx * gx + gy * gy) < per_view_grad_thresh) return;
     }
 

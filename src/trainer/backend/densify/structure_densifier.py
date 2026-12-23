@@ -111,12 +111,19 @@ class StructureDensifier(Densifier):
                           loss_gradient: spy.Texture | None = None,
                           eta_high_threshold: float = 1.0,
                           eta_low_threshold: float = 0.1,
-                          probe_radius: float = 1.0) -> None:
+                          probe_radius: float = 1.0,
+                          use_seed_aos: bool = False) -> None:
         """Fold this view's eta sample into the accumulators.
 
         Must run after the backward and before the statistics accumulation clears the screen
         gradient. The opacity/gradient gates matter: ungated, densification explodes.
         """
+        seed_aos_buf = (
+            self._gradient_resources.seed_aos.storage
+            if (use_seed_aos and self._gradient_resources.seed_aos is not None)
+            else self._raster_resources.depth_count.storage
+        )
+        use_aos_flag = 1 if (use_seed_aos and self._gradient_resources.seed_aos is not None) else 0
         if self._has_probes and loss_gradient is not None:
             s = self._split_resources
             self._dispatch(self._probe_k.score_probes, "score_structure_aware_probes",
@@ -129,10 +136,12 @@ class StructureDensifier(Densifier):
                 tile_count_per_gaussian=self._raster_resources.tile_count_per_gaussian.storage,
                 grad_2d_x_iter=self._gradient_resources.screen_x.storage,
                 grad_2d_y_iter=self._gradient_resources.screen_y.storage,
+                seed_aos=seed_aos_buf,
                 **self._eta.kwargs(),
                 probe_slot=s.probe_slot.storage,
                 probe_seen_high=s.probe_seen_high.storage,
                 probe_lossgrad=s.probe_lossgrad.storage,
+                use_seed_aos=use_aos_flag,
                 opacity_threshold=opacity_threshold,
                 per_view_grad_thresh=float(per_view_grad_thresh),
                 eta_high_threshold=float(eta_high_threshold),
@@ -150,7 +159,9 @@ class StructureDensifier(Densifier):
             tile_count_per_gaussian=self._raster_resources.tile_count_per_gaussian.storage,
             grad_2d_x_iter=self._gradient_resources.screen_x.storage,
             grad_2d_y_iter=self._gradient_resources.screen_y.storage,
+            seed_aos=seed_aos_buf,
             **self._eta.kwargs(),
+            use_seed_aos=use_aos_flag,
             opacity_threshold=opacity_threshold,
             per_view_grad_thresh=float(per_view_grad_thresh),
             pass_idx=int(pass_idx) & 0xFFFF,

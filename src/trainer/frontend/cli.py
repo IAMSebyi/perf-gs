@@ -165,6 +165,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fast-backward", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.fast_backward,
                         help="InstantGS-style back-to-front half2 + atomic_float AoS backward (hardness==1, gaussian, no STBN).")
+    parser.add_argument("--fused-backward-adam", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.fused_backward_adam,
+                        help="Fuse projectionBackwardAoS + shBackward + accumulateIter + Adam into one kernel (requires --fast-backward, no opacity/scale reg).")
+    parser.add_argument("--fused-binning", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.fused_binning,
+                        help="Fuse projection + SH forward + tile count + pair emit with single 32-bit (tile|depth) radix sort.")
+    parser.add_argument("--fused-binning-depth-bits", type=int,
+                        default=RasterConfig.fused_binning_depth_bits,
+                        help="Depth key bits packed below tile_id when --fused-binning is active (total capped at 32).")
     parser.add_argument("--profile-every", type=int, default=0,
                     help="profile one full step every N iters (0 to disable)")
     parser.add_argument("--morton-every", type=int, default=0,

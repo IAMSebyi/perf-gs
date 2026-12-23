@@ -35,6 +35,8 @@ class AdamOptimizer(ComputePass):
         "clear_state": ("optimizers/grad_utils.slang", "clearAdamState"),
         "clear_grad": ("optimizers/grad_utils.slang", "clearGradBuffer"),
         "clear_uint": ("optimizers/grad_utils.slang", "clearUintBuffer"),
+        "fused_backward_adam": ("optimizers/fused_backward_adam.slang", "fusedBackwardStepAdam"),
+        "fused_backward_adam_sh": ("optimizers/fused_backward_adam.slang", "fusedBackwardStepAdamSH"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
@@ -122,6 +124,87 @@ class AdamOptimizer(ComputePass):
                 active_rest_floats=active_rest,
                 max_splats=self._capacity,
                 step=self.step_count)
+
+    def record_fused_backward_step(
+        self, lrs: AdamLRs, sh_degree: int, *,
+        camera_buffer, filter_3d, densification,
+        raster_config, track_screen_grad: bool, track_blend_weight: bool,
+        frame_dim: tuple[int, int],
+        pixels_per_step: float,
+        opacity_entropy_weight: float,
+        scale_reg_decoupled: float,
+    ) -> None:
+        """Fused projectionBackwardAoS + shBackward + accumulateIter + adamStep + adamStepRest."""
+        assert self._gradients.seed_aos is not None
+        cfg = self.config
+        self.step_count += 1
+        bc1 = 1.0 - cfg.beta1 ** float(self.step_count)
+        bc2 = 1.0 - cfg.beta2 ** float(self.step_count)
+        count = self._primitive.active_count
+        args = self._adam.dispatch_args
+        rest_floats = self._sh.rest_floats if self._sh is not None else 0
+        active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if (self._sh is not None and sh_degree) else 0
+        fw, fh = frame_dim
+        base_pixels = float(self._pixels)
+        pixel_scale = base_pixels / float(max(fw * fh, 1))
+
+        self._dispatch(self._k.prepare_args, "adam_prepare_args",
+            thread_count=[1, 1, 1],
+            count_buf=count.storage,
+            dispatch_args=args.storage,
+            max_splats=self._capacity)
+
+        fused_cfg = {
+            "lr_mean": lrs.mean,
+            "lr_scale": lrs.scale,
+            "lr_rot": lrs.rot,
+            "lr_opacity": lrs.opacity,
+            "lr_color": lrs.color,
+            "lr_rest": lrs.sh_rest,
+            "bias_correction1": bc1,
+            "bias_correction2": bc2,
+            "beta1": cfg.beta1,
+            "beta2": cfg.beta2,
+            "eps": cfg.eps,
+            "w_opacity_entropy": float(opacity_entropy_weight),
+            "w_scale_decoupled": float(scale_reg_decoupled),
+            "pixels_per_step": float(pixels_per_step),
+            "frame_dim": [float(fw), float(fh)],
+            "pixel_scale": float(pixel_scale),
+            "mip_enabled": 1 if raster_config.mip_enabled else 0,
+            "kernel_size": float(raster_config.kernel_size),
+            "track_screen_grad": 1 if track_screen_grad else 0,
+            "track_blend_weight": 1 if track_blend_weight else 0,
+            "active_sh_degree": int(sh_degree),
+            "rest_floats": int(rest_floats),
+            "active_rest_floats": int(active_rest),
+            "max_splats": int(self._capacity),
+            "step": int(self.step_count),
+        }
+        common = dict(
+            gaussians=self._primitive.values.storage,
+            adam_state=self._adam.state.storage,
+            num_gaussians_counter=count.storage,
+            camera=camera_buffer,
+            seed_aos=self._gradients.seed_aos.storage,
+            filter_3D=filter_3d.storage,
+            grad_mean_2d_mag_accum=densification.grad_mean_2d_mag.storage,
+            visibility_count_accum=densification.visibility_count.storage,
+            blend_weight_accum=densification.blend_weight.storage,
+            cluster_visible=self._cluster_visible.storage,
+            cfg=fused_cfg,
+        )
+        with self._marker_group("fused_backward_adam"):
+            if self._sh is not None:
+                self._dispatch_indirect(
+                    self._k.fused_backward_adam_sh, "fused_backward_adam_sh", args,
+                    features_rest=self._sh.features_rest.storage,
+                    adam_rest=self._sh.adam_rest.storage,
+                    **common)
+            else:
+                self._dispatch_indirect(
+                    self._k.fused_backward_adam, "fused_backward_adam", args,
+                    **common)
 
     def clear_state(self) -> None:
         """Zero every moment (after a wholesale parameter replacement)."""

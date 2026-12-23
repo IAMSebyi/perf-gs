@@ -155,6 +155,14 @@ class TrainingPipeline:
         )
         if not viewer_only and self.raster_config.fast_backward and not self._fast_backward:
             print("[fast-backward] unsupported for this run/device; falling back to per-bucket backward")
+        self._fused_backward_adam = (
+            self._fast_backward
+            and bool(self.raster_config.fused_backward_adam)
+            and self.regularization_config.opacity_weight == 0.0
+            and self.regularization_config.scale_weight == 0.0
+        )
+        if not viewer_only and self.raster_config.fused_backward_adam and not self._fused_backward_adam:
+            print("[fused-backward-adam] requires --fast-backward and zero opacity/scale reg; using separate passes")
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
@@ -373,8 +381,8 @@ class TrainingPipeline:
                          stbn_kwargs=self._stbn_kwargs(contextual), iteration=self.iteration,
                          image_size=(self.rasterizer.width, self.rasterizer.height))
 
-    def record_backward(self, contextual: IterationContextualVariables) -> None:
-        self.backward.record(contextual, self._stbn_kwargs(contextual))
+    def _record_structure_accum(self, contextual: IterationContextualVariables,
+                                *, use_seed_aos: bool = False) -> None:
         variables = contextual.densification_variables
         if variables is not None and variables.structure_tensor_texture is not None:
             structure = variables.structure_tensor_texture
@@ -390,7 +398,12 @@ class TrainingPipeline:
                     eta_high_threshold=self.structure_config.eta_high_threshold,
                     eta_low_threshold=self.structure_config.eta_low_threshold,
                     probe_radius=self.structure_config.probe_radius,
+                    use_seed_aos=use_seed_aos,
                     **kwargs)
+
+    def record_backward(self, contextual: IterationContextualVariables) -> None:
+        self.backward.record(contextual, self._stbn_kwargs(contextual))
+        self._record_structure_accum(contextual)
         if self.backward.tracks_screen_gradient(contextual):
             with self.commands.marker_group("accumulate_iter"):
                 self.densify_stats.accumulate((self.rasterizer.width, self.rasterizer.height))
@@ -417,18 +430,38 @@ class TrainingPipeline:
             with group("loss"):
                 rendered = ppisp.record_forward(output, slot) if slot is not None else output
                 self.record_loss(contextual, rendered=rendered)
-            with group("backward"):
-                if slot is not None:
-                    ppisp.record_backward(output, gradient, slot)
-                self.record_backward(contextual)
-            with group("regularization"):
-                self.regularizer.record(scale=pixels / (self.width * self.height))
-            with group("adam"):
-                self.optimizer.record(lrs, contextual.sh_degree, pixels_per_step=pixels,
-                                      opacity_entropy_weight=contextual.opacity_entropy_weight,
-                                      scale_reg_decoupled=contextual.scale_reg_decoupled)
-                if slot is not None:
-                    ppisp.record_step(slot, step, update=lrs.color != 0.0)
+            if self._fused_backward_adam and slot is None:
+                variables = contextual.densification_variables
+                with group("backward"):
+                    self.backward.record_blend_only(contextual, self._stbn_kwargs(contextual))
+                    self._record_structure_accum(contextual, use_seed_aos=True)
+                with group("adam"):
+                    self.optimizer.record_fused_backward_step(
+                        lrs, contextual.sh_degree,
+                        camera_buffer=self.rasterizer.camera_buffer,
+                        filter_3d=self.buffers.primitive.filter_3d,
+                        densification=self.buffers.densification,
+                        raster_config=self.raster_config,
+                        track_screen_grad=self.backward.tracks_screen_gradient(contextual),
+                        track_blend_weight=(variables is not None and variables.track_blend_weight),
+                        frame_dim=camera.image_size,
+                        pixels_per_step=pixels,
+                        opacity_entropy_weight=contextual.opacity_entropy_weight,
+                        scale_reg_decoupled=contextual.scale_reg_decoupled,
+                    )
+            else:
+                with group("backward"):
+                    if slot is not None:
+                        ppisp.record_backward(output, gradient, slot)
+                    self.record_backward(contextual)
+                with group("regularization"):
+                    self.regularizer.record(scale=pixels / (self.width * self.height))
+                with group("adam"):
+                    self.optimizer.record(lrs, contextual.sh_degree, pixels_per_step=pixels,
+                                          opacity_entropy_weight=contextual.opacity_entropy_weight,
+                                          scale_reg_decoupled=contextual.scale_reg_decoupled)
+                    if slot is not None:
+                        ppisp.record_step(slot, step, update=lrs.color != 0.0)
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:

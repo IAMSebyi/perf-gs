@@ -102,6 +102,25 @@ class RasterBackward(ComputePass):
         variables = contextual.densification_variables
         return variables is None or variables.track_screen_grad or not self.per_splat
 
+    def record_blend_only(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
+        """Record only the blend backward (into seed_aos) for fused projection+SH+Adam."""
+        assert self.fast_backward
+        variables = contextual.densification_variables
+        track_blend_weight = variables is not None and variables.track_blend_weight
+        tracking = {
+            "blend_weight_accum": self._tracking.blend_weight.storage,
+            "track_blend_weight": int(track_blend_weight),
+            "track_screen_grad": int(self.tracks_screen_gradient(contextual)),
+            "blend_weight_scale": (self._rasterizer.max_width * self._rasterizer.max_height)
+                                  / (self._rasterizer.width * self._rasterizer.height),
+        }
+        backward_stbn = stbn_kwargs if self._stbn_compacted else {}
+        hardness = contextual.hardness_value
+        if hardness != 1.0:
+            raise RuntimeError("fast_backward requires extinction_hardness == 1.0")
+        with self._marker_group("rasterize_backward"):
+            self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness)
+
     def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
         variables = contextual.densification_variables
         track_blend_weight = variables is not None and variables.track_blend_weight
