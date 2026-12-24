@@ -134,17 +134,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adam-beta2", type=float, default=OptimizerConfig.beta2)
     parser.add_argument("--adam-eps", type=float, default=OptimizerConfig.eps)
     parser.add_argument("--opacity-entropy", type=float, default=OptimizerConfig.opacity_entropy,
-                        help="decoupled InstantGS opacity entropy weight (0 = off).")
+                        help="decoupled opacity entropy weight (0 = off).")
     parser.add_argument("--opacity-entropy-window", type=int, default=OptimizerConfig.opacity_entropy_window)
     parser.add_argument("--opacity-entropy-stride", type=int, default=OptimizerConfig.opacity_entropy_stride)
     parser.add_argument("--scale-reg-decoupled", type=float, default=OptimizerConfig.scale_reg_decoupled,
-                        help="decoupled InstantGS scale shrink weight applied in Adam (0 = off).")
+                        help="decoupled scale shrink weight applied in Adam (0 = off).")
     parser.add_argument("--sparse-adam", action="store_true", default=OptimizerConfig.sparse_adam,
                         help="skip Adam updates for splats with zero gradient in the current view (--fused-backward-adam).")
-    parser.add_argument("--ema-decay", type=float, default=0.0,
-                        help="post-densify EMA tail decay for opacity/log_scale (InstantGS uses 0.98; 0 = off).")
-    parser.add_argument("--ema-all-main", action="store_true", default=False,
-                        help="average all main Gaussian3D fields in --ema-decay (default: opacity and log_scale only).")
+    parser.add_argument("--ema-decay", type=float, default=OptimizerConfig.ema_decay,
+                        help="post-densify EMA tail decay for opacity/log_scale (e.g. 0.98; 0 = off).")
     parser.add_argument("--res-downscales", type=float, nargs="*", default=None,
                         help="progressive training resolution downscale factors (e.g. 4 2).")
     parser.add_argument("--res-downscale-until", type=int, nargs="*", default=None,
@@ -174,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="emit each sorted tile pair independently or walk each depth-sorted splat once.")
     parser.add_argument("--fast-backward", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.fast_backward,
-                        help="InstantGS-style back-to-front half2 + atomic_float AoS backward (hardness==1, gaussian, no STBN).")
+                        help="Back-to-front half2 + atomic_float AoS backward (hardness==1, gaussian, no STBN).")
     parser.add_argument("--coopmat-backward", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.coopmat_backward,
                         help="Use Tensor-Core CoopMat m16n8k16 for moment reductions in fast backward (1 warp/wg, requires --fast-backward and cooperative_matrix).")
@@ -271,7 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="RELATIVE-reset multiplier (SADGS opacity_reset_decay=0.1). "
                          "Only used with --sad-relative-reset.")
     parser.add_argument("--probe-splitting", action=argparse.BooleanOptionalAction, default=False,
-                        help="InstantGS selective 3x3x3 probe-guided child creation during structure splits.")
+                        help="Selective 3x3x3 probe-guided child creation during structure splits.")
     parser.add_argument("--probe-radius", type=float, default=StructureConfig.probe_radius)
     parser.add_argument("--probe-split-ratio", type=float, default=StructureConfig.probe_split_ratio)
     parser.add_argument("--probe-loss-ratio", type=float, default=StructureConfig.probe_loss_ratio)

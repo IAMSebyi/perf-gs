@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-// Fast back-to-front tile-binned backward rasterizer (InstantGS-style) for 8x8 or 16x8 tiles.
+// Fast back-to-front tile-binned backward rasterizer for 8x8 or 16x8 tiles.
 // Specialized for hardness == 1 (alpha-over), SPLAT_KERNEL == 0 (Gaussian), STBN off, stride == 1:
 //   - One 32-lane warp covers the entire tile (1 vertical half2 pair/lane on 8x8, 2 pairs/lane on 16x8).
 //   - Walks each live bucket back-to-front using rcp(1 - alpha) in half2, eliminating prefix scans.
@@ -11,26 +11,12 @@
 #include "../../common/math.slang"
 #include "checkpoint.slang"
 #include "common/execution.slang"
+#include "fast_common.slang"
 
 // 2 warps/wg (64 threads) cuts workgroup barrier tail-stall and improves occupancy vs 4 warps/wg.
 static const uint NUM_WARPS = 2u;
 static const uint PAIRS_PER_LANE = TILE_AREA / (RASTER_BUCKET_SIZE * 2u);  // 1 on 8x8, 2 on 16x8
 static const uint ROWS_PER_LANE = PAIRS_PER_LANE * 2u;
-static const uint SEED_AOS_STRIDE = 12u;
-
-static const float ALPHA_MAX = 0.99;
-static const float LOG2E = 1.4426950408889634;
-static const float LN2 = 0.6931471805599453;
-static const float NEG_HALF_LOG2E = -0.5 * LOG2E;
-static const float NEG_TWO_LN2 = -2.0 * LN2;
-static const float MIN_ALPHA_LOG2 = -7.9943534;   // log2(1/255)
-static const float MAX_ALPHA_LOG2 = -0.01449957;  // log2(0.99)
-
-// Keep T in [0.0128, 128] and dL/dC (typically O(1..12)) safely inside FP16 normals.
-static const float T_HALF_SCALE = 128.0;
-static const float GRAD_HALF_SCALE = 1.0 / 32.0;
-static const float GRAD_UNSCALE = 1.0 / (T_HALF_SCALE * GRAD_HALF_SCALE);  // 0.25
-static const float BW_UNSCALE = 1.0 / T_HALF_SCALE;
 
 struct FastSlot
 {
@@ -203,12 +189,7 @@ void _backwardRasterizeFastImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     float tile_ox = float(tile_origin_x) + 0.5;
     float tile_oy = float(tile_origin_y) + 0.5;
 
-    const half2 h_one = half2(half(1.0));
-    const half2 h_zero = half2(half(0.0));
     const half2 h_t_scale = half2(half(T_HALF_SCALE));
-    const half2 h_min_p = half2(half(MIN_ALPHA_LOG2));
-    const half2 h_max_p = half2(half(MAX_ALPHA_LOG2));
-    const half  h_alpha_max = half(ALPHA_MAX);
 
     for (uint s = bucket_count - max_live; s < bucket_count; ++s)
     {

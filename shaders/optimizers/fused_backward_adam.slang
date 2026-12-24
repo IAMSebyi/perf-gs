@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-// Fused per-gaussian backward + densify-stat fold + Adam step (InstantGS backward_step.cu style).
+// Fused per-gaussian backward + densify-stat fold + Adam step.
 // Runs in place of:
 //   projectionBackwardAoS -> shBackward -> accumulateIter -> adamStep -> adamStepRest
 // eliminating all intermediate grad_params (291 MB), features_rest_grad (125-239 MB), and
@@ -13,10 +13,16 @@
 #include "../primitives/gaussian/eval.slang"
 #include "../primitives/gaussian/sh.slang"
 #include "common/execution.slang"
+#include "adam_common.slang"
+#include "../rasterize/tile_binned/fast_common.slang"
 
-static const float ENTROPY_PROB_CUTOFF = 1e-6;
-static const float PENALTY_LIMIT = 10.0;
-static const float SH_V_FLOOR = 1e-15;
+struct MainGrads
+{
+    float3 mean;
+    float3 log_scale;
+    float4 rot;
+    float  opacity;
+};
 
 struct FusedAdamConfig
 {
@@ -49,55 +55,12 @@ struct FusedAdamConfig
     uint  use_active_bits;
 };
 
-float fused_adam_scalar(
-    float param, float grad,
-    inout float m, inout float v,
-    float lr, float bc1, float bc2,
-    float beta1, float beta2, float eps)
-{
-    m = beta1 * m + (1.0 - beta1) * grad;
-    v = beta2 * v + (1.0 - beta2) * grad * grad;
-    float m_hat = m / bc1;
-    float v_hat = v / bc2;
-    return param - lr * m_hat / (sqrt(v_hat) + eps);
-}
-
-float3 fused_adam_vec3(float3 p, float3 g, inout float3 m, inout float3 v,
-                       float lr, float bc1, float bc2,
-                       float beta1, float beta2, float eps)
-{
-    return float3(
-        fused_adam_scalar(p.x, g.x, m.x, v.x, lr, bc1, bc2, beta1, beta2, eps),
-        fused_adam_scalar(p.y, g.y, m.y, v.y, lr, bc1, bc2, beta1, beta2, eps),
-        fused_adam_scalar(p.z, g.z, m.z, v.z, lr, bc1, bc2, beta1, beta2, eps)
-    );
-}
-
-float4 fused_adam_vec4(float4 p, float4 g, inout float4 m, inout float4 v,
-                       float lr, float bc1, float bc2,
-                       float beta1, float beta2, float eps)
-{
-    return float4(
-        fused_adam_scalar(p.x, g.x, m.x, v.x, lr, bc1, bc2, beta1, beta2, eps),
-        fused_adam_scalar(p.y, g.y, m.y, v.y, lr, bc1, bc2, beta1, beta2, eps),
-        fused_adam_scalar(p.z, g.z, m.z, v.z, lr, bc1, bc2, beta1, beta2, eps),
-        fused_adam_scalar(p.w, g.w, m.w, v.w, lr, bc1, bc2, beta1, beta2, eps)
-    );
-}
-
-float fused_decoupled_penalty(float raw, float lr, float penalty_grad, float v_post, float bc2, float eps)
-{
-    float inv_denom = 1.0 / (sqrt(v_post / bc2) + eps);
-    return raw - lr * clamp(penalty_grad * inv_denom, -PENALTY_LIMIT, PENALTY_LIMIT);
-}
-
 float3[SH_REST_COEFFS] loadSHRestActiveRW(
     RWStructuredBuffer<uint> features_rest, uint gid, uint rest_floats, uint active_coeffs,
     out uint packed_raw[SH_FEAT_UINTS_MAX])
 {
     float scalars[SH_REST_FLOATS];
     uint base = gid * halfFeatUints(rest_floats);
-    uint fu_all = halfFeatUints(rest_floats);
     uint active_scalars = min(active_coeffs * 3u, rest_floats);
     uint fu_act = halfFeatUints(active_scalars);
     [ForceUnroll]
@@ -125,8 +88,6 @@ float3[SH_REST_COEFFS] loadSHRestActiveRW(
 bool runFusedCore(
     uint gid,
     RWStructuredBuffer<Gaussian3D> gaussians,
-    RWStructuredBuffer<AdamState> adam_state,
-    uint live_count,
     StructuredBuffer<CameraData> camera,
     RWStructuredBuffer<float> seed_aos,
     StructuredBuffer<float> filter_3D,
@@ -135,12 +96,11 @@ bool runFusedCore(
     RWStructuredBuffer<fixed_t> blend_weight_accum,
     FusedAdamConfig cfg,
     out Gaussian3D g_loaded,
-    out Gaussian3D g_out,
+    out MainGrads grads,
     out float3 g_color_out,
-    out bool bad_grad,
     out bool any_color)
 {
-    uint base = gid * 12u;
+    uint base = gid * SEED_AOS_STRIDE;
     float s0 = seed_aos[base + 0u], s1 = seed_aos[base + 1u];
     float s2 = seed_aos[base + 2u], s3 = seed_aos[base + 3u];
     float s4 = seed_aos[base + 4u], s5 = seed_aos[base + 5u];
@@ -158,7 +118,7 @@ bool runFusedCore(
     if (any_geom || any_aux)
     {
         [unroll]
-        for (uint k = 0u; k < 12u; ++k)
+        for (uint k = 0u; k < SEED_AOS_STRIDE; ++k)
             seed_aos[base + k] = 0.0;
     }
 
@@ -173,25 +133,17 @@ bool runFusedCore(
     if (cfg.track_blend_weight != 0u && sC.w != 0.0)
         blend_weight_accum[gid] = blend_weight_accum[gid] + toFixed(sC.w);
 
+    grads = (MainGrads)0;
     if (cfg.sparse_adam != 0u && !any_geom && !any_color)
     {
         g_loaded = (Gaussian3D)0;
-        g_out = (Gaussian3D)0;
         g_color_out = float3(0.0);
-        bad_grad = false;
         return false;
     }
 
     Gaussian3D g = gaussians[gid];
     g_loaded = g;
-    g_out = g;
     g_color_out = float3(sB.z, sB.w, sC.x);
-    bad_grad = false;
-
-    float3 g_mean = float3(0.0);
-    float3 g_log_scale = float3(0.0);
-    float4 g_rot = float4(0.0);
-    float  g_op = 0.0;
 
     if (any_geom)
     {
@@ -212,7 +164,7 @@ bool runFusedCore(
             var dp_logit = diffPair(g.opacity);
             var dp_comp = diffPair(comp);
             bwd_diff(splatAmplitude)(dp_logit, dp_comp, sB.y);
-            g_op = dp_logit.d;
+            grads.opacity = dp_logit.d;
             bwd_diff(projectModel<GaussianModel>)(
                 dp_model, camera[0], f3d, cfg.kernel_size, cfg.mip_enabled,
                 sA.xy, dp_cov2d.d, 0.0, 0.0, dp_comp.d);
@@ -223,78 +175,63 @@ bool runFusedCore(
                 dp_model, camera[0], f3d, cfg.kernel_size, cfg.mip_enabled,
                 sA.xy, dp_cov2d.d, 0.0, 0.0, 0.0);
         }
-        g_mean = dp_model.d.mean;
-        g_log_scale = dp_model.d.log_scale;
-        g_rot = dp_model.d.rot_quat;
+        grads.mean = dp_model.d.mean;
+        grads.log_scale = dp_model.d.log_scale;
+        grads.rot = dp_model.d.rot_quat;
     }
 
-    // Store raw unscaled color grad for SH backward caller if needed; caller updates Adam.
-    // Pack into g_out isn't needed; pass back via separate output? Wait: caller does SH then Adam.
-    // Store temporary 3D grads in global? No — caller passes them inline via overload below!
-    g_out.mean = g_mean;
-    g_out.log_scale = g_log_scale;
-    g_out.rot_quat = g_rot;
-    g_out.opacity = g_op;
     return true;
+}
+
+bool hasBadMainGrad(MainGrads g, float3 g_color)
+{
+    return any(isnan(g.mean)) || any(isinf(g.mean))
+        || any(isnan(g.log_scale)) || any(isinf(g.log_scale))
+        || any(isnan(g.rot)) || any(isinf(g.rot))
+        || isnan(g.opacity) || isinf(g.opacity)
+        || any(isnan(g_color)) || any(isinf(g_color));
 }
 
 void finishAdamMain(
     uint gid,
     Gaussian3D g,
-    float3 g_mean,
-    float3 g_log_scale,
-    float4 g_rot,
-    float  g_op,
+    MainGrads grads,
     float3 g_color,
     uint live_count,
     RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
     FusedAdamConfig cfg)
 {
-    float inv_pixels = 1.0 / max(cfg.pixels_per_step, 1.0);
-    g_mean *= inv_pixels;
-    g_log_scale *= inv_pixels;
-    g_rot *= inv_pixels;
-    g_op *= inv_pixels;
-    g_color *= inv_pixels;
-
-    bool any_bad = any(isnan(g_mean)) || any(isinf(g_mean))
-                || any(isnan(g_log_scale)) || any(isinf(g_log_scale))
-                || any(isnan(g_rot)) || any(isinf(g_rot))
-                || isnan(g_op) || isinf(g_op)
-                || any(isnan(g_color)) || any(isinf(g_color));
-    if (any_bad) return;
-
     AdamState old_state = adam_state[gid];
     AdamMoments s = loadAdamMoments(old_state);
 
-    g.mean = fused_adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
-                             cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2,
-                             cfg.beta1, cfg.beta2, cfg.eps);
+    g.mean = adam_vec3(g.mean, grads.mean, s.mean_m, s.mean_v,
+                       cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2,
+                       cfg.beta1, cfg.beta2, cfg.eps);
 
     float3 old_scale = g.log_scale;
-    g.log_scale = fused_adam_vec3(g.log_scale, g_log_scale, s.log_scale_m, s.log_scale_v,
-                                  cfg.lr_scale, cfg.bias_correction1, cfg.bias_correction2,
-                                  cfg.beta1, cfg.beta2, cfg.eps);
+    g.log_scale = adam_vec3(g.log_scale, grads.log_scale, s.log_scale_m, s.log_scale_v,
+                            cfg.lr_scale, cfg.bias_correction1, cfg.bias_correction2,
+                            cfg.beta1, cfg.beta2, cfg.eps);
     if (cfg.w_scale_decoupled > 0.0)
     {
-        g.log_scale.x = fused_decoupled_penalty(g.log_scale.x, cfg.lr_scale,
+        g.log_scale.x = decoupled_penalty(g.log_scale.x, cfg.lr_scale,
             cfg.w_scale_decoupled * exp(old_scale.x), s.log_scale_v.x, cfg.bias_correction2, cfg.eps);
-        g.log_scale.y = fused_decoupled_penalty(g.log_scale.y, cfg.lr_scale,
+        g.log_scale.y = decoupled_penalty(g.log_scale.y, cfg.lr_scale,
             cfg.w_scale_decoupled * exp(old_scale.y), s.log_scale_v.y, cfg.bias_correction2, cfg.eps);
-        g.log_scale.z = fused_decoupled_penalty(g.log_scale.z, cfg.lr_scale,
+        g.log_scale.z = decoupled_penalty(g.log_scale.z, cfg.lr_scale,
             cfg.w_scale_decoupled * exp(old_scale.z), s.log_scale_v.z, cfg.bias_correction2, cfg.eps);
     }
 
-    g.rot_quat = fused_adam_vec4(g.rot_quat, g_rot, s.rot_m, s.rot_v,
-                                 cfg.lr_rot, cfg.bias_correction1, cfg.bias_correction2,
-                                 cfg.beta1, cfg.beta2, cfg.eps);
+    g.rot_quat = adam_vec4(g.rot_quat, grads.rot, s.rot_m, s.rot_v,
+                           cfg.lr_rot, cfg.bias_correction1, cfg.bias_correction2,
+                           cfg.beta1, cfg.beta2, cfg.eps);
     normalizeGaussian3D(g);
 
     float old_opacity_raw = g.opacity;
-    g.opacity = fused_adam_scalar(g.opacity, g_op, s.opacity_m, s.opacity_v,
-                                  cfg.lr_opacity, cfg.bias_correction1, cfg.bias_correction2,
-                                  cfg.beta1, cfg.beta2, cfg.eps);
+    g.opacity = adam_scalar(g.opacity, grads.opacity, s.opacity_m, s.opacity_v,
+                            cfg.lr_opacity, cfg.bias_correction1, cfg.bias_correction2,
+                            cfg.beta1, cfg.beta2, cfg.eps);
     if (cfg.w_opacity_entropy > 0.0)
     {
         float p = sigmoid(old_opacity_raw);
@@ -302,14 +239,14 @@ void finishAdamMain(
         {
             float inv_count = 1.0 / max(float(live_count), 1.0);
             float entropy = cfg.w_opacity_entropy * inv_count * (p * (1.0 - p) * -old_opacity_raw);
-            g.opacity = fused_decoupled_penalty(g.opacity, cfg.lr_opacity,
+            g.opacity = decoupled_penalty(g.opacity, cfg.lr_opacity,
                 entropy, s.opacity_v, cfg.bias_correction2, cfg.eps);
         }
     }
 
-    g.sh0 = fused_adam_vec3(g.sh0, g_color, s.color_m, s.color_v,
-                            cfg.lr_color, cfg.bias_correction1, cfg.bias_correction2,
-                            cfg.beta1, cfg.beta2, cfg.eps);
+    g.sh0 = adam_vec3(g.sh0, g_color, s.color_m, s.color_v,
+                      cfg.lr_color, cfg.bias_correction1, cfg.bias_correction2,
+                      cfg.beta1, cfg.beta2, cfg.eps);
 
     gaussians[gid] = g;
     AdamState next_state = storeAdamMoments(s, adamRoundingSeed(gid, cfg.step));
@@ -342,15 +279,22 @@ void fusedBackwardStepAdam(
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
     if (cfg.use_active_bits != 0u && ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) == 0u) return;
 
-    Gaussian3D g, grads;
+    Gaussian3D g;
+    MainGrads grads;
     float3 g_color;
-    bool bad_grad, any_color;
-    if (!runFusedCore(gid, gaussians, adam_state, live, camera, seed_aos, filter_3D,
+    bool any_color;
+    if (!runFusedCore(gid, gaussians, camera, seed_aos, filter_3D,
                       grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
-                      cfg, g, grads, g_color, bad_grad, any_color))
+                      cfg, g, grads, g_color, any_color))
         return;
-    finishAdamMain(gid, g, grads.mean, grads.log_scale, grads.rot_quat, grads.opacity,
-                   g_color, live, gaussians, adam_state, cfg);
+    float inv_pixels = 1.0 / max(cfg.pixels_per_step, 1.0);
+    grads.mean *= inv_pixels;
+    grads.log_scale *= inv_pixels;
+    grads.rot *= inv_pixels;
+    grads.opacity *= inv_pixels;
+    g_color *= inv_pixels;
+    if (hasBadMainGrad(grads, g_color)) return;
+    finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);
 }
 
 [shader("compute")]
@@ -378,12 +322,13 @@ void fusedBackwardStepAdamSH(
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
     if (cfg.use_active_bits != 0u && ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) == 0u) return;
 
-    Gaussian3D g, grads;
+    Gaussian3D g;
+    MainGrads grads;
     float3 g_color;
-    bool bad_grad, any_color;
-    if (!runFusedCore(gid, gaussians, adam_state, live, camera, seed_aos, filter_3D,
+    bool any_color;
+    if (!runFusedCore(gid, gaussians, camera, seed_aos, filter_3D,
                       grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
-                      cfg, g, grads, g_color, bad_grad, any_color))
+                      cfg, g, grads, g_color, any_color))
         return;
 
     uint active = min(cfg.active_rest_floats, cfg.rest_floats);
@@ -413,6 +358,13 @@ void fusedBackwardStepAdamSH(
         }
         g_color *= mask;
 
+        grads.mean *= inv_pixels;
+        grads.log_scale *= inv_pixels;
+        grads.rot *= inv_pixels;
+        grads.opacity *= inv_pixels;
+        g_color *= inv_pixels;
+        if (hasBadMainGrad(grads, g_color)) return;
+
         for (uint u = 0u; u < fu; ++u)
         {
             float2 p_pair = unpackHalf2x(packed_raw[u]);
@@ -431,38 +383,47 @@ void fusedBackwardStepAdamSH(
                 float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
                 float m = mv.x;
                 float v = mv.y;
-                p_out[lane] = fused_adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, gf, m, v,
-                                                cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
-                                                cfg.beta1, cfg.beta2, cfg.eps);
+                p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, gf, m, v,
+                                          cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
+                                          cfg.beta1, cfg.beta2, cfg.eps);
                 storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
             }
             features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
         }
     }
-    else if (cfg.sparse_adam == 0u && active > 0u)
+    else
     {
-        // Still advance momentum decay (g = 0) to match adamStepRest.
-        for (uint u = 0u; u < fu; ++u)
+        grads.mean *= inv_pixels;
+        grads.log_scale *= inv_pixels;
+        grads.rot *= inv_pixels;
+        grads.opacity *= inv_pixels;
+        g_color *= inv_pixels;
+        if (hasBadMainGrad(grads, g_color)) return;
+
+        if (cfg.sparse_adam == 0u && active > 0u)
         {
-            float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
-            float p_out[2] = { p_pair.x, p_pair.y };
-            [unroll]
-            for (uint lane = 0u; lane < 2u; ++lane)
+            // Still advance momentum decay (g = 0) to match adamStepRest.
+            for (uint u = 0u; u < fu; ++u)
             {
-                uint s = u * 2u + lane;
-                if (s >= active) break;
-                float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
-                float m = mv.x;
-                float v = mv.y;
-                p_out[lane] = fused_adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, 0.0, m, v,
-                                                cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
-                                                cfg.beta1, cfg.beta2, cfg.eps);
-                storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+                float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
+                float p_out[2] = { p_pair.x, p_pair.y };
+                [unroll]
+                for (uint lane = 0u; lane < 2u; ++lane)
+                {
+                    uint s = u * 2u + lane;
+                    if (s >= active) break;
+                    float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
+                    float m = mv.x;
+                    float v = mv.y;
+                    p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, 0.0, m, v,
+                                              cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
+                                              cfg.beta1, cfg.beta2, cfg.eps);
+                    storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+                }
+                features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
             }
-            features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
         }
     }
 
-    finishAdamMain(gid, g, grads.mean, grads.log_scale, grads.rot_quat, grads.opacity,
-                   g_color, live, gaussians, adam_state, cfg);
+    finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);
 }

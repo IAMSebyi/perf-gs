@@ -75,7 +75,9 @@ void buildClusterAABB(
         float3 bmin0 = g_bmin[0];
         float3 bmax0 = g_bmax[0];
         // Small conservative pad so cached AABBs stay valid between periodic rebuilds.
-        float3 pad = max(float3(0.05), (bmax0 - bmin0) * 0.02);
+        const float CLUSTER_AABB_MIN_PAD = 0.05;
+        const float CLUSTER_AABB_REL_PAD = 0.02;
+        float3 pad = max(float3(CLUSTER_AABB_MIN_PAD), (bmax0 - bmin0) * CLUSTER_AABB_REL_PAD);
         cluster_aabb_min[c] = float4(bmin0 - pad, 0.0);
         cluster_aabb_max[c] = float4(bmax0 + pad, 0.0);
     }

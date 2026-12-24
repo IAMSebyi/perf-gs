@@ -115,7 +115,7 @@ void projectionBackward(
     grad_rot_z[gid] = toFixed(dp_model.d.rot_quat.w);
 }
 
-static const uint SEED_AOS_STRIDE = 12u;
+#include "fast_common.slang"
 
 [shader("compute")]
 [numthreads(256, 1, 1)]

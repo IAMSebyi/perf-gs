@@ -11,26 +11,13 @@
 #include "../../common/math.slang"
 #include "checkpoint.slang"
 #include "common/execution.slang"
+#include "fast_common.slang"
 
 using namespace linalg;
 
 static const uint COOP_BATCH = 16u;
 static const uint PAIRS_PER_LANE = TILE_AREA / (RASTER_BUCKET_SIZE * 2u);  // 1 on 8x8, 2 on 16x8
 static const uint ROWS_PER_LANE = PAIRS_PER_LANE * 2u;
-static const uint SEED_AOS_STRIDE = 12u;
-
-static const float ALPHA_MAX = 0.99;
-static const float LOG2E = 1.4426950408889634;
-static const float LN2 = 0.6931471805599453;
-static const float NEG_HALF_LOG2E = -0.5 * LOG2E;
-static const float NEG_TWO_LN2 = -2.0 * LN2;
-static const float MIN_ALPHA_LOG2 = -7.9943534;
-static const float MAX_ALPHA_LOG2 = -0.01449957;
-
-static const float T_HALF_SCALE = 128.0;
-static const float GRAD_HALF_SCALE = 1.0 / 32.0;
-static const float GRAD_UNSCALE = 1.0 / (T_HALF_SCALE * GRAD_HALF_SCALE);
-static const float BW_UNSCALE = 1.0 / T_HALF_SCALE;
 
 struct CoopFastSlot
 {
@@ -211,12 +198,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
         }
     }
 
-    const half2 h_one = half2(half(1.0));
-    const half2 h_zero = half2(half(0.0));
     const half2 h_t_scale = half2(half(T_HALF_SCALE));
-    const half2 h_min_p = half2(half(MIN_ALPHA_LOG2));
-    const half2 h_max_p = half2(half(MAX_ALPHA_LOG2));
-    const half  h_alpha_max = half(ALPHA_MAX);
 
     uint s = bucket_count - max_live;
     while (s < bucket_count)

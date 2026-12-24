@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-// Fused projection + optional SH eval + tile count + pair emit (InstantGS preprocess style).
+// Fused projection + optional SH eval + tile count + pair emit.
 // Replaces: binCount + shForward + depthSort + gatherTileCounts + scanTileOffsets + binEmit.
 // Emits packed 32-bit sort keys: (tile_id << depth_bits) | quantized_depth, so a single
 // RadixSort pass orders pairs by (tile_id, front-to-back depth).

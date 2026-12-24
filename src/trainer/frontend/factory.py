@@ -89,9 +89,11 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
                     max_splats: int, config: RunConfig, max_sort_pairs: int | None = None,
                     initial_state: dict | None = None,
                     slang_session: spy.SlangSession | None = None,
-                    batch_grad_accum: bool = False) -> TrainingPipeline:
+                    batch_grad_accum: bool | None = None) -> TrainingPipeline:
     ensure_for_config(config.stbn)
     capacity_override = {} if max_sort_pairs is None else {"max_sort_pairs": max_sort_pairs}
+    use_batch = (max(config.schedule.batch_sizes) > 1
+                 if batch_grad_accum is None else bool(batch_grad_accum))
     return TrainingPipeline(
         device=device,
         width=scene.width,
@@ -109,6 +111,6 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
         initial_state=initial_state,
         densify_mode=config.densify_mode,
         slang_session=slang_session,
-        batch_grad_accum=batch_grad_accum,
+        batch_grad_accum=use_batch,
         **capacity_override,
     )

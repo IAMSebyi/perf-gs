@@ -83,7 +83,7 @@ class RegularizationConfig:
 
 @dataclass(frozen=True)
 class OptimizerConfig:
-    """Adam hyperparameters and decoupled InstantGS-style penalties."""
+    """Adam hyperparameters and decoupled opacity/scale penalties."""
     beta1: float = 0.9
     beta2: float = 0.999
     eps: float = 1e-8
@@ -92,6 +92,7 @@ class OptimizerConfig:
     opacity_entropy_stride: int = 2
     scale_reg_decoupled: float = 0.0
     sparse_adam: bool = False
+    ema_decay: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -220,6 +221,8 @@ class ScheduleConfig:
     until_convergence: bool = False
     res_downscales: tuple[float, ...] = ()
     res_downscale_until: tuple[int, ...] = ()
+    batch_sizes: tuple[int, ...] = (1,)
+    batch_size_until: tuple[int, ...] = ()
 
     @property
     def optimization_steps(self) -> int:

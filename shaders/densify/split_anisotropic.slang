@@ -253,6 +253,8 @@ uint keptCellFlat(uint keep_bits, uint3 factors, uint r)
     return (ix * factors.y + iy) * factors.z + iz;
 }
 
+static const uint ALL_PROBES_MASK = 0x7FFFFFFu;
+
 groupshared uint s_keep_bits;
 groupshared uint s_kept_total;
 
@@ -269,7 +271,7 @@ void prepareParentProbes(uint i, uint lane, uint act,
         s_parent = gaussians[i];
         s_factors = act == ACTION_CLONE ? uint3(1u) : uint3(
             max(split_factor_x[i], 1u), max(split_factor_y[i], 1u), max(split_factor_z[i], 1u));
-        s_keep_bits = act == ACTION_CLONE ? 0x7FFFFFFu : probe_keep_bits[i];
+        s_keep_bits = act == ACTION_CLONE ? ALL_PROBES_MASK : probe_keep_bits[i];
         s_kept_total = act == ACTION_CLONE ? 1u : keptChildCount(s_keep_bits, s_factors);
         uint growth = act == ACTION_CLONE ? 1u : (s_kept_total > 1u ? s_kept_total - 1u : 0u);
         s_tail = 0u;

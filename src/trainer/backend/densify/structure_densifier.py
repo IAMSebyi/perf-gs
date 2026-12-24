@@ -9,6 +9,7 @@ import numpy as np
 import slangpy as spy
 
 from trainer.backend.compute.algorithms import PrefixScan, RadixSort
+from trainer.backend.compute.execution import PROBE_CELLS
 from trainer.backend.compute.fixed_point import ETA_FIXED_SCALE, fixed_point_format
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
@@ -98,7 +99,7 @@ class StructureDensifier(Densifier):
                 num_gaussians_counter=self._primitive.active_count.storage,
                 probe_slot=s.probe_slot.storage,
                 max_splats=self._capacity)
-            total_cells = self._capacity * 27
+            total_cells = self._capacity * PROBE_CELLS
             self._dispatch(self._probe_k.clear_probe_buffers, "clear_probe_buffers",
                 thread_count=[total_cells, 1, 1],
                 probe_seen_high=s.probe_seen_high.storage,

@@ -106,6 +106,7 @@ class RunConfig:
                 opacity_entropy_stride=int(args.opacity_entropy_stride),
                 scale_reg_decoupled=float(args.scale_reg_decoupled),
                 sparse_adam=bool(args.sparse_adam),
+                ema_decay=float(args.ema_decay),
             ),
             appearance=AppearanceConfig(sh_degree=args.sh_degree,
                                         band_interval=_sh_band_interval(args, schedule.optimization_steps)),
@@ -178,6 +179,8 @@ def _schedule(args: argparse.Namespace, mode: DensificationMode) -> ScheduleConf
         until_convergence=args.preset == "quality+",
         res_downscales=tuple(float(s) for s in (args.res_downscales or ())),
         res_downscale_until=tuple(int(u) for u in (args.res_downscale_until or ())),
+        batch_sizes=tuple(int(b) for b in (args.batch_sizes or (1,))),
+        batch_size_until=tuple(int(u) for u in (args.batch_size_until or ())),
     )
 
 

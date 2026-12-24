@@ -67,7 +67,6 @@ EXPECTED_DEFAULTS = {
     "scale_reg_decoupled": 0.0,
     "sparse_adam": False,
     "ema_decay": 0.0,
-    "ema_all_main": False,
     "res_downscales": None,
     "res_downscale_until": None,
     "batch_sizes": None,

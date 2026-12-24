@@ -2,7 +2,7 @@
 
 """Run a PERF-GS experiment on the two InstantGS development scenes, sequentially.
 
-Example: python scripts/running/instantgs_ablation.py --name pruning10 --truck D:/truck -- --optimizer-prune-fraction 0.1
+Example: python scripts/running/instantgs_ablation.py --name pruning10 --truck datasets/tandt/truck -- --optimizer-prune-fraction 0.1
 """
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-// Fast tile-binned forward rasterizer (InstantGS-style) with groupshared cooperative splat loading.
+// Fast tile-binned forward rasterizer with groupshared cooperative splat loading.
 // Specialized for hardness == 1 (alpha-over) and SPLAT_KERNEL == 0 (Gaussian):
 //   - One 32-lane warp owns one full tile (2 pixels/lane on 8x8, 4 pixels/lane on 16x8).
 //   - Warps cooperatively load 32-splat buckets into groupshared (32 B/splat), eliminating
@@ -12,18 +12,14 @@
 #include "../../common/math.slang"
 #include "checkpoint.slang"
 #include "common/execution.slang"
+#include "fast_common.slang"
 
 static const uint FWD_TILES_PER_GROUP = 4u;
 static const uint FWD_PIXELS_PER_LANE = TILE_AREA / RASTER_BUCKET_SIZE;  // 2 on 8x8, 4 on 16x8
 static const uint FWD_PAIRS_PER_LANE = FWD_PIXELS_PER_LANE / 2u;
 
 static const float FWD_T_EARLY_BREAK = 1e-4;
-static const float FWD_ALPHA_MAX = 0.99;
 static const float FWD_ALPHA_MIN = 1.0 / 255.0;
-static const float FWD_LOG2E = 1.4426950408889634;
-static const float FWD_NEG_HALF_LOG2E = -0.5 * FWD_LOG2E;
-static const float FWD_MIN_ALPHA_LOG2 = -7.9943534;   // log2(1/255)
-static const float FWD_MAX_ALPHA_LOG2 = -0.01449957;  // log2(0.99)
 
 struct ForwardSlot
 {
@@ -131,7 +127,7 @@ void forwardRasterizeFast(
                 BlendData bd = blend_data[g_idx];
                 ForwardSlot fs;
                 fs.mean = bd.mean;
-                fs.conic_log2 = bd.conic * FWD_NEG_HALF_LOG2E;
+                fs.conic_log2 = bd.conic * NEG_HALF_LOG2E;
                 float amp = bd.amplitude;
                 fs.log2_amp = (amp > 0.0) ? log2(amp) : -100.0;
                 fs.rg = packHalf2(bd.color.x, bd.color.y);
@@ -167,7 +163,7 @@ void forwardRasterizeFast(
                 for (uint r = 0u; r < FWD_PIXELS_PER_LANE; ++r)
                 {
                     pow_p[r] = power_cur;
-                    if (active[r] && power_cur >= FWD_MIN_ALPHA_LOG2)
+                    if (active[r] && power_cur >= MIN_ALPHA_LOG2)
                         any_hit = true;
                     power_cur += diff_cur;
                     diff_cur += two_c;
@@ -186,10 +182,10 @@ void forwardRasterizeFast(
                 {
                     uint r0 = p * 2u;
                     uint r1 = r0 + 1u;
-                    if (active[r0] && pow_p[r0] >= FWD_MIN_ALPHA_LOG2)
+                    if (active[r0] && pow_p[r0] >= MIN_ALPHA_LOG2)
                     {
-                        float alpha = (pow_p[r0] >= FWD_MAX_ALPHA_LOG2)
-                            ? FWD_ALPHA_MAX : exp2(min(pow_p[r0], 0.0));
+                        float alpha = (pow_p[r0] >= MAX_ALPHA_LOG2)
+                            ? ALPHA_MAX : exp2(min(pow_p[r0], 0.0));
                         if (alpha >= FWD_ALPHA_MIN)
                         {
                             float w = alpha * T[r0];
@@ -199,10 +195,10 @@ void forwardRasterizeFast(
                             active[r0] = (T[r0] >= FWD_T_EARLY_BREAK);
                         }
                     }
-                    if (active[r1] && pow_p[r1] >= FWD_MIN_ALPHA_LOG2)
+                    if (active[r1] && pow_p[r1] >= MIN_ALPHA_LOG2)
                     {
-                        float alpha = (pow_p[r1] >= FWD_MAX_ALPHA_LOG2)
-                            ? FWD_ALPHA_MAX : exp2(min(pow_p[r1], 0.0));
+                        float alpha = (pow_p[r1] >= MAX_ALPHA_LOG2)
+                            ? ALPHA_MAX : exp2(min(pow_p[r1], 0.0));
                         if (alpha >= FWD_ALPHA_MIN)
                         {
                             float w = alpha * T[r1];

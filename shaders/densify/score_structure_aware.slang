@@ -4,8 +4,6 @@
 #include "../common/math.slang"
 #include "../primitives/gaussian/project.slang"
 
-static const float ETA_HIGH = 1.0;    // eta > this ⟹ under-resolved (split vote)
-static const float ETA_LOW  = 0.1;    // eta < this ⟹ over-resolved (prune vote)
 static const float EPS = 1e-8;
 static const float COV_DILATION = 1e-8;
 static const uint PROBE_CELLS = 27u;
@@ -255,7 +253,7 @@ void clearProbeBuffers(
     probe_lossgrad[i] = 0.0;
 }
 
-// InstantGS-style selective splitting evidence: accumulates eta statistics at the center
+// Selective splitting evidence: accumulates eta statistics at the center
 // plus 3x3x3 lattice probes (seen, high count, and bilinear |dL/dC| magnitude).
 [shader("compute")]
 [numthreads(256, 1, 1)]

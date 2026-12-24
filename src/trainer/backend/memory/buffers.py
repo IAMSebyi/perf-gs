@@ -13,10 +13,12 @@ from slangpy.reflection.lookup import resolve_element_type, resolve_program_layo
 
 from trainer.backend.compute.execution import (
     CLUSTER_SIZE,
+    PROBE_CELLS,
     RADIX_GLOBAL_HIST_SIZE,
     RADIX_PART_SIZE,
     RASTER_BUCKET_SIZE,
     SCAN_BLOCK_SIZE,
+    SEED_AOS_STRIDE,
     TILE_AREA,
     TILE_HEIGHT,
     TILE_WIDTH,
@@ -176,7 +178,7 @@ class GradientResources:
     seeds: dict[str, spy.NDBuffer]    # GRAD_2D_SEED_COMPONENTS, blend -> projection
     screen_x: spy.NDBuffer            # this step's screen-space gradient
     screen_y: spy.NDBuffer
-    seed_aos: spy.NDBuffer | None = None  # 12 floats/splat AoS for --fast-backward
+    seed_aos: spy.NDBuffer | None = None  # SEED_AOS_STRIDE floats/splat AoS for --fast-backward
 
     def param_kwargs(self) -> dict:
         return {f"grad_{name}": buffer.storage for name, buffer in self.params.items()}
@@ -302,6 +304,8 @@ class GaussianBuffers:
     mip: MipResources | None = None
     eta: EtaResources | None = None
     structure: StructureSplitResources | None = None
+    ema_tail: spy.NDBuffer | None = None
+    all_visible: spy.NDBuffer | None = None
 
     @property
     def num_tiles(self) -> int:
@@ -468,6 +472,7 @@ def allocate(
     fast_backward: bool = False,
     fused_backward_adam: bool = False,
     batch_grad_accum: bool = False,
+    ema_tail: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use."""
     types = _reflect_types(shared_data_module)
@@ -523,7 +528,7 @@ def allocate(
     grad_seeds = ({} if fast_backward else
                   {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
                    for name in GRAD_2D_SEED_COMPONENTS})
-    seed_aos = (allocator.typed_buffer("gradients.seed_aos", "float", max_splats * 12)
+    seed_aos = (allocator.typed_buffer("gradients.seed_aos", "float", max_splats * SEED_AOS_STRIDE)
                 if fast_backward else None)
     adam_state = allocator.typed_buffer("adam.state", types.adam, max_splats)
 
@@ -582,9 +587,9 @@ def allocate(
                         if structure_probes else None),
             probe_slot_scratch=(allocator.uint_buffer("structure.probe_slot_scratch", max_splats)
                                 if structure_probes else None),
-            probe_seen_high=(allocator.uint_buffer("structure.probe_seen_high", max_splats * 27)
+            probe_seen_high=(allocator.uint_buffer("structure.probe_seen_high", max_splats * PROBE_CELLS)
                              if structure_probes else None),
-            probe_lossgrad=(allocator.typed_buffer("structure.probe_lossgrad", "float", max_splats * 27)
+            probe_lossgrad=(allocator.typed_buffer("structure.probe_lossgrad", "float", max_splats * PROBE_CELLS)
                             if structure_probes else None),
             probe_keep_bits=(allocator.uint_buffer("structure.probe_keep_bits", max_splats)
                              if structure_probes else None),
@@ -625,6 +630,10 @@ def allocate(
         cluster_visible=_all_clusters_visible(allocator, max_splats),
     )
 
+    ema_tail_buf = (allocator.typed_buffer("ema_tail_buf", "float4", max_splats)
+                    if ema_tail else None)
+    all_visible = _all_clusters_visible(allocator, max_splats) if batch_grad_accum else None
+
     active_count.copy_from_numpy(np.zeros(1, dtype=np.uint32))
     sort.stats.copy_from_numpy(np.zeros(2, dtype=np.uint32))
     raster.depth_sort.stats.copy_from_numpy(np.zeros(2, dtype=np.uint32))
@@ -635,7 +644,7 @@ def allocate(
         primitive=primitive, scan=scan, sort=sort, raster=raster, sh=sh,
         backward=backward, gradients=gradients, loss=loss, adam=adam,
         densification=densification, mip=mip, eta=eta, structure=structure,
-        ppisp=ppisp,
+        ppisp=ppisp, ema_tail=ema_tail_buf, all_visible=all_visible,
     )
 
 

@@ -41,7 +41,6 @@ class MortonReorder(ComputePass):
 
     KERNELS = {
         "snapshot_count": ("densify/densify_dispatch.slang", "snapshotCount"),
-        "encode": (_MORTON, "mortonEncode"),
         "encode30": (_MORTON, "mortonEncode30"),
         "scatter_gaussian": (_MORTON, "mortonScatterGaussian"),
         "scatter_adam": (_MORTON, "mortonScatterAdam"),

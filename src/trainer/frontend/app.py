@@ -25,7 +25,12 @@ from trainer.backend.render.pipeline import (
     TrainingPipeline,
     _module_for_reflection,
     estimate_pipeline_bytes,
+    resolve_fast_modes,
 )
+
+# Depth quantization knee for fused (tile_id | depth) binning keys, scaled to scene extent.
+_DEPTH_SCALE_MIN = 0.5
+_DEPTH_SCALE_EXTENT_FACTOR = 0.4
 from trainer.config.config import (
     DensificationProperties,
     IterationContextualVariables,
@@ -409,17 +414,9 @@ class TrainingApplication:
         """The Slang session compiling the shader specialization of the current args."""
         return self.slang_sessions.session_for(shader_specialization(self.args))
 
-    def _batch_schedule(self) -> tuple[list[int], list[int]]:
-        sizes = list(getattr(self.args, "batch_sizes", None) or [1])
-        until = list(getattr(self.args, "batch_size_until", None) or [])
-        if len(sizes) != len(until) + 1 or any(b < 1 for b in sizes):
-            raise ValueError(f"invalid --batch-sizes {sizes} / --batch-size-until {until}")
-        return sizes, until
-
     def _create_pipeline_for_scene(self, scene: SceneContext) -> None:
         """Build the training pipeline for a loaded scene (device must exist)."""
         session = self.slang_session()
-        sizes, _ = self._batch_schedule()
         self.pipeline = create_pipeline(
             device=self.device,
             gpu_lock=self.gpu_lock,
@@ -429,11 +426,10 @@ class TrainingApplication:
             config=self._config,
             initial_state=scene.colmapScene.initial_points,
             slang_session=session,
-            batch_grad_accum=max(sizes) > 1,
         )
         strength = getattr(self.args, "lens_strength", None)
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
-        self._pipeline.rasterizer.depth_scale = max(0.5, float(scene.extent) * 0.4)
+        self._pipeline.rasterizer.depth_scale = max(_DEPTH_SCALE_MIN, float(scene.extent) * _DEPTH_SCALE_EXTENT_FACTOR)
         self._pipeline.mip_filter.set_cameras(
             [scene.colmapScene.images[i].camera for i in scene.train_indices])
 
@@ -453,19 +449,9 @@ class TrainingApplication:
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
                      "height": scene.height, "sh_degree": args.sh_degree}
-            fast_bwd = (
-                bool(args.fast_backward)
-                and not self._config.stbn.enabled
-                and self.device.has_feature(spy.Feature.atomic_float)
-                and self.device.has_feature(spy.Feature.half)
+            fast_bwd, _, fused_adam = resolve_fast_modes(
+                self.device, self._config.raster, self._config.regularization, self._config.stbn
             )
-            fused_adam = (
-                fast_bwd
-                and bool(args.fused_backward_adam)
-                and self._config.regularization.opacity_weight == 0.0
-                and self._config.regularization.scale_weight == 0.0
-            )
-            sizes, _ = self._batch_schedule()
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
                 ppisp_view_count=ppisp_view_count,
@@ -473,7 +459,8 @@ class TrainingApplication:
                 structure_probes=bool(args.probe_splitting),
                 fast_backward=fast_bwd,
                 fused_backward_adam=fused_adam,
-                batch_grad_accum=max(sizes) > 1, **shape)
+                batch_grad_accum=max(self._config.schedule.batch_sizes) > 1,
+                ema_tail=self._config.optimizer.ema_decay > 0.0, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + target_bytes
@@ -1010,14 +997,10 @@ class TrainingLoop:
                              if pipeline.stbn_config.enabled else None)
 
         self.training_step = 0
-        self._batch_sizes = list(getattr(args, "batch_sizes", None) or [1])
-        self._batch_size_until = list(getattr(args, "batch_size_until", None) or [])
-        self._ema_decay = float(getattr(args, "ema_decay", 0.0) or 0.0)
-        self._ema_all_main = bool(getattr(args, "ema_all_main", False))
-        self._ema_buf = None
+        self._batch_sizes = config.schedule.batch_sizes
+        self._batch_size_until = config.schedule.batch_size_until
+        self._ema_decay = config.optimizer.ema_decay
         self._ema_initialized = False
-        self._ema_update_k = None
-        self._ema_commit_k = None
         self.gaussian_count = scene.initial_gaussian_count
         self.eval_time_total = 0.0
         self.psnr_curve_records: list[dict] = []
@@ -1133,19 +1116,37 @@ class TrainingLoop:
                 return stage
         return None
 
+    def _view_resources(
+        self, step: int, camera_index: int, stage: dict[str, Any] | None, score: bool
+    ) -> tuple[Any, int, int, Any, Any, DensificationProperties, StbnVariables | None]:
+        camera_entry = self.scene.colmapScene.images[camera_index]
+        if stage is not None:
+            camera_entry = replace(camera_entry, camera=stage["cameras"][camera_index])
+            width, height = stage["width"], stage["height"]
+            structure = stage["structures"].get(camera_index)
+            target = stage["targets"].get(camera_index)
+            dst = stage["owned_target"]
+        else:
+            width, height = self.scene.width, self.scene.height
+            structure = self.structure_textures.get(camera_index)
+            target = self.target_textures.get(camera_index)
+            dst = None
+        dens_props = DensificationProperties(
+            structure_tensor_texture=structure if score else None,
+            # TODO: normalize the hyperparameters instead of rescaling this threshold here.
+            structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * width * height * 3.0) if score else None},
+            track_blend_weight=self._tracks_blend_weight(step),
+            track_screen_grad=self._tracks_screen_grad(step),
+        )
+        return camera_entry, width, height, target, dst, dens_props, self._stbn_variables(camera_index)
+
     def _next_iteration(self) -> IterationContext:
         self.training_step += 1
         camera_index = self.sampler.next()
         stage = self._stage_for_step(self.training_step)
-        camera_entry = self.scene.colmapScene.images[camera_index]
-        if stage is not None:
-            camera_entry = replace(camera_entry, camera=stage["cameras"][camera_index])
-            active_w, active_h = stage["width"], stage["height"]
-            active_structure = stage["structures"].get(camera_index)
-        else:
-            active_w, active_h = self.scene.width, self.scene.height
-            active_structure = self.structure_textures.get(camera_index)
         score = self._should_accumulate_structure(self.training_step)
+        camera_entry, _, _, _, _, dens_props, stbn_vars = self._view_resources(
+            self.training_step, camera_index, stage, score)
         lr_step = min(self.training_step, self.schedule.config.optimization_steps)
         learning_rates = self.learning_rates.at(lr_step - 1)
         if self.args.lr_recipe == LearningRateRecipe.SHORT:
@@ -1170,14 +1171,8 @@ class TrainingLoop:
             iteration_contextual_variables=IterationContextualVariables(
                 hardness_value=(self.extinction_hardness_schedule.at(self.training_step) if self.extinction_hardness_schedule is not None else 1.0),
                 sh_degree=(self.appearance_schedule.at(self.training_step) if self.appearance_schedule is not None else int(self.args.sh_degree)),
-                densification_variables=DensificationProperties(
-                    structure_tensor_texture=active_structure if score else None,
-                    # TODO: normalize the hyperparameters instead of rescaling this threshold here.
-                    structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * active_w * active_h * 3.0) if score else None},
-                    track_blend_weight=self._tracks_blend_weight(self.training_step),
-                    track_screen_grad=self._tracks_screen_grad(self.training_step),
-                ),
-                contextual_stbn=self._stbn_variables(camera_index),
+                densification_variables=dens_props,
+                contextual_stbn=stbn_vars,
                 ppisp_view_index=camera_index if self.ppisp_enabled else None,
                 opacity_entropy_weight=entropy_weight,
                 scale_reg_decoupled=scale_reg_dec,
@@ -1218,29 +1213,15 @@ class TrainingLoop:
             cam_indices = [context.camera_index] + extra_cams
             views = []
             for idx in cam_indices:
-                if stage is not None:
-                    cam = stage["cameras"][idx]
-                    aw, ah = stage["width"], stage["height"]
-                    ast = stage["structures"].get(idx)
-                    tgt = stage["targets"][idx]
-                    dst = stage["owned_target"]
-                else:
-                    cam = self.scene.colmapScene.images[idx].camera
-                    aw, ah = self.scene.width, self.scene.height
-                    ast = self.structure_textures.get(idx)
-                    tgt = self.target_textures[idx]
-                    dst = None
+                cam_entry, aw, ah, tgt, dst, dens_props, stbn_vars = self._view_resources(
+                    context.step_number, idx, stage, score)
                 ctx_v = replace(
                     context.iteration_contextual_variables,
-                    densification_variables=DensificationProperties(
-                        structure_tensor_texture=ast if score else None,
-                        structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * aw * ah * 3.0) if score else None},
-                        track_blend_weight=self._tracks_blend_weight(context.step_number),
-                        track_screen_grad=self._tracks_screen_grad(context.step_number),
-                    ),
-                    contextual_stbn=self._stbn_variables(idx),
+                    densification_variables=dens_props,
+                    contextual_stbn=stbn_vars,
+                    ppisp_view_index=idx if self.ppisp_enabled else None,
                 )
-                views.append((cam, ctx_v, tgt, dst, aw * ah))
+                views.append((cam_entry.camera, ctx_v, tgt, dst, aw * ah))
             total_pixels = float(sum(v[4] for v in views))
             with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):
                 for vi, (cam, ctx_v, tgt, dst, _) in enumerate(views):
@@ -1258,36 +1239,14 @@ class TrainingLoop:
                     if vi < batch_size - 1:
                         self.runtime.queue_limiter.record(pipeline.last_submit_id)
         if self._ema_decay > 0.0 and context.step_number > self.args.densify_to:
-            if self._ema_buf is None:
-                self._ema_buf = pipeline.device.create_buffer(
-                    size=pipeline.buffers.primitive.values.storage.size,
-                    usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
-                    label="ema_tail_buf",
-                )
-                self._ema_update_k = pipeline.kernels.kernel("optimizers/ema_tail.slang", "emaUpdate")
-                self._ema_commit_k = pipeline.kernels.kernel("optimizers/ema_tail.slang", "emaCommit")
             with pipeline.commands.recording("ema_tail"):
-                pipeline.commands.dispatch(
-                    self._ema_update_k, "ema_update",
-                    thread_count=[pipeline.max_splats, 1, 1],
-                    gaussians=pipeline.buffers.primitive.values.storage,
-                    num_gaussians_counter=pipeline.buffers.primitive.active_count.storage,
-                    ema_buf=self._ema_buf,
+                pipeline.optimizer.record_ema_update(
                     decay=self._ema_decay,
-                    init_only=0 if self._ema_initialized else 1,
-                    max_splats=pipeline.max_splats,
+                    init_only=not self._ema_initialized,
                 )
                 self._ema_initialized = True
                 if context.step_number == self.args.iters:
-                    pipeline.commands.dispatch(
-                        self._ema_commit_k, "ema_commit",
-                        thread_count=[pipeline.max_splats, 1, 1],
-                        gaussians=pipeline.buffers.primitive.values.storage,
-                        num_gaussians_counter=pipeline.buffers.primitive.active_count.storage,
-                        ema_buf=self._ema_buf,
-                        all_main=1 if self._ema_all_main else 0,
-                        max_splats=pipeline.max_splats,
-                    )
+                    pipeline.optimizer.record_ema_commit()
         self.runtime.queue_limiter.record(pipeline.last_submit_id)
         if context.step_number % self.args.stream_every == 0:
             self.runtime.viewer.push_snapshot(pipeline)

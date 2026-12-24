@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from trainer.backend.compute.execution import SEED_AOS_STRIDE
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.compute.passes import ComputePass
@@ -41,18 +42,26 @@ class AdamOptimizer(ComputePass):
         "accum_batch_grads_sh": ("optimizers/accum_batch_grads.slang", "accumBatchViewGradsSH"),
     }
 
+    EMA_KERNELS = {
+        "ema_update": ("optimizers/ema_tail.slang", "emaUpdate"),
+        "ema_commit": ("optimizers/ema_tail.slang", "emaCommit"),
+    }
+
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  primitive: PrimitiveStorage, adam: AdamResources,
                  gradients: GradientResources, sh: SphericalHarmonicsResources | None,
                  cluster_visible: spy.NDBuffer, capacity: int,
                  width: int, height: int,
-                 config: OptimizerConfig | None = None) -> None:
-        super().__init__(commands, kernels)
+                 config: OptimizerConfig | None = None,
+                 ema_tail: spy.NDBuffer | None = None) -> None:
+        extra = (self.EMA_KERNELS,) if ema_tail is not None else ()
+        super().__init__(commands, kernels, extra_kernels=extra)
         self._primitive = primitive
         self._adam = adam
         self._gradients = gradients
         self._sh = sh
         self._cluster_visible = cluster_visible
+        self._ema_tail = ema_tail
         self._capacity = capacity
         self._pixels = float(width * height)
         self.config = config or OptimizerConfig()
@@ -253,7 +262,6 @@ class AdamOptimizer(ComputePass):
             track_blend_weight=1 if track_blend_weight else 0,
             frame_dim=[float(fw), float(fh)],
             pixel_scale=float(pixel_scale),
-            first_view=1 if first_view else 0,
             use_active_bits=1 if (use_active_bits and active_bits is not None) else 0,
             max_splats=int(self._capacity),
         )
@@ -265,11 +273,38 @@ class AdamOptimizer(ComputePass):
                     features_rest_grad=self._sh.features_rest_grad.storage,
                     active_sh_degree=int(sh_degree),
                     rest_floats=int(self._sh.rest_floats),
+                    first_view=1 if first_view else 0,
                     **common)
             else:
                 self._dispatch_indirect(
                     self._k.accum_batch_grads, "accum_batch_grads", args,
                     **common)
+
+    def record_ema_update(self, *, decay: float, init_only: bool) -> None:
+        """Update the post-densify EMA tail buffer for (opacity, log_scale)."""
+        assert self._ema_tail is not None
+        self._dispatch(
+            self._k.ema_update, "ema_update",
+            thread_count=[self._capacity, 1, 1],
+            gaussians=self._primitive.values.storage,
+            num_gaussians_counter=self._primitive.active_count.storage,
+            ema_buf=self._ema_tail.storage,
+            decay=float(decay),
+            init_only=1 if init_only else 0,
+            max_splats=self._capacity,
+        )
+
+    def record_ema_commit(self) -> None:
+        """Write averaged (opacity, log_scale) from the EMA tail buffer back to gaussians."""
+        assert self._ema_tail is not None
+        self._dispatch(
+            self._k.ema_commit, "ema_commit",
+            thread_count=[self._capacity, 1, 1],
+            gaussians=self._primitive.values.storage,
+            num_gaussians_counter=self._primitive.active_count.storage,
+            ema_buf=self._ema_tail.storage,
+            max_splats=self._capacity,
+        )
 
     def clear_state(self) -> None:
         """Zero every moment (after a wholesale parameter replacement)."""
@@ -295,7 +330,7 @@ class AdamOptimizer(ComputePass):
                 grad_buffer=buffer.storage,
                 max_splats=buf_len)
         if self._gradients.seed_aos is not None:
-            count = self._capacity * 12
+            count = self._capacity * SEED_AOS_STRIDE
             self._dispatch(self._k.clear_uint, "seed_aos_clear",
                 thread_count=[count, 1, 1],
                 buffer=self._gradients.seed_aos.storage,

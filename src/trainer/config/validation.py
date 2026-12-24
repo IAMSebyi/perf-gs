@@ -48,6 +48,14 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
         raise ConfigError("--adam-beta2 must be in (0, 1).")
     if args.adam_eps <= 0.0:
         raise ConfigError("--adam-eps must be > 0.")
+    if not 0.0 <= args.ema_decay < 1.0:
+        raise ConfigError("--ema-decay must be in [0, 1).")
+    if not 1 <= args.fused_binning_depth_bits <= 24:
+        raise ConfigError("--fused-binning-depth-bits must be in [1, 24].")
+    if args.screen_grad_every < 1:
+        raise ConfigError("--screen-grad-every must be >= 1.")
+    if args.sad_eta_low < 0.0 or args.sad_eta_high <= args.sad_eta_low:
+        raise ConfigError("--sad-eta-low must be >= 0 and strictly less than --sad-eta-high.")
     scales = args.res_downscales or []
     cutoffs = args.res_downscale_until or []
     if len(scales) != len(cutoffs):
@@ -56,6 +64,12 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
         raise ConfigError("--res-downscales must be >= 1 and strictly decreasing.")
     if any(u < 1 for u in cutoffs) or any(a >= b for a, b in zip(cutoffs, cutoffs[1:])):
         raise ConfigError("--res-downscale-until must be >= 1 and strictly increasing.")
+    batch_sizes = args.batch_sizes or [1]
+    batch_until = args.batch_size_until or []
+    if len(batch_sizes) != len(batch_until) + 1 or any(b < 1 for b in batch_sizes):
+        raise ConfigError("--batch-sizes must contain positive ints with len == len(--batch-size-until) + 1.")
+    if any(u < 1 for u in batch_until) or any(a >= b for a, b in zip(batch_until, batch_until[1:])):
+        raise ConfigError("--batch-size-until must be >= 1 and strictly increasing.")
     # The radix sort dispatches one group per 2,048 keys along a single GPU dimension.
     max_pairs = 65_535 * 2_048
     if args.max_sort_pairs is not None and not 1 <= args.max_sort_pairs <= max_pairs:

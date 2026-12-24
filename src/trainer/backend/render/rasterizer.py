@@ -8,7 +8,12 @@ import numpy as np
 import slangpy as spy
 
 from trainer.backend.compute.algorithms import PrefixScan, RadixSort
-from trainer.backend.compute.execution import CLUSTER_SIZE, TILE_HEIGHT, TILE_WIDTH
+from trainer.backend.compute.execution import (
+    CLUSTER_SIZE,
+    RASTER_BUCKET_SIZE,
+    TILE_HEIGHT,
+    TILE_WIDTH,
+)
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.compute.passes import ComputePass
@@ -22,6 +27,9 @@ from trainer.config.config import IterationContextualVariables, RasterConfig
 from trainer.data.dataset import Camera
 
 _CAMERA_BYTES = 144   # CameraData: two 4x4 matrices + image size, padded to 16 bytes
+_CLUSTER_AABB_REFRESH_EVERY = 16
+# Reserve at least 8 bits of the 32-bit fused (tile_id | depth) sort key for depth ordering.
+_FUSED_BINNING_MAX_TILE_BITS = 24
 
 
 class Rasterizer(ComputePass):
@@ -87,7 +95,7 @@ class Rasterizer(ComputePass):
         self._fast_forward = fast_forward
         self._cluster_aabb_dirty = True
         self._cluster_aabb_age = 0
-        self._cluster_aabb_refresh_every = 16
+        self._cluster_aabb_refresh_every = _CLUSTER_AABB_REFRESH_EVERY
         self.depth_scale: float = 2.0
         self.last_used_fused_binning: bool = False
         self.camera_buffer = device.create_buffer(
@@ -122,14 +130,14 @@ class Rasterizer(ComputePass):
         self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
 
     def record(self, camera: Camera, contextual: IterationContextualVariables,
-               *, compact_box_mult: float = 1.0) -> None:
+               *, compact_box_mult: float = 1.0, emit_active_bits: bool = True) -> None:
         self.upload_camera(camera)
         k, r = self._k, self.raster
         primitive, config = self._primitive, self.config
         num_tiles, capacity = self.num_tiles, self._capacity
 
         tile_bits = max(1, (num_tiles - 1).bit_length())
-        use_fused_binning = (config.fused_binning and tile_bits <= 24)
+        use_fused_binning = (config.fused_binning and tile_bits <= _FUSED_BINNING_MAX_TILE_BITS)
         self.last_used_fused_binning = use_fused_binning
         pairs = self._sort.resources
         pair_count = self._scan.resources.total
@@ -210,7 +218,7 @@ class Rasterizer(ComputePass):
                     depth_bits=depth_bits,
                     depth_scale=self.depth_scale,
                     write_structure_data=write_struct,
-                    emit_active_bits=1,
+                    emit_active_bits=1 if emit_active_bits else 0,
                     max_sort_pairs=pairs.capacity,
                     max_splats=capacity,
                 )
@@ -341,7 +349,7 @@ class Rasterizer(ComputePass):
             if self._fast_forward and contextual.hardness_value == 1.0:
                 # One warp per tile (4 tiles/workgroup), groupshared 32-splat buckets.
                 self._dispatch(k.forward_fast, "forward_fast",
-                    thread_count=[num_tiles * 32, 1, 1],
+                    thread_count=[num_tiles * RASTER_BUCKET_SIZE, 1, 1],
                     blend_data=r.blend_data.storage,
                     tile_start=r.tile_start.storage,
                     tile_end=r.tile_end.storage,

@@ -47,6 +47,16 @@ def test_defaults_pass_in_every_mode(mode) -> None:
     {"optimizer_prune_fraction": -0.1},
     {"optimizer_prune_fraction": 1.0},
     {"optimizer_prune_fraction": 0.1, "densify_mode": "simple"},
+    {"ema_decay": -0.1},
+    {"ema_decay": 1.0},
+    {"fused_binning_depth_bits": 0},
+    {"fused_binning_depth_bits": 25},
+    {"screen_grad_every": 0},
+    {"sad_eta_low": -0.1},
+    {"sad_eta_low": 1.0, "sad_eta_high": 1.0},
+    {"batch_sizes": [4, 2], "batch_size_until": []},
+    {"batch_sizes": [0, 2], "batch_size_until": [500]},
+    {"batch_sizes": [4, 2, 1], "batch_size_until": [500, 400]},
 ])
 def test_fatal_scalar_combinations_raise(overrides) -> None:
     with pytest.raises(ConfigError):

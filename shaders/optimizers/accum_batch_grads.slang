@@ -11,8 +11,7 @@
 #include "../primitives/gaussian/sh.slang"
 #include "../primitives/gaussian/eval.slang"
 #include "common/execution.slang"
-
-static const uint SEED_AOS_STRIDE = 12u;
+#include "../rasterize/tile_binned/fast_common.slang"
 
 void _accumCore(
     uint gid,
@@ -34,9 +33,6 @@ void _accumCore(
     RWStructuredBuffer<fixed_t> grad_rot_y,
     RWStructuredBuffer<fixed_t> grad_rot_z,
     RWStructuredBuffer<fixed_t> grad_opacity,
-    RWStructuredBuffer<fixed_t> grad_color_r,
-    RWStructuredBuffer<fixed_t> grad_color_g,
-    RWStructuredBuffer<fixed_t> grad_color_b,
     uint mip_enabled,
     float kernel_size,
     uint track_screen_grad,
@@ -156,7 +152,6 @@ void accumBatchViewGrads(
     uniform uint track_blend_weight,
     uniform float2 frame_dim,
     uniform float pixel_scale,
-    uniform uint first_view,
     uniform uint use_active_bits,
     uniform uint max_splats)
 {
@@ -173,7 +168,7 @@ void accumBatchViewGrads(
                grad_mean_x, grad_mean_y, grad_mean_z,
                grad_log_scale_x, grad_log_scale_y, grad_log_scale_z,
                grad_rot_w, grad_rot_x, grad_rot_y, grad_rot_z,
-               grad_opacity, grad_color_r, grad_color_g, grad_color_b,
+               grad_opacity,
                mip_enabled, kernel_size, track_screen_grad, track_blend_weight,
                frame_dim, pixel_scale, any_color, g_color, g);
     if (any_color)
@@ -251,7 +246,7 @@ void accumBatchViewGradsSH(
                grad_mean_x, grad_mean_y, grad_mean_z,
                grad_log_scale_x, grad_log_scale_y, grad_log_scale_z,
                grad_rot_w, grad_rot_x, grad_rot_y, grad_rot_z,
-               grad_opacity, grad_color_r, grad_color_g, grad_color_b,
+               grad_opacity,
                mip_enabled, kernel_size, track_screen_grad, track_blend_weight,
                frame_dim, pixel_scale, any_color, g_color, g);
 

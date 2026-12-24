@@ -13,6 +13,7 @@ import slangpy as spy
 
 from trainer.backend.compute.algorithms import PrefixScan, RadixSort
 from trainer.backend.compute.device import SHADERS_DIR
+from trainer.backend.compute.execution import SEED_AOS_STRIDE
 from trainer.backend.compute.gpu import CommandRecorder, GpuRuntime
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.densify.morton import MortonReorder
@@ -64,6 +65,38 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
     return max(buffers.DEFAULT_MAX_SORT_PAIRS, max_splats * 6)
 
 
+def resolve_fast_modes(
+    device: spy.Device,
+    raster_config: RasterConfig,
+    regularization_config: RegularizationConfig,
+    stbn_config: StbnConfig,
+    *,
+    use_persplat_backward: bool = True,
+    use_flat_bucket_backward: bool = True,
+) -> tuple[bool, bool, bool]:
+    """Return ``(fast_backward, coopmat_backward, fused_backward_adam)`` supported on ``device``."""
+    fast_backward = (
+        bool(raster_config.fast_backward)
+        and use_persplat_backward
+        and use_flat_bucket_backward
+        and not stbn_config.enabled
+        and device.has_feature(spy.Feature.atomic_float)
+        and device.has_feature(spy.Feature.half)
+    )
+    coopmat_backward = (
+        fast_backward
+        and bool(raster_config.coopmat_backward)
+        and device.has_feature(spy.Feature.cooperative_matrix)
+    )
+    fused_backward_adam = (
+        fast_backward
+        and bool(raster_config.fused_backward_adam)
+        and regularization_config.opacity_weight == 0.0
+        and regularization_config.scale_weight == 0.0
+    )
+    return fast_backward, coopmat_backward, fused_backward_adam
+
+
 def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             height: int, sh_degree: int, structure_aware: bool = False,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
@@ -71,7 +104,8 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             structure_probes: bool = False,
                             fast_backward: bool = False,
                             fused_backward_adam: bool = False,
-                            batch_grad_accum: bool = False) -> int:
+                            batch_grad_accum: bool = False,
+                            ema_tail: bool = False) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
     sizes = {"max_splats": max_splats, "width": width, "height": height,
              "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
@@ -84,6 +118,7 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
         sizes["fast_backward"] = fast_backward
         sizes["fused_backward_adam"] = fused_backward_adam
         sizes["batch_grad_accum"] = batch_grad_accum
+        sizes["ema_tail"] = ema_tail
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
 
@@ -156,34 +191,23 @@ class TrainingPipeline:
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._structure_probes = self._structure_aware and self.structure_config.probe_splitting
-        self._fast_backward = (
-            not viewer_only
-            and bool(self.raster_config.fast_backward)
-            and self.use_persplat_backward
-            and self.use_flat_bucket_backward
-            and not self.stbn_config.enabled
-            and device.has_feature(spy.Feature.atomic_float)
-            and device.has_feature(spy.Feature.half)
-        )
-        if not viewer_only and self.raster_config.fast_backward and not self._fast_backward:
-            print("[fast-backward] unsupported for this run/device; falling back to per-bucket backward")
-        self._coopmat_backward = (
-            self._fast_backward
-            and bool(self.raster_config.coopmat_backward)
-            and device.has_feature(spy.Feature.cooperative_matrix)
-        )
-        if not viewer_only and self.raster_config.coopmat_backward and not self._coopmat_backward:
-            print("[coopmat-backward] unsupported for this run/device; using WaveActiveSum fast backward")
-        self._fused_backward_adam = (
-            self._fast_backward
-            and bool(self.raster_config.fused_backward_adam)
-            and self.regularization_config.opacity_weight == 0.0
-            and self.regularization_config.scale_weight == 0.0
-        )
-        if not viewer_only and self.raster_config.fused_backward_adam and not self._fused_backward_adam:
-            print("[fused-backward-adam] requires --fast-backward and zero opacity/scale reg; using separate passes")
+        if viewer_only:
+            self._fast_backward = self._coopmat_backward = self._fused_backward_adam = False
+        else:
+            self._fast_backward, self._coopmat_backward, self._fused_backward_adam = resolve_fast_modes(
+                device, self.raster_config, self.regularization_config, self.stbn_config,
+                use_persplat_backward=self.use_persplat_backward,
+                use_flat_bucket_backward=self.use_flat_bucket_backward,
+            )
+            if self.raster_config.fast_backward and not self._fast_backward:
+                print("[fast-backward] unsupported for this run/device; falling back to per-bucket backward")
+            if self.raster_config.coopmat_backward and not self._coopmat_backward:
+                print("[coopmat-backward] unsupported for this run/device; using WaveActiveSum fast backward")
+            if self.raster_config.fused_backward_adam and not self._fused_backward_adam:
+                print("[fused-backward-adam] requires --fast-backward and zero opacity/scale reg; using separate passes")
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
         self._batch_grad_accum = bool(batch_grad_accum) and not viewer_only
+        self._ema_tail = (self.optimizer_config.ema_decay > 0.0) and not viewer_only
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
                      else StbnMask.for_config(device, self.stbn_config))
@@ -204,7 +228,7 @@ class TrainingPipeline:
         if self.structure_densifier is not None:
             self.structure_densifier.clear_scores()
         if self._fast_backward and self.buffers.gradients.seed_aos is not None:
-            count = self.max_splats * 12
+            count = self.max_splats * SEED_AOS_STRIDE
             with self.commands.recording("clear_seed_aos"):
                 self.commands.dispatch(
                     self.kernels.kernel(*AdamOptimizer.KERNELS["clear_uint"]),
@@ -213,14 +237,7 @@ class TrainingPipeline:
                     buffer=self.buffers.gradients.seed_aos.storage,
                     count=count,
                 )
-        self._all_visible = None
-        if self._batch_grad_accum:
-            n_clusters = self.buffers.raster.cluster_visible.shape[0]
-            self._all_visible = spy.NDBuffer(
-                device=self.device, dtype="uint", shape=(n_clusters,),
-                usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
-            )
-            self._all_visible.copy_from_numpy(np.ones(n_clusters, dtype=np.uint32))
+        self._all_visible = self.buffers.all_visible
 
     def _allocation_sizes(self) -> dict:
         sizes = dict(max_splats=self.max_splats, width=self.width, height=self.height,
@@ -233,6 +250,7 @@ class TrainingPipeline:
             sizes["fast_backward"] = self._fast_backward
             sizes["fused_backward_adam"] = self._fused_backward_adam
             sizes["batch_grad_accum"] = self._batch_grad_accum
+            sizes["ema_tail"] = self._ema_tail
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:
@@ -288,7 +306,8 @@ class TrainingPipeline:
         self.optimizer = AdamOptimizer(
             commands, kernels, primitive=b.primitive, adam=b.adam, gradients=b.gradients,
             sh=b.sh, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height, config=self.optimizer_config)
+            width=self.width, height=self.height, config=self.optimizer_config,
+            ema_tail=b.ema_tail)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
@@ -404,7 +423,12 @@ class TrainingPipeline:
         compact = config.compact_box_mult
         if config.compact_box_until and self.iteration >= config.compact_box_until:
             compact = 1.0
-        self.rasterizer.record(camera, contextual, compact_box_mult=compact)
+        emit_active_bits = (
+            self._batch_grad_accum
+            or (self._fused_backward_adam and self.optimizer_config.sparse_adam)
+        )
+        self.rasterizer.record(camera, contextual, compact_box_mult=compact,
+                               emit_active_bits=emit_active_bits)
 
     def record_loss(self, contextual: IterationContextualVariables, *,
                     rendered: spy.Texture | None = None) -> None:
@@ -559,7 +583,7 @@ class TrainingPipeline:
             return self.buffers.raster.output_image.to_numpy()[:self.rasterizer.height, :self.rasterizer.width]
 
     def read_bin_debug(self) -> tuple[np.ndarray, np.ndarray, int, int]:
-        b, r = self.buffers, self.buffers.raster
+        r = self.buffers.raster
         with self.gpu_lock:
             starts = r.tile_start.to_numpy().view(np.uint32)
             ends = r.tile_end.to_numpy().view(np.uint32)
