@@ -1,0 +1,24 @@
+scripts/running/instantgs_ablation.py
+  s_3dbff85616a249::t_d1a8774829ee7a 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7f5be48510062f275da834ca5ff788c1868de9cd",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_3dbff85616a249": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a319-3298-7761-8e93-2f750f8aa7a3",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
