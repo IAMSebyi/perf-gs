@@ -291,8 +291,9 @@ def test_reconstruction_io_failure_keeps_hub_retryable(tmp_path, monkeypatch):
     hub.app._viewer.shutdown_event = threading.Event()
 
     def fail(_tools, _source, _out, **kwargs):
-        assert kwargs["device"] is hub.app.device
-        assert kwargs["gpu_lock"] is hub.app.gpu_lock
+        # Hub UI swapchain rendering must stay isolated from SfM compute work.
+        assert kwargs.get("device") is None
+        assert kwargs.get("gpu_lock") is None
         assert kwargs["cancel_event"] is hub.app._viewer.shutdown_event
         raise OSError("disk full")
 

@@ -548,8 +548,9 @@ class TrainingHub:
                 progress=_progress_relay(state, reconstruction_parser()),
                 mapper=state.mapper,
                 backend=getattr(self.app.args, "backend", "vulkan"),
-                device=self.app.device,
-                gpu_lock=self.app.gpu_lock,
+                # Isolate SfM onto its own compute device so Hub UI swapchain rendering never races.
+                device=None,
+                gpu_lock=None,
                 cancel_event=self.app._viewer.shutdown_event,
             )
         except ReconstructionCancelledError:
