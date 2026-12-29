@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import threading
 
-from trainer.frontend.viewer.viewer import TRAINING_SCENE_FPS, Viewer
+from trainer.frontend.viewer.viewer import HUB_IDLE_FPS, TRAINING_SCENE_FPS, Viewer
 
 
 class _Rig:
@@ -194,3 +194,35 @@ def test_suspending_the_budget_also_forces_a_repaint() -> None:
     assert not viewer._scene_due(10.0)
     Viewer.suspend_frame_budget(viewer)
     assert viewer._scene_dirty.is_set()
+
+
+def test_frame_interval_paces_hub_idle_and_busy_states() -> None:
+    from types import SimpleNamespace
+
+    viewer = _viewer(training=False, parked=False)
+    viewer._hub = False
+    viewer._has_data = False
+    idle_view = SimpleNamespace(busy=False)
+    busy_view = SimpleNamespace(busy=True)
+
+    # Normal CLI inspection with no training or busy background work stays uncapped.
+    assert viewer._frame_interval(idle_view) == 0.0
+
+    # Empty Hub idles at HUB_IDLE_FPS instead of spinning; busy background work throttles to TRAINING_SCENE_FPS.
+    viewer._hub = True
+    assert viewer._frame_interval(idle_view) == 1.0 / HUB_IDLE_FPS
+    assert viewer._frame_interval(busy_view) == 1.0 / TRAINING_SCENE_FPS
+
+    # Once a 3D scene or point cloud is loaded and nothing is busy, Hub inspection is uncapped.
+    viewer._has_data = True
+    assert viewer._frame_interval(idle_view) == 0.0
+    assert viewer._frame_interval(busy_view) == 1.0 / TRAINING_SCENE_FPS
+
+    # Explicit budget suspension or paused training always uncapped.
+    viewer._training_active = True
+    assert viewer._frame_interval(busy_view) == FRAME
+    viewer._pause_event.set()
+    assert viewer._frame_interval(busy_view) == 0.0
+    viewer._pause_event.clear()
+    Viewer.suspend_frame_budget(viewer)
+    assert viewer._frame_interval(busy_view) == 0.0

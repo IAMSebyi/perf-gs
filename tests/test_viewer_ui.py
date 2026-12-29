@@ -527,3 +527,68 @@ class _KeyEvent:
 
     def is_key_release(self) -> bool:
         return self._kind == "release"
+
+
+def test_log_block_wraps_incrementally_and_handles_rollover(monkeypatch):
+    from trainer.frontend.viewer.ui import panel as panel_mod
+
+    class _FakeListBox:
+        def __init__(self, parent, widget_id, *, value, items, height_in_items):
+            self.items = items
+            self.height_in_items = height_in_items
+            self.visible = True
+
+    wrap_calls = []
+    real_wrap = panel_mod.textmod.wrap
+
+    def counted_wrap(line, wrap_width):
+        wrap_calls.append(line)
+        return real_wrap(line, wrap_width)
+
+    monkeypatch.setattr(panel_mod.spy.ui, "ListBox", _FakeListBox)
+    monkeypatch.setattr(panel_mod.textmod, "wrap", counted_wrap)
+
+    log_seq = ("first entry", "second entry", "third entry")
+    block = panel_mod._LogBlock(
+        parent=None, widget_id="log", getter=lambda: log_seq,
+        lines=4, height_getter=lambda: 600.0, scale=1.0,
+    )
+
+    block.refresh(420.0)
+    assert len(wrap_calls) == 3
+    assert block._box.visible is True
+
+    # Identical sequence + width skips wrapping completely.
+    wrap_calls.clear()
+    block.refresh(420.0)
+    assert wrap_calls == []
+
+    # Appending wraps only the newly added line.
+    log_seq = (*log_seq, "fourth entry")
+    block.refresh(420.0)
+    assert wrap_calls == ["fourth entry"]
+
+    # Repeat collapse updates only the tail line.
+    wrap_calls.clear()
+    log_seq = ("first entry", "second entry", "third entry", "fourth entry  (x2)")
+    block.refresh(420.0)
+    assert wrap_calls == ["fourth entry  (x2)"]
+
+    # Rollover (even when repeated prefix values appear at index 0) wraps only the pushed tail.
+    log_seq = ("dup", "dup", "mid", "tail")
+    block.refresh(420.0)
+    wrap_calls.clear()
+    log_seq = ("dup", "mid", "tail", "pushed")
+    block.refresh(420.0)
+    assert wrap_calls == ["pushed"]
+    expected = [w for line in log_seq for w in real_wrap(line, 420.0 * 0.62)]
+    assert block._box.items == expected
+
+    # Width change re-wraps everything; clearing empties and hides the box.
+    wrap_calls.clear()
+    block.refresh(360.0)
+    assert len(wrap_calls) == len(log_seq)
+    log_seq = ()
+    block.refresh(360.0)
+    assert block._box.items == []
+    assert block._box.visible is False

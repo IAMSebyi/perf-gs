@@ -268,6 +268,7 @@ class FlyCamera:
 MOVE_TAGS = frozenset({"w", "a", "s", "d", "q", "e", "r", "t"})
 ROLL_SPEED_DEG_S = 60.0
 TRAINING_SCENE_FPS = 15.0
+HUB_IDLE_FPS = 30.0
 
 
 class _CameraRig:
@@ -645,6 +646,20 @@ class Viewer:
                 or self._pause_event.is_set()):
             return 0.0
         return 1.0 / TRAINING_SCENE_FPS
+
+    def _frame_interval(self, view=None) -> float:
+        """Frame interval for main loop pacing (training, busy hub, or empty hub)."""
+        training_interval = self._training_frame_interval()
+        if training_interval > 0.0:
+            return training_interval
+        if self._frame_budget_off.is_set() or (self._training_active and self._pause_event.is_set()):
+            return 0.0
+        if view is not None and getattr(view, "busy", False):
+            # Yield CPU/GIL and GPU queue while background workers inspect, reconstruct, or install tools.
+            return 1.0 / TRAINING_SCENE_FPS
+        if getattr(self, "_hub", False) and not getattr(self, "_has_data", False):
+            return 1.0 / HUB_IDLE_FPS
+        return 0.0
 
     def _scene_due(self, now: float) -> bool:
         interval = self._training_frame_interval()
@@ -1026,9 +1041,9 @@ class Viewer:
                     self._stop_event.set()
                     break
 
-                # Even a cached scene submits a UI pass and presents on the training GPU.
-                # Wait outside both locks, and count time already spent drawing this frame.
-                remaining = self._training_frame_interval() - (time.perf_counter() - now)
+                # Pace frames during active training or Hub background/idle states so the viewer
+                # yields the GIL and GPU queue cleanly; count time spent drawing this frame.
+                remaining = self._frame_interval(view) - (time.perf_counter() - now)
                 if remaining > 0:
                     self._stop_event.wait(remaining)
 

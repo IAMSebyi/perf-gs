@@ -79,26 +79,77 @@ class _LogBlock:
             parent, widget_id, value=-1, items=[], height_in_items=self._min_lines,
         )
         self._box.visible = False
-        self._cache: tuple[tuple[str, ...], float] | None = None
+        self._last_seq: object | None = None
+        self._width: float = -1.0
+        self._raw_lines: tuple[str, ...] = ()
+        self._per_line: list[list[str]] = []
+
+    def _wrap_incremental(self, raw: tuple[str, ...], wrap_width: float) -> list[list[str]]:
+        if not self._raw_lines:
+            return [textmod.wrap(line, wrap_width) for line in raw]
+        prev = self._raw_lines
+        n_prev = len(prev)
+        n_raw = len(raw)
+
+        prefix = 0
+        limit = min(n_prev, n_raw)
+        while prefix < limit and prev[prefix] == raw[prefix]:
+            prefix += 1
+        # Fast path for appends, identical prefixes, or repeat-count updates on the tail line.
+        if prefix >= n_prev - 1 and n_raw >= n_prev - 1:
+            per_line = self._per_line[:prefix]
+            per_line.extend(textmod.wrap(line, wrap_width) for line in raw[prefix:])
+            return per_line
+
+        # Check sliding-window rollover when bounded LogBuffer drops oldest lines.
+        first = raw[0]
+        for shift in range(1, n_prev):
+            if prev[shift] != first:
+                continue
+            overlap = min(n_prev - shift, n_raw)
+            if prev[shift : shift + overlap] == raw[:overlap]:
+                per_line = self._per_line[shift : shift + overlap]
+                per_line.extend(textmod.wrap(line, wrap_width) for line in raw[overlap:])
+                return per_line
+            if overlap > 1 and prev[shift : shift + overlap - 1] == raw[: overlap - 1]:
+                per_line = self._per_line[shift : shift + overlap - 1]
+                per_line.extend(textmod.wrap(line, wrap_width) for line in raw[overlap - 1 :])
+                return per_line
+
+        if prefix > 0:
+            per_line = self._per_line[:prefix]
+            per_line.extend(textmod.wrap(line, wrap_width) for line in raw[prefix:])
+            return per_line
+        return [textmod.wrap(line, wrap_width) for line in raw]
 
     def refresh(self, width: float) -> None:
         panel_h = self._height_getter()
         target_lines = max(self._min_lines, int((panel_h * 0.45) / (18.0 * self._scale)))
         if self._box.height_in_items != target_lines:
             self._box.height_in_items = target_lines
-        raw = tuple(str(line) for line in (self._getter() or ()))
-        if self._cache == (raw, width):
+        raw_seq = self._getter() or ()
+        if raw_seq is self._last_seq and width == self._width:
             return
-        self._cache = (raw, width)
+        raw = tuple(x if isinstance(x, str) else str(x) for x in raw_seq)
+        if raw == self._raw_lines and width == self._width:
+            self._last_seq = raw_seq
+            return
+        self._last_seq = raw_seq
         if not raw:
+            self._width = width
+            self._raw_lines = ()
+            self._per_line = []
             self._box.items = []
             self._box.visible = False
             return
-        wrapped: list[str] = []
         wrap_width = width * 0.62
-        for line in raw:
-            wrapped.extend(textmod.wrap(line, wrap_width))
-        self._box.items = wrapped
+        if width != self._width:
+            self._per_line = [textmod.wrap(line, wrap_width) for line in raw]
+        else:
+            self._per_line = self._wrap_incremental(raw, wrap_width)
+        self._width = width
+        self._raw_lines = raw
+        self._box.items = [item for group in self._per_line for item in group]
         self._box.visible = True
 
 
