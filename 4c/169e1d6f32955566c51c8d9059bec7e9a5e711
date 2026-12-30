@@ -1,0 +1,20 @@
+src/trainer/frontend/viewer/ui/panel.py
+  h_af746f1f05a814 82-123,130-131,133-137,139-141,146-152
+src/trainer/frontend/viewer/viewer.py
+  h_af746f1f05a814 271,650-663,1044-1046
+tests/test_viewer_scene_budget.py
+  h_af746f1f05a814 28,197-228
+tests/test_viewer_ui.py
+  h_af746f1f05a814 530-594
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4c169e1d6f32955566c51c8d9059bec7e9a5e711",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
