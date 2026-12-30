@@ -1,0 +1,16 @@
+src/trainer/frontend/hub.py
+  h_af746f1f05a814 551-553
+tests/test_hub_open.py
+  h_af746f1f05a814 294-296
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8be8014e60721588665e1a96822fd4e91626ae63",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
