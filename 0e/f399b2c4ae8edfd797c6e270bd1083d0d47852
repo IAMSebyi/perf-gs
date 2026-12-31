@@ -1,0 +1,16 @@
+shaders/rasterize/tile_binned/backward_coop.slang
+  h_af746f1f05a814 211-213,307,309-310,312,333,337,350-353,366-367,373
+src/trainer/backend/compute/timing.py
+  h_af746f1f05a814 12-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0ef399b2c4ae8edfd797c6e270bd1083d0d47852",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
