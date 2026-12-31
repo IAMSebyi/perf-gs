@@ -1,0 +1,99 @@
+shaders/rasterize/cluster_cull.slang
+  s_9dcfce8534429c::t_9550b41b9cec4a 132,138
+shaders/rasterize/tile_binned/bin_fused.slang
+  s_9dcfce8534429c::t_6131fcd388cd16 64
+  s_9dcfce8534429c::t_1ff1ebe06c1908 151-152,257-258,282-283,287
+  s_9dcfce8534429c::t_9550b41b9cec4a 85,188,223-224,226,240,250,270,278,289,304,308-310
+shaders/rasterize/tile_binned/forward_fast.slang
+  s_9dcfce8534429c::t_1ff1ebe06c1908 139,142
+  s_9dcfce8534429c::t_574090605e8c64 5,17-19,35,38,50-51,53,55,62-64,67,136,145,156,239-241
+  s_9dcfce8534429c::t_e4500372916131 127
+  s_9dcfce8534429c::t_fd62ef62165391 128-135,137-138,140-141,143
+  s_9dcfce8534429c::t_76ffe0fe4115c9 144
+src/trainer/backend/render/targets.py
+  s_9dcfce8534429c::t_83ef54fbb2b020 65,75-85
+  s_9dcfce8534429c::t_41ad13f5883120 86
+shaders/densify/removal_cost.slang
+  s_9dcfce8534429c::t_9c361b22d79530 44,50,70
+shaders/rasterize/tile_binned/backward_coop.slang
+  s_9dcfce8534429c::t_e4500372916131 97-98,405-406,412
+  s_9dcfce8534429c::t_574090605e8c64 59-60,73,76,138-139,145-146,148
+  s_9dcfce8534429c::t_1ff1ebe06c1908 99-101,104
+src/trainer/backend/render/losses.py
+  s_9dcfce8534429c::t_baf233e30378fb 52-53
+  s_9dcfce8534429c::t_fd62ef62165391 44-45,57-58
+shaders/optimizers/fused_backward_adam.slang
+  s_9dcfce8534429c::t_469d2f53aaa94f 726,837,842,890,921-948
+  s_9dcfce8534429c::t_9c361b22d79530 693-694,709-713,920,949-953
+  s_9dcfce8534429c::t_7e570f3ecdfa32 149,163,218,229,235,346,631,724-725,728-764,766,768-803,828-829,859-861,880-881
+  s_9dcfce8534429c::t_e1c20ae9f6301b 689,691-692
+shaders/rasterize/tile_binned/live_buckets.slang
+  s_9dcfce8534429c::t_574090605e8c64 10,31-32,42-44,48
+src/trainer/backend/render/rasterizer.py
+  s_9dcfce8534429c::t_83ef54fbb2b020 78-79,103,167-169,172,197,200,211-216,248,251,256,263
+  s_9dcfce8534429c::t_baf233e30378fb 175-178
+  s_9dcfce8534429c::t_9c361b22d79530 173-174
+  s_9dcfce8534429c::t_d5b9c7746e64f7 202
+  s_9dcfce8534429c::t_3054232747e951 179-180
+  s_9dcfce8534429c::t_2c52f55503df21 196
+  s_9dcfce8534429c::t_ca9cf82dde6f0a 201
+  s_9dcfce8534429c::t_a98f7731525f7c 203
+  s_9dcfce8534429c::t_fd20fdbe87fc2c 264
+src/trainer/backend/optimize/adam.py
+  s_9dcfce8534429c::t_9c361b22d79530 59-61,82-83,401,403
+  s_9dcfce8534429c::t_469d2f53aaa94f 352-354
+  s_9dcfce8534429c::t_7e570f3ecdfa32 243-244,347,475
+shaders/losses/ssim_loss3.slang
+  s_9dcfce8534429c::t_fd62ef62165391 6
+shaders/densify/densify_dispatch.slang
+  s_9dcfce8534429c::t_9550b41b9cec4a 34-45
+  s_9dcfce8534429c::t_19a6a7b15cdc4b 32-33
+src/trainer/backend/densify/removal.py
+  s_9dcfce8534429c::t_9c361b22d79530 66-67
+src/trainer/backend/render/backward.py
+  s_9dcfce8534429c::t_469d2f53aaa94f 138
+  s_9dcfce8534429c::t_bb4b13f63778a9 139
+shaders/rasterize/tile_binned/fast_common.slang
+  s_9dcfce8534429c::t_9550b41b9cec4a 26-30
+  s_9dcfce8534429c::t_469d2f53aaa94f 8-9
+  s_9dcfce8534429c::t_4b8730a878b7d6 31
+src/trainer/backend/densify/statistics.py
+  s_9dcfce8534429c::t_469d2f53aaa94f 57-58
+shaders/rasterize/tile_binned/backward_fast.slang
+  s_9dcfce8534429c::t_1ff1ebe06c1908 107-109,112
+  s_9dcfce8534429c::t_e4500372916131 105-106,355-356,362
+  s_9dcfce8534429c::t_574090605e8c64 53-54,66,81-82,149-150,156-157,159
+src/trainer/backend/render/pipeline.py
+  s_9dcfce8534429c::t_9c361b22d79530 16,111,500-503,530-531,696-697,915
+  s_9dcfce8534429c::t_d5b9c7746e64f7 15,100-110,112-115,124-125,139-140,175,194-202,239-251,276,298-299,477-478,526-527,676-689,692-695,698-702,704,707-714,716-731,734-735,742-745,755-757,811-812,913-914
+  s_9dcfce8534429c::t_baf233e30378fb 690-691,703,705-706,715,732-733
+  s_9dcfce8534429c::t_1030ee52ca9ea8 499
+  s_9dcfce8534429c::t_30249e6a9e6415 525
+  s_9dcfce8534429c::t_734c06bf80583f 529
+src/trainer/backend/memory/buffers.py
+  s_9dcfce8534429c::t_83ef54fbb2b020 488-489,492-494,500,518-521,525-529,543,549,568,658
+  s_9dcfce8534429c::t_9c361b22d79530 439,490-491
+  s_9dcfce8534429c::t_d333cee20b63de 440
+  s_9dcfce8534429c::t_3505b4c09a62b1 659
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1f602d2d6bab6e8ae06e1e7949ff0fdd5ff22026",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_9dcfce8534429c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc75-9fe9-7d53-98f2-55f775d8d706",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
