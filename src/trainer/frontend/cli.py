@@ -193,6 +193,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fused-binning-depth-bits", type=int,
                         default=RasterConfig.fused_binning_depth_bits,
                         help="Depth key bits packed below tile_id when --fused-binning is active (total capped at 32).")
+    parser.add_argument("--batched-raster", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.batched_raster,
+                        help="Batch 2 to 4 equal-sized GPU views into one sort, raster, SSIM and Adam pass. Pair capacity applies to the whole batch.")
+    parser.add_argument("--compact-blend", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.compact_blend,
+                        help="Pack fast Gaussian blend records into 32 bytes with FP16 RGB.")
+    parser.add_argument("--stub-batch-grads", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.stub_batch_grads,
+                        help="Use one-element parameter and screen gradient buffers for strict deferred SH batches.")
     parser.add_argument("--profile-every", type=int, default=0,
                     help="profile one full step every N iters (0 to disable)")
     parser.add_argument("--morton-every", type=int, default=0,

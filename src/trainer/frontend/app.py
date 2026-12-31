@@ -24,6 +24,7 @@ from trainer.backend.platform import query_video_memory
 from trainer.backend.render.pipeline import (
     TrainingPipeline,
     _module_for_reflection,
+    batch_capacity,
     estimate_pipeline_bytes,
     resolve_fast_modes,
 )
@@ -454,6 +455,11 @@ class TrainingApplication:
             fast_bwd, _, fused_adam = resolve_fast_modes(
                 self.device, self._config.raster, self._config.regularization, self._config.stbn
             )
+            max_batch = max(self._config.schedule.batch_sizes)
+            batch_views = batch_capacity(
+                module, raster=self._config.raster, loss=self._config.loss,
+                width=scene.width, height=scene.height, max_batch=max_batch, max_splats=capacity,
+                fused_adam=fused_adam, sh_degree=args.sh_degree, ppisp_view_count=ppisp_view_count)
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
                 ppisp_view_count=ppisp_view_count,
@@ -461,7 +467,8 @@ class TrainingApplication:
                 structure_probes=bool(args.probe_splitting),
                 fast_backward=fast_bwd,
                 fused_backward_adam=fused_adam,
-                batch_grad_accum=max(self._config.schedule.batch_sizes) > 1,
+                batch_grad_accum=max_batch > 1, batch_views=batch_views,
+                stub_batch_grads=self._config.raster.stub_batch_grads,
                 ema_tail=self._config.optimizer.ema_decay > 0.0, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
@@ -575,7 +582,8 @@ class TrainingApplication:
                             tex = self.device.create_texture(
                                 type=spy.TextureType.texture_2d, format=spy.Format.rgba8_unorm,
                                 width=sw, height=sh,
-                                usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                                usage=(spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access
+                                       | spy.TextureUsage.copy_source),
                                 label=f"target_stage_{sw}x{sh}_{idx}",
                             )
                             pipeline.commands.dispatch(
@@ -1226,10 +1234,7 @@ class TrainingLoop:
                 views.append((cam_entry.camera, ctx_v, tgt, dst, aw * ah))
             total_pixels = float(sum(v[4] for v in views))
             can_single_submit = (
-                2 <= batch_size <= 4
-                and pipeline._fused_backward_adam
-                and pipeline.buffers.sh is not None
-                and pipeline.buffers.sh.features_rest_grad.shape[0] >= pipeline.max_splats * 21
+                pipeline.can_defer_batch(batch_size)
                 and all(isinstance(v[2], spy.Texture) for v in views)
             )
             with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):

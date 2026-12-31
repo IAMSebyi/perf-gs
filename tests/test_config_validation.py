@@ -63,6 +63,21 @@ def test_fatal_scalar_combinations_raise(overrides) -> None:
         _validate(_args(**overrides))
 
 
+def test_raster_options_validate_deferred_requirements() -> None:
+    args = build_parser().parse_args([
+        "--fast-backward", "--fused-backward-adam", "--fused-binning", "--ssim-window", "3",
+        "--sh-degree", "3", "--image-residency", "gpu", "--batch-sizes", "4", "2",
+        "--batch-size-until", "500", "--stub-batch-grads", "--batched-raster", "--compact-blend",
+    ])
+    _validate(args)
+    raster = RunConfig.from_args(args, 1.0).raster
+    assert raster.batched_raster and raster.compact_blend and raster.stub_batch_grads
+    for changes in ({"batch_sizes": [5, 2]}, {"sh_degree": 2}, {"ppisp": True}, {"image_residency": "stream"},
+                    {"splat_kernel": "opaque_core"}, {"stbn_pixel_fraction": 0.5}, {"splat_profile_power": 1.5}):
+        with pytest.raises(ConfigError):
+            _validate(type(args)(**(vars(args) | changes)))
+
+
 def test_zero_structure_cadence_raises_only_on_structure_mode() -> None:
     # sad_structure_every / sad_accum_every are modulo divisors on the
     # structure-aware path, so 0 is fatal there...

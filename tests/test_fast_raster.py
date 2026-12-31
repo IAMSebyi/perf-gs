@@ -5,13 +5,16 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import slangpy as spy
 
 from trainer.backend.compute.device import create_device
 from trainer.backend.compute.fixed_point import fixed_point_format
-from trainer.backend.render.pipeline import TrainingPipeline
+from trainer.backend.render.pipeline import TrainingPipeline, batch_capacity
 from trainer.config.config import (
+    AdamLRs,
     AppearanceConfig,
+    OptimizerConfig,
     DensificationProperties,
     IterationContextualVariables,
     LossConfig,
@@ -168,8 +171,6 @@ def test_fast_backward_specialized_variants_match_reference() -> None:
 
 
 def test_fused_binning_and_fused_backward_adam_match_reference() -> None:
-    from trainer.config.config import AdamLRs, OptimizerConfig
-
     dev = create_device(backend="vulkan", defines={"COMPOSITOR_HARDNESS_ONE": "1"})
     if not (dev.has_feature(spy.Feature.atomic_float) and dev.has_feature(spy.Feature.half)):
         return
@@ -277,3 +278,145 @@ def test_coopmat_backward_matches_reference() -> None:
             got = outs[True][name]
             rel_l2 = np.linalg.norm(ref - got) / max(np.linalg.norm(ref), 1e-8)
             assert rel_l2 < 1e-4, f"sg={track_sg} bw={track_bw} {name}: rel_l2={rel_l2}"
+
+
+def _errors(name, ref, got):
+    assert np.isfinite(got).all(), name
+    diff = got - ref
+    maximum = np.max(np.abs(diff))
+    relative = np.linalg.norm(diff) / max(np.linalg.norm(ref), 1e-8)
+    print(f"{name} max={maximum:.6g} rel={relative:.6g}")
+    return maximum, relative
+
+
+def test_compact_raster_parity(gpu_device):
+    dev = gpu_device
+    if not all(dev.has_feature(f) for f in (spy.Feature.half, spy.Feature.atomic_float,
+                                          spy.Feature.cooperative_matrix)):
+        pytest.skip("Requires fast backward and cooperative matrices")
+    width, height, count = 61, 45, 48
+    params, target, cam = _scene_and_camera(width, height, count)
+    ctx = IterationContextualVariables(hardness_value=1.0, sh_degree=0)
+    fmt = fixed_point_format(dev)
+
+    def render(compact, coop=True):
+        p = TrainingPipeline(
+            dev, width, height, max_splats=64, max_sort_pairs=4096,
+            raster_config=RasterConfig(fast_backward=True, coopmat_backward=coop, cluster_cull=False,
+                                       compact_blend=compact),
+            loss_config=LossConfig(ssim_window=3), densify_mode=DensificationMode.NONE)
+        assert p.buffers.raster.blend_data.storage.size == 64 * (32 if compact else 40)
+        p.set_gaussians(*params)
+        p.targets.select(p.targets.create(target))
+        p.optimizer.zero_grad()
+        p.densify_stats.clear()
+        with p.commands.recording("compact_parity"):
+            p.record_forward(cam, ctx)
+            p.record_loss(ctx)
+            p.record_backward(ctx)
+        p.runtime.wait_for_idle()
+        grad = np.stack([buf.to_numpy().view(fmt.dtype)[:count].astype(np.float64) / fmt.scale
+                         for buf in p.buffers.gradients.params.values()])
+        return p.read_output_image(), p.loss.image_gradient.to_numpy().astype(np.float32), grad
+
+    reference = render(False)
+    for compact, coop in [(True, True), (True, False)]:
+        result = render(compact, coop)
+        for name, ref, got in zip(("image", "dL_dC", "parameters"), reference, result):
+            maximum, relative = _errors(f"compact={compact} coop={coop} {name}", ref, got)
+            if name == "parameters":
+                # Independent FP32 atomic summation order between launches.
+                assert relative < (1e-6 if coop else 0.01)
+            else:
+                assert maximum == 0 if coop else relative < 0.01
+
+
+@pytest.mark.parametrize("sparse,compact", [(False, False), (True, True)])
+def test_batched_raster_matches_deferred(gpu_device, sparse, compact):
+    dev = gpu_device
+    if not all(dev.has_feature(f) for f in (spy.Feature.half, spy.Feature.atomic_float,
+                                          spy.Feature.cooperative_matrix)):
+        pytest.skip("Requires fast backward and cooperative matrices")
+    width, height, count = 61, 45, 48
+    params, target, cam = _scene_and_camera(width, height, count)
+    rng = np.random.default_rng(42)
+    rest = rng.uniform(-0.1, 0.1, (count, 45)).astype(np.float32)
+    cameras = []
+    for tx in (-0.3, 0.1, 0.7, -0.5):
+        view = cam.view_matrix.copy()
+        view[0, 3] = tx
+        cameras.append(Camera(view_matrix=view, proj_matrix=cam.proj_matrix, image_size=cam.image_size))
+    ctx = IterationContextualVariables(
+        hardness_value=1.0, sh_degree=3,
+        densification_variables=DensificationProperties(track_blend_weight=sparse))
+    results = []
+    for batched in (False, True):
+        p = TrainingPipeline(
+            dev, width, height, max_splats=65, max_sort_pairs=8192,
+            raster_config=RasterConfig(fast_backward=True, coopmat_backward=True, fused_binning=True,
+                                       fused_backward_adam=True, batched_raster=batched,
+                                       compact_blend=compact, stub_batch_grads=batched),
+            loss_config=LossConfig(ssim_window=3), appearance_config=AppearanceConfig(sh_degree=3),
+            optimizer_config=OptimizerConfig(sparse_adam=sparse), densify_mode=DensificationMode.NONE,
+            batch_grad_accum=True)
+        p.warm_pipelines()
+        p.load_snapshot(*params, features_rest=rest)
+        p.densify_stats.clear()
+        p.rasterizer.natural_vignetting = 0.4
+        targets = [p.targets.create(np.roll(target, i * 5, axis=0)) for i in range(4)]
+        views = list(zip(cameras, [ctx] * 4, targets))
+        if batched:
+            g = p.buffers.gradients
+            assert all(buf.shape[0] == 1 for buf in (*g.params.values(), g.screen_x, g.screen_y))
+            assert p.buffers.sh.features_rest_grad.shape[0] >= 65 * 21
+            assert not p._can_batch_raster(views[:2] + [(cam, ctx, targets[0])] * 3)
+            assert not p._can_batch_raster([(cam, ctx, target), views[1]])
+            with pytest.raises(RuntimeError, match="Gradient stubs"):
+                p.train_step_batch_view(cam, lrs=AdamLRs(), contextual=ctx, first_view=True,
+                                        last_view=False, total_pixels=2 * width * height)
+        steps = []
+        for n in (4, 2, 3):
+            p.train_step_batch(views[:n], lrs=AdamLRs(), total_pixels=float(n * width * height))
+            p.runtime.wait_for_idle()
+            assert p.rasterizer.last_views == (n if batched else 1)
+            assert p.read_bin_debug()[0].sum() > 0
+            assert not p.buffers.sort.stats.to_numpy()[1]
+            assert not np.any(p.buffers.gradients.seed_aos.to_numpy())
+            if batched:
+                assert np.isfinite(p.buffers.raster.output_image.to_numpy()[:n * height]).all()
+                assert np.isfinite(p.loss.image_gradient.to_numpy()[:n * height]).all()
+            steps.append((p.read_output_image(), p.loss.image_gradient.to_numpy()[:height].astype(np.float32),
+                          p.primitives.read().view(np.float32), p.primitives.read_features_rest(count)))
+        stats = p.buffers.densification
+        results.append(steps)
+        if not batched:
+            expected_stats = [buf.to_numpy()[:count].copy() for buf in (
+                stats.visibility_count, stats.grad_mean_2d_mag, stats.blend_weight)]
+        else:
+            for ref, buf in zip(expected_stats, (stats.visibility_count, stats.grad_mean_2d_mag,
+                                                 stats.blend_weight)):
+                np.testing.assert_allclose(buf.to_numpy()[:count], ref, rtol=1e-4, atol=1)
+    for step, (ref, got) in enumerate(zip(*results)):
+        for name, a, b in zip(("image", "dL_dC", "parameters", "SH"), ref, got):
+            maximum, relative = _errors(f"step={step} {name}", a, b)
+            assert relative < 0.001 and maximum < 0.002
+
+
+def test_batch_capacity_and_depth_guard():
+    options = dict(raster=RasterConfig(batched_raster=True, fused_binning=True),
+                   loss=LossConfig(ssim_window=3), width=1237, height=822, max_batch=4,
+                   max_splats=2_600_000, fused_adam=True, sh_degree=3, ppisp_view_count=0)
+    assert batch_capacity(None, **options) == 4
+    for change in (dict(width=1600), dict(max_batch=5), dict(sh_degree=2),
+                   dict(ppisp_view_count=1), dict(raster=RasterConfig(
+                       batched_raster=True, fused_binning=True, fused_binning_depth_bits=7))):
+        assert batch_capacity(None, **(options | change)) == 1
+
+
+def test_stub_batch_requires_full_deferred_scratch(gpu_device):
+    config = RasterConfig(fast_backward=True, fused_backward_adam=True, stub_batch_grads=True)
+    for degree, batch in ((2, 4), (3, 5), (3, 1)):
+        with pytest.raises(ValueError, match="Gradient stubs"):
+            TrainingPipeline(gpu_device, 16, 16, max_splats=16, max_sort_pairs=1024, raster_config=config,
+                             appearance_config=AppearanceConfig(sh_degree=degree),
+                             batch_grad_accum=True, max_batch=batch)

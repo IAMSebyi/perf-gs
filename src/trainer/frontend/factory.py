@@ -49,6 +49,8 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["SPLAT_PROFILE_POWER"] = repr(float(spec.splat_profile_power))
     if spec.splat_profile_onset != 0.0:
         defines["SPLAT_PROFILE_ONSET"] = repr(float(spec.splat_profile_onset))
+    if spec.compact_blend:
+        defines["COMPACT_BLEND"] = "1"
     return defines or None
 
 
@@ -120,5 +122,6 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
         densify_mode=config.densify_mode,
         slang_session=slang_session,
         batch_grad_accum=use_batch,
+        max_batch=max(config.schedule.batch_sizes),
         **capacity_override,
     )

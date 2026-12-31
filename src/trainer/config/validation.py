@@ -68,6 +68,17 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     batch_until = args.batch_size_until or []
     if len(batch_sizes) != len(batch_until) + 1 or any(b < 1 for b in batch_sizes):
         raise ConfigError("--batch-sizes must contain positive ints with len == len(--batch-size-until) + 1.")
+    if args.compact_blend:
+        if not args.fast_backward or args.splat_kernel != "gaussian" or args.stbn_pixel_fraction < 1:
+            raise ConfigError("Compact blend requires --fast-backward, Gaussian splats and dense pixels.")
+        if args.extinction_hardness != 1.0 or args.splat_profile_power != 1.0:
+            raise ConfigError("Compact blend requires extinction hardness 1 and splat profile power 1.")
+    if args.stub_batch_grads:
+        if (not 2 <= max(batch_sizes) <= 4 or not args.fused_backward_adam or not args.fast_backward
+                or args.ppisp or args.sh_degree != 3 or args.image_residency != "gpu"
+                or args.opacity_reg or args.scale_reg or args.stbn_pixel_fraction < 1):
+            raise ConfigError("--stub-batch-grads requires GPU-resident deferred SH degree 3 batches of up to 4 "
+                              "with fast backward, fused Adam, dense pixels, zero opacity/scale reg and no PPISP.")
     if any(u < 1 for u in batch_until) or any(a >= b for a, b in zip(batch_until, batch_until[1:])):
         raise ConfigError("--batch-size-until must be >= 1 and strictly increasing.")
     # The radix sort dispatches one group per 2,048 keys along a single GPU dimension.

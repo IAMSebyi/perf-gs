@@ -50,6 +50,7 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         splat_profile_power=float(args.splat_profile_power),
         splat_profile_onset=float(args.splat_profile_onset),
         track_opacity_moment_age=args.optimizer_prune_fraction > 0.0,
+        compact_blend=bool(args.compact_blend),
     )
 
 
@@ -97,6 +98,9 @@ class RunConfig:
                 fused_backward_adam=bool(args.fused_backward_adam),
                 fused_binning=bool(args.fused_binning),
                 fused_binning_depth_bits=int(args.fused_binning_depth_bits),
+                batched_raster=bool(args.batched_raster),
+                compact_blend=bool(args.compact_blend),
+                stub_batch_grads=bool(args.stub_batch_grads),
             ),
             loss=loss,
             regularization=RegularizationConfig(opacity_weight=args.opacity_reg,

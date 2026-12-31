@@ -30,6 +30,9 @@ class RasterConfig:
     fused_backward_adam: bool = False
     fused_binning: bool = False
     fused_binning_depth_bits: int = 12
+    batched_raster: bool = False
+    compact_blend: bool = False
+    stub_batch_grads: bool = False
 
 
 @dataclass(frozen=True)
@@ -190,6 +193,7 @@ class ShaderSpecialization:
     splat_profile_power: float = 1.0
     splat_profile_onset: float = 0.0
     track_opacity_moment_age: bool = False
+    compact_blend: bool = False
 
 
 @dataclass(frozen=True)
