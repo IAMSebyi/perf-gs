@@ -74,6 +74,13 @@ void emitSplatPairs(
     uint end = min(off + count, max_sort_pairs);
     uint pair = off;
     uint depth_q = encodeDepthKey(depth_vs, depth_bits, depth_scale, z_near);
+    if (all(tiles.tile_min == tiles.tile_max))
+    {
+        uint tile_id = tiles.tile_min.y * tiles_x + tiles.tile_min.x;
+        tile_keys[off] = ((tile_base + tile_id) << depth_bits) | depth_q;
+        values[off] = gid;
+        return;
+    }
     bool rows = tiles.row_major();
     uint first = rows ? tiles.tile_min.y : tiles.tile_min.x;
     uint last = rows ? tiles.tile_max.y : tiles.tile_max.x;
@@ -128,7 +135,7 @@ void binProjectEmit(
     uint live = min(num_gaussians_counter[0], max_splats);
     uint count = 0u;
     float depth_vs = 0.0;
-    SplatTiles tiles;
+    SplatTiles tiles = (SplatTiles)0;
 
     if (write_structure_data != 0u && gid < max_splats)
         tile_count_per_gaussian[gid] = 0u;
@@ -165,8 +172,15 @@ void binProjectEmit(
 
         if (depth_vs >= z_near && SplatTiles.make(bd, camera[0].image_size, compact_box_mult, tiles))
         {
-            uint2 unused_tile;
-            count = tiles.walk(0xFFFFFFFFu, unused_tile);
+            if (all(tiles.tile_min == tiles.tile_max))
+            {
+                count = 1u;
+            }
+            else
+            {
+                uint2 unused_tile;
+                count = tiles.walk(0xFFFFFFFFu, unused_tile);
+            }
             if (count > 0u)
                 blend_data[gid] = bd;
             if (write_structure_data != 0u)
@@ -234,7 +248,7 @@ void binProjectEmitSH(
     uint live = min(num_gaussians_counter[0], max_splats);
     uint count = 0u;
     float depth_vs = 0.0;
-    SplatTiles tiles;
+    SplatTiles tiles = (SplatTiles)0;
 
     if (write_structure_data != 0u && gid < max_splats)
         tile_count_per_gaussian[gid] = 0u;
@@ -271,18 +285,33 @@ void binProjectEmitSH(
 
         if (depth_vs >= z_near && SplatTiles.make(bd, camera[view].image_size, compact_box_mult, tiles))
         {
-            uint2 unused_tile;
-            count = tiles.walk(0xFFFFFFFFu, unused_tile);
+            if (all(tiles.tile_min == tiles.tile_max))
+            {
+                count = 1u;
+            }
+            else
+            {
+                uint2 unused_tile;
+                count = tiles.walk(0xFFFFFFFFu, unused_tile);
+            }
             if (count > 0u)
             {
                 if (active_sh_degree > 0u)
                 {
                     float3 cam_center = cameraCenterWorld(camera[view].view_matrix);
                     uint active_coeffs = (active_sh_degree + 1u) * (active_sh_degree + 1u) - 1u;
+#if defined(SH_REST_INT8)
+                    float3 dir; float inv_r;
+                    shUnitDir(g.mean, cam_center, dir, inv_r);
+                    uint n_coeffs = min(rest_floats / 3u, active_coeffs);
+                    uint pbase = gid * shRestUints(rest_floats);
+                    bd.setColor(max(shEvalRawInt8Stream(g.sh0, dir, n_coeffs, pbase, features_rest), 0.0));
+#else
                     float3 rest[SH_REST_COEFFS] = loadSHRestActive(
                         features_rest, gid, rest_floats, active_coeffs);
                     bd.setColor(max(shColorFromMean(g.sh0, rest, g.mean, cam_center,
                                                    int(active_sh_degree)), 0.0));
+#endif
                 }
                 else
                 {

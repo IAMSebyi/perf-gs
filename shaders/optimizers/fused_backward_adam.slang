@@ -147,8 +147,6 @@ void writeSHRestActive(
 bool runFusedCoreAccum(
     uint gid,
     uint view,
-    bool has_g,
-    inout Gaussian3D g_in,
     RWStructuredBuffer<Gaussian3D> gaussians,
     StructuredBuffer<CameraData> camera,
     RWStructuredBuffer<float> seed_aos,
@@ -200,8 +198,7 @@ bool runFusedCoreAccum(
         return false;
     }
 
-    if (!has_g)
-        g_in = gaussians[gid];
+    Gaussian3D g_in = gaussians[gid];
     g_color_out = float3(sB.z, sB.w, sC.x);
 
     if (any_geom)
@@ -258,69 +255,89 @@ bool runFusedCore(
     out float3 g_color_out,
     out bool any_color)
 {
-    g_loaded = (Gaussian3D)0;
+    uint base = (view * cfg.max_splats + gid) * SEED_AOS_STRIDE;
+    float s0 = seed_aos[base + 0u], s1 = seed_aos[base + 1u];
+    float s2 = seed_aos[base + 2u], s3 = seed_aos[base + 3u];
+    float s4 = seed_aos[base + 4u], s5 = seed_aos[base + 5u];
+    float s6 = seed_aos[base + 6u], s7 = seed_aos[base + 7u];
+    float s8 = seed_aos[base + 8u], s9 = seed_aos[base + 9u];
+    float s10 = seed_aos[base + 10u], s11 = seed_aos[base + 11u];
+    float4 sA = float4(s0, s1, s2, s3);
+    float4 sB = float4(s4, s5, s6, s7);
+    float4 sC = float4(s8, s9, s10, s11);
+
+    bool any_geom = (s0 != 0.0 || s1 != 0.0 || s2 != 0.0 || s3 != 0.0 || s4 != 0.0 || s5 != 0.0);
+    any_color = (s6 != 0.0 || s7 != 0.0 || s8 != 0.0);
+    bool any_aux = any_color || (s9 != 0.0 || s10 != 0.0 || s11 != 0.0);
+
+    if (any_geom || any_aux)
+    {
+        [unroll]
+        for (uint k = 0u; k < SEED_AOS_STRIDE; ++k)
+            seed_aos[base + k] = 0.0;
+    }
+
+    if (cfg.track_screen_grad != 0u && (sC.y != 0.0 || sC.z != 0.0))
+    {
+        float fx = sC.y * (cfg.frame_dim.x * 0.5);
+        float fy = sC.z * (cfg.frame_dim.y * 0.5);
+        float m = sqrt(fx * fx + fy * fy);
+        grad_mean_2d_mag_accum[gid] = grad_mean_2d_mag_accum[gid] + toFixed(m * cfg.pixel_scale);
+        visibility_count_accum[gid] = visibility_count_accum[gid] + 1u;
+    }
+    if (cfg.track_blend_weight != 0u && sC.w != 0.0)
+        blend_weight_accum[gid] = blend_weight_accum[gid] + toFixed(sC.w);
+
     grads = (MainGrads)0;
-    return runFusedCoreAccum(gid, view, false, g_loaded, gaussians, camera, seed_aos, filter_3D,
-                             grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
-                             cfg, grads, g_color_out, any_color);
+    if (cfg.sparse_adam != 0u && !any_geom && !any_color)
+    {
+        g_loaded = (Gaussian3D)0;
+        g_color_out = float3(0.0);
+        return false;
+    }
+
+    g_loaded = gaussians[gid];
+    g_color_out = float3(sB.z, sB.w, sC.x);
+
+    if (any_geom)
+    {
+        GaussianModel model;
+        model.mean = g_loaded.mean;
+        model.log_scale = g_loaded.log_scale;
+        model.rot_quat = g_loaded.rot_quat;
+        var dp_model = diffPair(model);
+
+        float f3d = (cfg.mip_enabled != 0u) ? filter_3D[gid] : 0.0;
+        float2 mean_2d; float3 cov2d; float depth_vs, cov2d_det, comp;
+        model.projectInto(camera[view], f3d, cfg.kernel_size, cfg.mip_enabled,
+                          mean_2d, cov2d, depth_vs, cov2d_det, comp);
+        var dp_cov2d = diffPair(cov2d);
+        bwd_diff(conicFromCov)(dp_cov2d, float3(sA.z, sA.w, sB.x));
+        if (sB.y != 0.0)
+        {
+            var dp_logit = diffPair(g_loaded.opacity);
+            var dp_comp = diffPair(comp);
+            bwd_diff(splatAmplitude)(dp_logit, dp_comp, sB.y);
+            grads.opacity = dp_logit.d;
+            bwd_diff(projectModel<GaussianModel>)(
+                dp_model, camera[view], f3d, cfg.kernel_size, cfg.mip_enabled,
+                sA.xy, dp_cov2d.d, 0.0, 0.0, dp_comp.d);
+        }
+        else
+        {
+            bwd_diff(projectModel<GaussianModel>)(
+                dp_model, camera[view], f3d, cfg.kernel_size, cfg.mip_enabled,
+                sA.xy, dp_cov2d.d, 0.0, 0.0, 0.0);
+        }
+        grads.mean = dp_model.d.mean;
+        grads.log_scale = dp_model.d.log_scale;
+        grads.rot = dp_model.d.rot_quat;
+    }
+
+    return true;
 }
 
 #if defined(SH_REST_INT8) && defined(SH_ADAM_FP8)
-float shBasisAt(uint k, float3 d)
-{
-    float x = d.x, y = d.y, z = d.z;
-    switch (k)
-    {
-    case 0u: return -SH_C1 * y;
-    case 1u: return SH_C1 * z;
-    case 2u: return -SH_C1 * x;
-    case 3u: return SH_C2_0 * x * y;
-    case 4u: return SH_C2_1 * y * z;
-    case 5u: return SH_C2_2 * (2.0 * z * z - x * x - y * y);
-    case 6u: return SH_C2_3 * x * z;
-    case 7u: return SH_C2_4 * (x * x - y * y);
-    case 8u: return SH_C3_0 * y * (3.0 * x * x - y * y);
-    case 9u: return SH_C3_1 * x * y * z;
-    case 10u: return SH_C3_2 * y * (4.0 * z * z - x * x - y * y);
-    case 11u: return SH_C3_3 * z * (2.0 * z * z - 3.0 * x * x - 3.0 * y * y);
-    case 12u: return SH_C3_4 * x * (4.0 * z * z - x * x - y * y);
-    case 13u: return SH_C3_5 * z * (x * x - y * y);
-    default: return SH_C3_6 * x * (x * x - 3.0 * y * y);
-    }
-}
-
-float3 shBasisGradAt(uint k, float3 d)
-{
-    float x = d.x, y = d.y, z = d.z;
-    float xx = x * x, yy = y * y, zz = z * z;
-    switch (k)
-    {
-    case 0u: return float3(0.0, -SH_C1, 0.0);
-    case 1u: return float3(0.0, 0.0, SH_C1);
-    case 2u: return float3(-SH_C1, 0.0, 0.0);
-    case 3u: return SH_C2_0 * float3(y, x, 0.0);
-    case 4u: return SH_C2_1 * float3(0.0, z, y);
-    case 5u: return SH_C2_2 * float3(-2.0 * x, -2.0 * y, 4.0 * z);
-    case 6u: return SH_C2_3 * float3(z, 0.0, x);
-    case 7u: return SH_C2_4 * float3(2.0 * x, -2.0 * y, 0.0);
-    case 8u: return SH_C3_0 * float3(6.0 * x * y, 3.0 * xx - 3.0 * yy, 0.0);
-    case 9u: return SH_C3_1 * float3(y * z, x * z, x * y);
-    case 10u: return SH_C3_2 * float3(-2.0 * x * y, 4.0 * zz - xx - 3.0 * yy, 8.0 * y * z);
-    case 11u: return SH_C3_3 * float3(-6.0 * x * z, -6.0 * y * z, 6.0 * zz - 3.0 * xx - 3.0 * yy);
-    case 12u: return SH_C3_4 * float3(4.0 * zz - 3.0 * xx - yy, -2.0 * x * y, 8.0 * x * z);
-    case 13u: return SH_C3_5 * float3(2.0 * x * z, -2.0 * y * z, xx - yy);
-    default: return SH_C3_6 * float3(3.0 * xx - 3.0 * yy, -6.0 * x * y, 0.0);
-    }
-}
-
-void shUnitDir(float3 mean, float3 cam_center, out float3 dir, out float inv_r)
-{
-    float3 p = mean - cam_center;
-    float r2 = dot(p, p);
-    inv_r = (r2 > 0.0) ? rsqrt(r2) : 0.0;
-    dir = p * inv_r;
-}
-
 float3 shEvalRawStream(
     float3 sh0, float3 dir, uint n_coeffs, uint pbase,
     RWStructuredBuffer<uint> features_rest)
@@ -987,7 +1004,7 @@ void batchAdam<let SEED_VIEWS : uint, let STORE_PAIR : bool>(
             if (((word >> (gid & 31u)) & 1u) == 0u) continue;
             float3 color;
             bool has_color;
-            if (runFusedCoreAccum(gid, v, loaded, g, gaussians, camera, seed_aos, filter_3D,
+            if (runFusedCoreAccum(gid, v, gaussians, camera, seed_aos, filter_3D,
                                   grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
                                   cfg, grads, color, has_color))
             {
@@ -1038,7 +1055,7 @@ void batchAdam<let SEED_VIEWS : uint, let STORE_PAIR : bool>(
             return;
         }
         if (!loaded && cfg.sparse_adam != 0u && vmask == 0u) return;
-        if (!loaded) g = gaussians[gid];
+        g = gaussians[gid];
     }
     else
     {
@@ -1099,6 +1116,7 @@ void batchAdam<let SEED_VIEWS : uint, let STORE_PAIR : bool>(
             uint cmask_bits = 0u;
             // Stream SH coeffs per view (60 B stays hot in L1) to avoid keeping
             // rest[15], dp_rest_sum[15], and packed_raw[23] live across all views.
+            float3 d0 = float3(0.0), d1 = float3(0.0), d2 = float3(0.0), d3 = float3(0.0);
             for (uint v = 0u; v < 4u; ++v)
             {
                 if (((color_mask >> v) & 1u) == 0u) continue;
@@ -1118,6 +1136,7 @@ void batchAdam<let SEED_VIEWS : uint, let STORE_PAIR : bool>(
                 }
                 float3 dir_v; float inv_r_v;
                 shUnitDir(g.mean, cam_v, dir_v, inv_r_v);
+                if (v == 0u) d0 = dir_v; else if (v == 1u) d1 = dir_v; else if (v == 2u) d2 = dir_v; else d3 = dir_v;
                 float3 rgb_raw = shEvalRawStream(g.sh0, dir_v, n_coeffs, pbase, features_rest);
                 uint mb = (rgb_raw.x > 0.0 ? 1u : 0u)
                         | (rgb_raw.y > 0.0 ? 2u : 0u)
@@ -1158,22 +1177,11 @@ void batchAdam<let SEED_VIEWS : uint, let STORE_PAIR : bool>(
                         if (((color_mask >> v) & 1u) == 0u) continue;
                         uint mb = (cmask_bits >> (v * 3u)) & 7u;
                         if (mb == 0u) continue;
-                        float3 gc_v;
-                        float3 cam_v;
-                        if (v == prev_views)
-                        {
-                            gc_v = g_color;
-                            cam_v = cameraCenterWorld(camera[DIRECT_SEEDS ? prev_views - prior_views : 0u].view_matrix);
-                        }
-                        else
-                        {
-                            gc_v = batchColorScalar<DIRECT_SEEDS>(
+                        float3 gc_v = (v == prev_views)
+                            ? g_color
+                            : batchColorScalar<DIRECT_SEEDS>(
                                 gid, tid, cfg.max_splats, prior_views, v, batch_scratch);
-                            cam_v = (v == 0u) ? cam_center_0.xyz
-                                  : (v == 1u) ? cam_center_1.xyz : cam_center_2.xyz;
-                        }
-                        float3 dir_v; float inv_r_v;
-                        shUnitDir(g.mean, cam_v, dir_v, inv_r_v);
+                        float3 dir_v = (v == 0u) ? d0 : ((v == 1u) ? d1 : ((v == 2u) ? d2 : d3));
                         float3 cmask = float3((mb & 1u) != 0u ? 1.0 : 0.0,
                                               (mb & 2u) != 0u ? 1.0 : 0.0,
                                               (mb & 4u) != 0u ? 1.0 : 0.0);

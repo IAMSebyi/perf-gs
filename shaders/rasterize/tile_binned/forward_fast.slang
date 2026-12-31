@@ -163,12 +163,15 @@ void forwardRasterizeFast(
             bool wide_color = WaveActiveAnyTrue(bright);
             float weight_scale = wide_color ? 1.0 : T_HALF_SCALE;
             float color_scale = wide_color ? 1.0 : BW_UNSCALE;
-            // Interleaving two half2 sums shortens each dependency chain and
-            // limits rounding before the FP32 checkpoint at the next bucket.
-            half2 red = half2(0.0), green = half2(0.0), blue = half2(0.0);
-            half2 red_odd = half2(0.0), green_odd = half2(0.0), blue_odd = half2(0.0);
-#endif
+            // Flush the half2 sum to FP32 every 16 splats to keep rounding tight without dual chains.
+            for (uint sub = 0u; sub < b_count && warp_active; sub += 16u)
+            {
+                uint sub_end = min(sub + 16u, b_count);
+                half2 red = half2(0.0), green = half2(0.0), blue = half2(0.0);
+                for (uint s = sub; s < sub_end; ++s)
+#else
             for (uint s = 0u; s < b_count; ++s)
+#endif
             {
                 ForwardSlot fs = gs_fwd[tile_slot][s];
 
@@ -216,18 +219,9 @@ void forwardRasterizeFast(
                     float2 trans = float2(T[r0], T[r1]);
                     float2 w = alpha * trans;
                     half2 weight = half2(w * weight_scale);
-                    if ((s & 1u) == 0u)
-                    {
-                        red += weight * half(col_rgb.x);
-                        green += weight * half(col_rgb.y);
-                        blue += weight * half(col_rgb.z);
-                    }
-                    else
-                    {
-                        red_odd += weight * half(col_rgb.x);
-                        green_odd += weight * half(col_rgb.y);
-                        blue_odd += weight * half(col_rgb.z);
-                    }
+                    red += weight * half(col_rgb.x);
+                    green += weight * half(col_rgb.y);
+                    blue += weight * half(col_rgb.z);
                     trans *= 1.0 - alpha;
                     T[r0] = trans.x;
                     T[r1] = trans.y;
@@ -273,10 +267,9 @@ void forwardRasterizeFast(
                 }
             }
 #ifdef HALF2_FWD
-            C[0] += float3(red.x, green.x, blue.x) * color_scale;
-            C[1] += float3(red.y, green.y, blue.y) * color_scale;
-            C[0] += float3(red_odd.x, green_odd.x, blue_odd.x) * color_scale;
-            C[1] += float3(red_odd.y, green_odd.y, blue_odd.y) * color_scale;
+                C[0] += float3(red.x, green.x, blue.x) * color_scale;
+                C[1] += float3(red.y, green.y, blue.y) * color_scale;
+            }
 #endif
         }
         GroupMemoryBarrierWithGroupSync();

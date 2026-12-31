@@ -127,4 +127,74 @@ float3[SH_REST_COEFFS] loadSHRestActive(StructuredBuffer<uint> features_rest,
     return rest;
 }
 
+#if defined(SH_REST_INT8)
+float shBasisAt(uint k, float3 d)
+{
+    float x = d.x, y = d.y, z = d.z;
+    switch (k)
+    {
+    case 0u: return -SH_C1 * y;
+    case 1u: return SH_C1 * z;
+    case 2u: return -SH_C1 * x;
+    case 3u: return SH_C2_0 * x * y;
+    case 4u: return SH_C2_1 * y * z;
+    case 5u: return SH_C2_2 * (2.0 * z * z - x * x - y * y);
+    case 6u: return SH_C2_3 * x * z;
+    case 7u: return SH_C2_4 * (x * x - y * y);
+    case 8u: return SH_C3_0 * y * (3.0 * x * x - y * y);
+    case 9u: return SH_C3_1 * x * y * z;
+    case 10u: return SH_C3_2 * y * (4.0 * z * z - x * x - y * y);
+    case 11u: return SH_C3_3 * z * (2.0 * z * z - 3.0 * x * x - 3.0 * y * y);
+    case 12u: return SH_C3_4 * x * (4.0 * z * z - x * x - y * y);
+    case 13u: return SH_C3_5 * z * (x * x - y * y);
+    default: return SH_C3_6 * x * (x * x - 3.0 * y * y);
+    }
+}
+
+float3 shBasisGradAt(uint k, float3 d)
+{
+    float x = d.x, y = d.y, z = d.z;
+    float xx = x * x, yy = y * y, zz = z * z;
+    switch (k)
+    {
+    case 0u: return float3(0.0, -SH_C1, 0.0);
+    case 1u: return float3(0.0, 0.0, SH_C1);
+    case 2u: return float3(-SH_C1, 0.0, 0.0);
+    case 3u: return SH_C2_0 * float3(y, x, 0.0);
+    case 4u: return SH_C2_1 * float3(0.0, z, y);
+    case 5u: return SH_C2_2 * float3(-2.0 * x, -2.0 * y, 4.0 * z);
+    case 6u: return SH_C2_3 * float3(z, 0.0, x);
+    case 7u: return SH_C2_4 * float3(2.0 * x, -2.0 * y, 0.0);
+    case 8u: return SH_C3_0 * float3(6.0 * x * y, 3.0 * xx - 3.0 * yy, 0.0);
+    case 9u: return SH_C3_1 * float3(y * z, x * z, x * y);
+    case 10u: return SH_C3_2 * float3(-2.0 * x * y, 4.0 * zz - xx - 3.0 * yy, 8.0 * y * z);
+    case 11u: return SH_C3_3 * float3(-6.0 * x * z, -6.0 * y * z, 6.0 * zz - 3.0 * xx - 3.0 * yy);
+    case 12u: return SH_C3_4 * float3(4.0 * zz - 3.0 * xx - yy, -2.0 * x * y, 8.0 * x * z);
+    case 13u: return SH_C3_5 * float3(2.0 * x * z, -2.0 * y * z, xx - yy);
+    default: return SH_C3_6 * float3(3.0 * xx - 3.0 * yy, -6.0 * x * y, 0.0);
+    }
+}
+
+void shUnitDir(float3 mean, float3 cam_center, out float3 dir, out float inv_r)
+{
+    float3 p = mean - cam_center;
+    float r2 = dot(p, p);
+    inv_r = (r2 > 0.0) ? rsqrt(r2) : 0.0;
+    dir = p * inv_r;
+}
+
+float3 shEvalRawInt8Stream(
+    float3 sh0, float3 dir, uint n_coeffs, uint pbase,
+    StructuredBuffer<uint> features_rest)
+{
+    float3 c = 0.5 + SH_C0 * sh0;
+    for (uint k = 0u; k < n_coeffs; ++k)
+    {
+        float3 rk = unpackShInt8(features_rest[pbase + k]);
+        c += shBasisAt(k, dir) * rk;
+    }
+    return c;
+}
+#endif
+
 #endif // TRAINER_GAUSSIAN_SH_SLANG
