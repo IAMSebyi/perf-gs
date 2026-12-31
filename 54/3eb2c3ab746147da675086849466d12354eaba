@@ -1,0 +1,16 @@
+src/trainer/backend/compute/gpu.py
+  h_af746f1f05a814 18,22-62,74-76,79-82,88-112,114-131,139-156,160-162,166-168,171,187-191,250-254,286-287,294,300,324
+src/trainer/backend/compute/kernels.py
+  h_af746f1f05a814 36-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "543eb2c3ab746147da675086849466d12354eaba",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
