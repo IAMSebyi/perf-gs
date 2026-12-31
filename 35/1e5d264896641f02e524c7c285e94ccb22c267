@@ -1,0 +1,44 @@
+shaders/common/adam_precision.slang
+  h_af746f1f05a814 71-85,108-200
+shaders/common/half_pack.slang
+  h_af746f1f05a814 19,25-63
+shaders/densify/morton_sort.slang
+  h_af746f1f05a814 191
+shaders/densify/scatter_compact.slang
+  h_af746f1f05a814 110
+shaders/densify/sh_carry.slang
+  h_af746f1f05a814 19,23,32
+shaders/optimizers/adam.slang
+  h_af746f1f05a814 178-190,192-274,277-356,376
+shaders/primitives/gaussian/sh.slang
+  h_af746f1f05a814 99-110,126
+shaders/primitives/gaussian/types.slang
+  h_af746f1f05a814 50-169
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 26,282,601-611,618-619,622,718-720,728
+src/trainer/backend/memory/primitive_io.py
+  h_af746f1f05a814 12-17,91-93,99-100
+src/trainer/common/sh.py
+  h_af746f1f05a814 54-84
+src/trainer/config/config.py
+  h_af746f1f05a814 185-188
+src/trainer/config/resolve.py
+  h_af746f1f05a814 45-48
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 144-151
+src/trainer/frontend/factory.py
+  h_af746f1f05a814 36-43
+tests/test_cli_defaults.py
+  h_af746f1f05a814 69-72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "351e5d264896641f02e524c7c285e94ccb22c267",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
