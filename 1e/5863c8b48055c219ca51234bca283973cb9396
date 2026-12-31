@@ -1,0 +1,16 @@
+src/trainer/backend/densify/structure_densifier.py
+  h_af746f1f05a814 309-310,313-314,318-320
+src/trainer/frontend/densification.py
+  h_af746f1f05a814 88-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1e5863c8b48055c219ca51234bca283973cb9396",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
