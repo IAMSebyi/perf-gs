@@ -87,8 +87,8 @@ void binCount(
     bd.mean = mean_2d;
     bd.conic = conicFromCov(cov2d);
     bd.amplitude = splatAmplitude(g.opacity, comp);
-    bd.color = shDC(g.sh0);
-    bd.opacity = g.opacity;
+    bd.setColor(shDC(g.sh0));
+    bd.setOpacity(g.opacity);
     blend_data[gid] = bd;
 
     if (depth_vs < z_near) return;

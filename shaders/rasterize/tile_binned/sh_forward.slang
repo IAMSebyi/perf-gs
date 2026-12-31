@@ -37,5 +37,7 @@ void shForward(
     float3 rgb = max(shColorFromMean(g.sh0, rest, g.mean, cam_center,
                                      int(active_sh_degree)), 0.0);
 
-    blend_data[gid].color = rgb;
+    BlendData bd = blend_data[gid];
+    bd.setColor(rgb);
+    blend_data[gid] = bd;
 }

@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 #include "../common/types.slang"
+#include "../common/execution.slang"
 #include "../common/math.slang"
 #include "../primitives/gaussian/project.slang"
 
 static const float EPS = 1e-8;
 static const float COV_DILATION = 1e-8;
-static const uint PROBE_CELLS = 27u;
 static const uint INVALID_PROBE_SLOT = 0xFFFFFFFFu;
 
 // Wang-hash uniform[0,1), as in split_and_clone.slang, so sampling is deterministic per (gaussian, view).

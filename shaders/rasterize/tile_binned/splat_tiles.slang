@@ -26,7 +26,7 @@ struct SplatTiles
     static bool make(BlendData splat, float2 frame_dim, float compact_box_mult, out SplatTiles st)
     {
         st.mean_2d = splat.mean;
-        float cutoff_q = splatCutoffQ(splat.amplitude, splat.opacity) * compact_box_mult;
+        float cutoff_q = splatCutoffQ(splat.amplitude, splat.getOpacity()) * compact_box_mult;
         if (!snugBox(splat.mean, splat.conic, cutoff_q, st.bbox_min, st.bbox_max))
             return false;
         st.bbox_min = max(st.bbox_min, float2(0.0));

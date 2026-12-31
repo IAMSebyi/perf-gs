@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 #include "../common/types.slang"
+#include "../common/execution.slang"
 #include "../common/math.slang"
 #include "blend_weight.slang"
 
@@ -126,7 +127,6 @@ void decideActionsStructure(
     if (selected) selected_parents[base + offset] = gaussian_idx;
 }
 
-static const uint PROBE_CELLS = 27u;
 static const uint ALL_PROBES_MASK = 0x7FFFFFFu;
 static const uint INVALID_PROBE_SLOT = 0xFFFFFFFFu;
 

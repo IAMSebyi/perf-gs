@@ -38,8 +38,8 @@ struct GaussianPrimitive : IBlendablePrimitive
         g.mean = bd.mean;
         g.conic = bd.conic;
         g.amplitude = bd.amplitude;
-        g.opacity = bd.opacity;
-        g.rgb = bd.color;
+        g.opacity = bd.getOpacity();
+        g.rgb = bd.getColor();
         return g;
     }
 
@@ -56,7 +56,7 @@ struct GaussianPrimitive : IBlendablePrimitive
     }
 }
 
-// Gathers the compact 40 B BlendData record (one gather, better L2 hit rate in sorted order);
+// Gathers the per-view BlendData record (one gather, better L2 hit rate in sorted order);
 // matches backward_persplat's blend_data gather so forward and backward read identical primitives.
 struct GaussianSource : IPrimitiveSource
 {

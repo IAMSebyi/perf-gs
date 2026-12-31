@@ -6,6 +6,12 @@
 #define TRAINER_TYPES_SLANG
 
 #include "camera.slang"
+#include "half_pack.slang"
+#if defined(COMPACT_BLEND) && defined(SPLAT_KERNEL)
+#if SPLAT_KERNEL != 0
+#error COMPACT_BLEND requires Gaussian splats
+#endif
+#endif
 #include "fixed_point.slang"
 #include "primitives/gaussian/types.slang"
 
@@ -24,8 +30,31 @@ struct BlendData
     float2 mean;            // == Projected2DGaussian.mean
     float3 conic;           // conicFromCov(Projected2DGaussian.cov2d)
     float  amplitude;       // splatAmplitude(opacity logit, Mip compensation)
-    float3 color;           // this view's color: shDC(sh0), or the SH evaluation
-    float  opacity;         // == Gaussian3D.opacity (pre-sigmoid logit); shapes opaque_core only
+#ifdef COMPACT_BLEND
+    uint rg;
+    uint b_pad;
+
+    [mutating]
+    void setColor(float3 rgb)
+    {
+        rg = packHalf2x(rgb.x, rgb.y);
+        b_pad = packHalf2x(rgb.z, 0.0);
+    }
+    float3 getColor() { return float3(unpackHalf2x(rg), unpackHalf2x(b_pad).x); }
+    float getOpacity() { return 0.0; }
+    [mutating]
+    void setOpacity(float logit) {}
+#else
+    float3 color;
+    float opacity;  // pre-sigmoid logit, used by opaque_core
+
+    [mutating]
+    void setColor(float3 rgb) { color = rgb; }
+    float3 getColor() { return color; }
+    float getOpacity() { return opacity; }
+    [mutating]
+    void setOpacity(float logit) { opacity = logit; }
+#endif
 };
 
 #endif // TRAINER_TYPES_SLANG
