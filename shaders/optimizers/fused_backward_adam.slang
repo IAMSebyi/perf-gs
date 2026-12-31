@@ -59,6 +59,28 @@ float3[SH_REST_COEFFS] loadSHRestActiveRW(
     RWStructuredBuffer<uint> features_rest, uint gid, uint rest_floats, uint active_coeffs,
     out uint packed_raw[SH_FEAT_UINTS_MAX])
 {
+    float3 rest[SH_REST_COEFFS];
+#if defined(SH_REST_INT8)
+    uint base = gid * shRestUints(rest_floats);
+    uint n_coeffs = min(rest_floats / 3u, active_coeffs);
+    [ForceUnroll]
+    for (uint u = 0u; u < uint(SH_FEAT_UINTS_MAX); ++u)
+        packed_raw[u] = 0u;
+    [ForceUnroll]
+    for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+    {
+        if (k < n_coeffs)
+        {
+            uint raw = features_rest[base + k];
+            packed_raw[k] = raw;
+            rest[k] = unpackShInt8(raw);
+        }
+        else
+        {
+            rest[k] = float3(0.0);
+        }
+    }
+#else
     float scalars[SH_REST_FLOATS];
     uint base = gid * halfFeatUints(rest_floats);
     uint active_scalars = min(active_coeffs * 3u, rest_floats);
@@ -73,7 +95,6 @@ float3[SH_REST_COEFFS] loadSHRestActiveRW(
         if (s0 < uint(SH_REST_FLOATS)) scalars[s0] = p.x;
         if (s0 + 1u < uint(SH_REST_FLOATS)) scalars[s0 + 1u] = p.y;
     }
-    float3 rest[SH_REST_COEFFS];
     [ForceUnroll]
     for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
     {
@@ -82,7 +103,45 @@ float3[SH_REST_COEFFS] loadSHRestActiveRW(
         else
             rest[k] = float3(0.0);
     }
+#endif
     return rest;
+}
+
+void writeSHRestActive(
+    RWStructuredBuffer<uint> features_rest, uint pbase, uint active, uint fu,
+    float3 rest[SH_REST_COEFFS], uint packed_raw[SH_FEAT_UINTS_MAX], inout uint rng)
+{
+#if defined(SH_REST_INT8)
+    uint active_coeffs = active / 3u;
+    [ForceUnroll]
+    for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+    {
+        if (k >= active_coeffs) break;
+        uint packed_out = packShInt8(rest[k], nextRoundingNoise(rng));
+        if (packed_out != packed_raw[k])
+            features_rest[pbase + k] = packed_out;
+    }
+#else
+    [ForceUnroll]
+    for (uint u = 0u; u < uint(SH_FEAT_UINTS_MAX); ++u)
+    {
+        if (u >= fu) break;
+        uint s0 = u * 2u, s1 = s0 + 1u;
+        uint k0 = min(s0 / 3u, uint(SH_REST_COEFFS) - 1u), c0 = s0 % 3u;
+        float3 v0 = rest[k0];
+        float p0 = (c0 == 0u) ? v0.x : (c0 == 1u ? v0.y : v0.z);
+        float p1 = 0.0;
+        if (s1 < active)
+        {
+            uint k1 = min(s1 / 3u, uint(SH_REST_COEFFS) - 1u), c1 = s1 % 3u;
+            float3 v1 = rest[k1];
+            p1 = (c1 == 0u) ? v1.x : (c1 == 1u ? v1.y : v1.z);
+        }
+        uint packed_out = packHalf2x(p0, p1);
+        if (packed_out != packed_raw[u])
+            features_rest[pbase + u] = packed_out;
+    }
+#endif
 }
 
 bool runFusedCore(
@@ -297,6 +356,248 @@ void fusedBackwardStepAdam(
     finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);
 }
 
+void applySHRestAdam(
+    uint gid,
+    uint active,
+    uint active_coeffs,
+    uint fu,
+    uint pbase,
+    uint rng,
+    float inv_pixels,
+    float3 dp_rest_d[SH_REST_COEFFS],
+    inout float3 rest[SH_REST_COEFFS],
+    uint packed_raw[SH_FEAT_UINTS_MAX],
+    RWStructuredBuffer<uint> features_rest,
+    RWStructuredBuffer<uint> adam_rest,
+    FusedAdamConfig cfg)
+{
+#if defined(SH_ADAM_FP8)
+    uint total_coeffs = cfg.rest_floats / 3u;
+    uint exp_words = (active_coeffs + 3u) / 4u;
+    float root_floor = sqrt(SH_V_FLOOR);
+    float inv_bc2_sqrt = 1.0 / sqrt(cfg.bias_correction2);
+    float step_scale = cfg.lr_rest / cfg.bias_correction1;
+    float om_b1 = 1.0 - cfg.beta1;
+    float v_weight = (1.0 - cfg.beta2) * (1.0 / 3.0);
+    [ForceUnroll]
+    for (uint ew = 0u; ew < uint((SH_REST_COEFFS + 3) / 4); ++ew)
+    {
+        if (ew >= exp_words) break;
+        uint prev_e = adam_rest[(total_coeffs + ew) * cfg.max_splats + gid];
+        uint next_e = prev_e;
+        [ForceUnroll]
+        for (uint el = 0u; el < 4u; ++el)
+        {
+            uint k = ew * 4u + el;
+            if (k >= uint(SH_REST_COEFFS) || k >= active_coeffs) break;
+            float3 g3 = dp_rest_d[k] * inv_pixels;
+            if (any(isnan(g3)) || any(isinf(g3))) continue;
+            float3 m;
+            float root_v;
+            uint prev_w;
+            loadRestFp8Moments(adam_rest, k, gid, cfg.max_splats, fp8UnpackExp(prev_e, el), m, root_v, prev_w);
+            m = cfg.beta1 * m + om_b1 * g3;
+            root_v = sqrt(cfg.beta2 * root_v * root_v + v_weight * dot(g3, g3));
+            float inv_den = 1.0 / (root_v * inv_bc2_sqrt + cfg.eps);
+            rest[k] -= (step_scale * inv_den) * m;
+            int ne = storeRestFp8Moments(adam_rest, k, gid, cfg.max_splats, m, max(root_v, root_floor), rng, prev_w);
+            next_e = fp8PackExp(next_e, el, ne);
+        }
+        if (next_e != prev_e)
+            adam_rest[(total_coeffs + ew) * cfg.max_splats + gid] = next_e;
+    }
+    writeSHRestActive(features_rest, pbase, active, fu, rest, packed_raw, rng);
+#elif defined(ADAM_MOMENTS_BF16) && defined(SH_ADAM_SHARED_V)
+    float root_floor = sqrt(SH_V_FLOOR);
+    float inv_bc2_sqrt = 1.0 / sqrt(cfg.bias_correction2);
+    float step_scale = cfg.lr_rest / cfg.bias_correction1;
+    float om_b1 = 1.0 - cfg.beta1;
+    float v_weight = (1.0 - cfg.beta2) * (1.0 / 3.0);
+    [ForceUnroll]
+    for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+    {
+        if (k >= active_coeffs) break;
+        float3 g3 = dp_rest_d[k] * inv_pixels;
+        if (any(isnan(g3)) || any(isinf(g3))) continue;
+        float3 m;
+        float root_v;
+        uint prev0, prev1;
+        loadRestGroupMoments(adam_rest, k, gid, cfg.max_splats, m, root_v, prev0, prev1);
+        m = cfg.beta1 * m + om_b1 * g3;
+        root_v = sqrt(cfg.beta2 * root_v * root_v + v_weight * dot(g3, g3));
+        float inv_den = 1.0 / (root_v * inv_bc2_sqrt + cfg.eps);
+        rest[k] -= (step_scale * inv_den) * m;
+        storeRestGroupMoments(adam_rest, k, gid, cfg.max_splats, m, max(root_v, root_floor), rng, prev0, prev1);
+    }
+    writeSHRestActive(features_rest, pbase, active, fu, rest, packed_raw, rng);
+#elif defined(SH_REST_INT8)
+    [ForceUnroll]
+    for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+    {
+        if (k >= active_coeffs) break;
+        float3 g3 = dp_rest_d[k] * inv_pixels;
+        if (any(isnan(g3)) || any(isinf(g3))) continue;
+        float3 p = rest[k];
+        [unroll]
+        for (uint c = 0u; c < 3u; ++c)
+        {
+            uint s = k * 3u + c;
+            float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
+            float m = mv.x, v = mv.y;
+            float pc = adam_scalar(c == 0u ? p.x : (c == 1u ? p.y : p.z),
+                                   c == 0u ? g3.x : (c == 1u ? g3.y : g3.z),
+                                   m, v, cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
+                                   cfg.beta1, cfg.beta2, cfg.eps);
+            if (c == 0u) p.x = pc; else if (c == 1u) p.y = pc; else p.z = pc;
+            storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+        }
+        rest[k] = p;
+    }
+    writeSHRestActive(features_rest, pbase, active, fu, rest, packed_raw, rng);
+#else
+    for (uint u = 0u; u < fu; ++u)
+    {
+        float2 p_pair = unpackHalf2x(packed_raw[u]);
+        float p_out[2] = { p_pair.x, p_pair.y };
+        [unroll]
+        for (uint lane = 0u; lane < 2u; ++lane)
+        {
+            uint s = u * 2u + lane;
+            if (s >= active) break;
+            uint k = min(s / 3u, uint(SH_REST_COEFFS) - 1u);
+            uint c = s % 3u;
+            float3 vk = dp_rest_d[k];
+            float raw_g = (c == 0u) ? vk.x : (c == 1u ? vk.y : vk.z);
+            float gf = raw_g * inv_pixels;
+            if (isnan(gf) || isinf(gf)) continue;
+            float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
+            float m = mv.x;
+            float v = mv.y;
+            p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, gf, m, v,
+                                      cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
+                                      cfg.beta1, cfg.beta2, cfg.eps);
+            storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+        }
+        uint packed_out = packHalf2x(p_out[0], p_out[1]);
+        if (packed_out != packed_raw[u])
+            features_rest[pbase + u] = packed_out;
+    }
+#endif
+}
+
+void decaySHRestAdam(
+    uint gid,
+    uint active,
+    uint fu,
+    uint pbase,
+    uint rng,
+    RWStructuredBuffer<uint> features_rest,
+    RWStructuredBuffer<uint> adam_rest,
+    FusedAdamConfig cfg)
+{
+#if defined(SH_ADAM_FP8)
+    uint total_coeffs = cfg.rest_floats / 3u;
+    uint active_coeffs = active / 3u;
+    uint exp_words = (active_coeffs + 3u) / 4u;
+    float root_floor = sqrt(SH_V_FLOOR);
+    float inv_bc2_sqrt = 1.0 / sqrt(cfg.bias_correction2);
+    float step_scale = cfg.lr_rest / cfg.bias_correction1;
+    float sqrt_b2 = sqrt(cfg.beta2);
+    uint packed_raw[SH_FEAT_UINTS_MAX];
+    float3 rest[SH_REST_COEFFS] = loadSHRestActiveRW(features_rest, gid, cfg.rest_floats, active_coeffs, packed_raw);
+    for (uint ew = 0u; ew < exp_words; ++ew)
+    {
+        uint prev_e = adam_rest[(total_coeffs + ew) * cfg.max_splats + gid];
+        uint next_e = prev_e;
+        [ForceUnroll]
+        for (uint el = 0u; el < 4u; ++el)
+        {
+            uint k = ew * 4u + el;
+            if (k >= active_coeffs) break;
+            float3 m;
+            float root_v;
+            uint prev_w;
+            loadRestFp8Moments(adam_rest, k, gid, cfg.max_splats, fp8UnpackExp(prev_e, el), m, root_v, prev_w);
+            m *= cfg.beta1;
+            root_v *= sqrt_b2;
+            float inv_den = 1.0 / (root_v * inv_bc2_sqrt + cfg.eps);
+            rest[k] -= (step_scale * inv_den) * m;
+            int ne = storeRestFp8Moments(adam_rest, k, gid, cfg.max_splats, m, max(root_v, root_floor), rng, prev_w);
+            next_e = fp8PackExp(next_e, el, ne);
+        }
+        if (next_e != prev_e)
+            adam_rest[(total_coeffs + ew) * cfg.max_splats + gid] = next_e;
+    }
+    writeSHRestActive(features_rest, pbase, active, fu, rest, packed_raw, rng);
+#elif defined(ADAM_MOMENTS_BF16) && defined(SH_ADAM_SHARED_V)
+    float root_floor = sqrt(SH_V_FLOOR);
+    float inv_bc2_sqrt = 1.0 / sqrt(cfg.bias_correction2);
+    float step_scale = cfg.lr_rest / cfg.bias_correction1;
+    float sqrt_b2 = sqrt(cfg.beta2);
+    uint active_coeffs = active / 3u;
+    uint packed_raw[SH_FEAT_UINTS_MAX];
+    float3 rest[SH_REST_COEFFS] = loadSHRestActiveRW(features_rest, gid, cfg.rest_floats, active_coeffs, packed_raw);
+    for (uint k = 0u; k < active_coeffs; ++k)
+    {
+        float3 m;
+        float root_v;
+        uint prev0, prev1;
+        loadRestGroupMoments(adam_rest, k, gid, cfg.max_splats, m, root_v, prev0, prev1);
+        m *= cfg.beta1;
+        root_v *= sqrt_b2;
+        float inv_den = 1.0 / (root_v * inv_bc2_sqrt + cfg.eps);
+        rest[k] -= (step_scale * inv_den) * m;
+        storeRestGroupMoments(adam_rest, k, gid, cfg.max_splats, m, max(root_v, root_floor), rng, prev0, prev1);
+    }
+    writeSHRestActive(features_rest, pbase, active, fu, rest, packed_raw, rng);
+#elif defined(SH_REST_INT8)
+    uint active_coeffs = active / 3u;
+    uint packed_raw[SH_FEAT_UINTS_MAX];
+    float3 rest[SH_REST_COEFFS] = loadSHRestActiveRW(features_rest, gid, cfg.rest_floats, active_coeffs, packed_raw);
+    for (uint k = 0u; k < active_coeffs; ++k)
+    {
+        float3 p = rest[k];
+        [unroll]
+        for (uint c = 0u; c < 3u; ++c)
+        {
+            uint s = k * 3u + c;
+            float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
+            float m = mv.x, v = mv.y;
+            float pc = adam_scalar(c == 0u ? p.x : (c == 1u ? p.y : p.z), 0.0,
+                                   m, v, cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
+                                   cfg.beta1, cfg.beta2, cfg.eps);
+            if (c == 0u) p.x = pc; else if (c == 1u) p.y = pc; else p.z = pc;
+            storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+        }
+        rest[k] = p;
+    }
+    writeSHRestActive(features_rest, pbase, active, fu, rest, packed_raw, rng);
+#else
+    for (uint u = 0u; u < fu; ++u)
+    {
+        uint prev_packed = features_rest[pbase + u];
+        float2 p_pair = unpackHalf2x(prev_packed);
+        float p_out[2] = { p_pair.x, p_pair.y };
+        [unroll]
+        for (uint lane = 0u; lane < 2u; ++lane)
+        {
+            uint s = u * 2u + lane;
+            if (s >= active) break;
+            float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
+            float m = mv.x;
+            float v = mv.y;
+            p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, 0.0, m, v,
+                                      cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
+                                      cfg.beta1, cfg.beta2, cfg.eps);
+            storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+        }
+        uint packed_out = packHalf2x(p_out[0], p_out[1]);
+        if (packed_out != prev_packed)
+            features_rest[pbase + u] = packed_out;
+    }
+#endif
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void fusedBackwardStepAdamSH(
@@ -332,8 +633,8 @@ void fusedBackwardStepAdamSH(
         return;
 
     uint active = min(cfg.active_rest_floats, cfg.rest_floats);
-    uint fu = halfFeatUints(active);
-    uint pbase = gid * halfFeatUints(cfg.rest_floats);
+    uint fu = shRestUints(active);
+    uint pbase = gid * shRestUints(cfg.rest_floats);
     uint rng = adamRoundingSeed(gid, cfg.step);
     float inv_pixels = 1.0 / max(cfg.pixels_per_step, 1.0);
 
@@ -365,31 +666,8 @@ void fusedBackwardStepAdamSH(
         g_color *= inv_pixels;
         if (hasBadMainGrad(grads, g_color)) return;
 
-        for (uint u = 0u; u < fu; ++u)
-        {
-            float2 p_pair = unpackHalf2x(packed_raw[u]);
-            float p_out[2] = { p_pair.x, p_pair.y };
-            [unroll]
-            for (uint lane = 0u; lane < 2u; ++lane)
-            {
-                uint s = u * 2u + lane;
-                if (s >= active) break;
-                uint k = min(s / 3u, uint(SH_REST_COEFFS) - 1u);
-                uint c = s % 3u;
-                float3 vk = dp_rest.d[k];
-                float raw_g = (c == 0u) ? vk.x : (c == 1u ? vk.y : vk.z);
-                float gf = raw_g * inv_pixels;
-                if (isnan(gf) || isinf(gf)) continue;
-                float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
-                float m = mv.x;
-                float v = mv.y;
-                p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, gf, m, v,
-                                          cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
-                                          cfg.beta1, cfg.beta2, cfg.eps);
-                storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
-            }
-            features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
-        }
+        applySHRestAdam(gid, active, active_coeffs, fu, pbase, rng, inv_pixels,
+                        dp_rest.d, rest, packed_raw, features_rest, adam_rest, cfg);
     }
     else
     {
@@ -401,28 +679,193 @@ void fusedBackwardStepAdamSH(
         if (hasBadMainGrad(grads, g_color)) return;
 
         if (cfg.sparse_adam == 0u && active > 0u)
+            decaySHRestAdam(gid, active, fu, pbase, rng, features_rest, adam_rest, cfg);
+    }
+
+    finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);
+}
+
+// Deferred multi-view SH batch step (B in 2..4): consumes color seeds (planes [0..8]),
+// visibility mask (plane [9]), and float32 geometry grads (planes [10..20]) from batch_scratch,
+// plus last view's seed_aos directly; reads/updates features_rest and adam_rest once per batch.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void fusedBatchStepAdamSH(
+    uint3 dtid: SV_DispatchThreadID,
+    RWStructuredBuffer<Gaussian3D> gaussians,
+    RWStructuredBuffer<AdamState> adam_state,
+    RWStructuredBuffer<uint> features_rest,
+    RWStructuredBuffer<uint> adam_rest,
+    StructuredBuffer<uint> num_gaussians_counter,
+    StructuredBuffer<CameraData> camera,
+    RWStructuredBuffer<float> seed_aos,
+    StructuredBuffer<float> filter_3D,
+    RWStructuredBuffer<fixed_t> grad_mean_2d_mag_accum,
+    RWStructuredBuffer<uint> visibility_count_accum,
+    RWStructuredBuffer<fixed_t> blend_weight_accum,
+    RWStructuredBuffer<uint> batch_scratch,
+    StructuredBuffer<uint> cluster_visible,
+    StructuredBuffer<uint> active_bits,
+    uniform FusedAdamConfig cfg,
+    uniform float4 cam_center_0,
+    uniform float4 cam_center_1,
+    uniform float4 cam_center_2,
+    uniform uint prev_views)
+{
+    uint gid = dtid.x;
+    uint live = min(num_gaussians_counter[0], cfg.max_splats);
+    if (gid >= live) return;
+
+    uint vmask = batch_scratch[9u * cfg.max_splats + gid];
+    bool cur_active = (cluster_visible[gid / CLUSTER_SIZE] != 0u)
+        && (cfg.use_active_bits == 0u || ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) != 0u);
+    if (cfg.sparse_adam != 0u && vmask == 0u && !cur_active) return;
+
+    Gaussian3D g = (Gaussian3D)0;
+    MainGrads grads = (MainGrads)0;
+    float3 g_color = float3(0.0);
+    bool any_color = false;
+    bool loaded = false;
+
+    if (cur_active)
+    {
+        FusedAdamConfig core_cfg = cfg;
+        // Force load if earlier views accumulated into this splat even if last view has zero seed.
+        if (vmask != 0u) core_cfg.sparse_adam = 0u;
+        loaded = runFusedCore(gid, gaussians, camera, seed_aos, filter_3D,
+                              grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
+                              core_cfg, g, grads, g_color, any_color);
+        if (!loaded && vmask == 0u) return;
+    }
+    if (!loaded)
+        g = gaussians[gid];
+
+    if ((vmask & 0x70u) != 0u)
+    {
+        uint gp = 10u * cfg.max_splats + gid;
+        grads.mean += float3(
+            asfloat(batch_scratch[gp + 0u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 1u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 2u * cfg.max_splats]));
+        grads.log_scale += float3(
+            asfloat(batch_scratch[gp + 3u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 4u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 5u * cfg.max_splats]));
+        grads.rot += float4(
+            asfloat(batch_scratch[gp + 6u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 7u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 8u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 9u * cfg.max_splats]));
+        grads.opacity += asfloat(batch_scratch[gp + 10u * cfg.max_splats]);
+    }
+
+    uint color_mask = (vmask & 0x7u) | (any_color ? (1u << prev_views) : 0u);
+    uint active = min(cfg.active_rest_floats, cfg.rest_floats);
+    uint fu = shRestUints(active);
+    uint pbase = gid * shRestUints(cfg.rest_floats);
+    uint rng = adamRoundingSeed(gid, cfg.step);
+    float inv_pixels = 1.0 / max(cfg.pixels_per_step, 1.0);
+
+    if (color_mask != 0u)
+    {
+        int deg = int(cfg.active_sh_degree);
+        uint active_coeffs = uint((deg + 1) * (deg + 1) - 1);
+        float3 g_color_sum = float3(0.0);
+
+        if (deg > 0)
         {
-            // Still advance momentum decay (g = 0) to match adamStepRest.
-            for (uint u = 0u; u < fu; ++u)
+            uint packed_raw[SH_FEAT_UINTS_MAX];
+            float3 rest[SH_REST_COEFFS] = loadSHRestActiveRW(features_rest, gid, cfg.rest_floats, active_coeffs, packed_raw);
+            float3 dp_rest_sum[SH_REST_COEFFS];
+            [ForceUnroll]
+            for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+                dp_rest_sum[k] = float3(0.0);
+
+            for (uint v = 0u; v <= prev_views; ++v)
             {
-                float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
-                float p_out[2] = { p_pair.x, p_pair.y };
-                [unroll]
-                for (uint lane = 0u; lane < 2u; ++lane)
+                if (((color_mask >> v) & 1u) == 0u) continue;
+                float3 gc_v;
+                float3 cam_v;
+                if (v == prev_views)
                 {
-                    uint s = u * 2u + lane;
-                    if (s >= active) break;
-                    float2 mv = loadRestMoments(adam_rest, s, gid, cfg.max_splats);
-                    float m = mv.x;
-                    float v = mv.y;
-                    p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, 0.0, m, v,
-                                              cfg.lr_rest, cfg.bias_correction1, cfg.bias_correction2,
-                                              cfg.beta1, cfg.beta2, cfg.eps);
-                    storeRestMoments(adam_rest, s, gid, cfg.max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+                    gc_v = g_color;
+                    cam_v = cameraCenterWorld(camera[0].view_matrix);
                 }
-                features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
+                else
+                {
+                    uint cp = (v * 3u) * cfg.max_splats + gid;
+                    gc_v = float3(
+                        asfloat(batch_scratch[cp]),
+                        asfloat(batch_scratch[cp + cfg.max_splats]),
+                        asfloat(batch_scratch[cp + 2u * cfg.max_splats]));
+                    cam_v = (v == 0u) ? cam_center_0.xyz
+                          : (v == 1u) ? cam_center_1.xyz : cam_center_2.xyz;
+                }
+                float3 rgb_raw = shColorFromMean(g.sh0, rest, g.mean, cam_v, deg);
+                float3 cmask = float3(rgb_raw.x > 0.0 ? 1.0 : 0.0,
+                                      rgb_raw.y > 0.0 ? 1.0 : 0.0,
+                                      rgb_raw.z > 0.0 ? 1.0 : 0.0);
+                float3 seed = (gc_v / SH_C0) * cmask;
+                g_color_sum += gc_v * cmask;
+                var dp_rest = diffPair(rest);
+                var dp_mean = diffPair(g.mean);
+                bwd_diff(shColorFromMean)(g.sh0, dp_rest, dp_mean, cam_v, deg, seed);
+                grads.mean += dp_mean.d;
+                for (uint k = 0u; k < active_coeffs; ++k)
+                    dp_rest_sum[k] += dp_rest.d[k];
             }
+
+            g_color = g_color_sum * inv_pixels;
+            grads.mean *= inv_pixels;
+            grads.log_scale *= inv_pixels;
+            grads.rot *= inv_pixels;
+            grads.opacity *= inv_pixels;
+            if (hasBadMainGrad(grads, g_color)) return;
+
+            applySHRestAdam(gid, active, active_coeffs, fu, pbase, rng, inv_pixels,
+                            dp_rest_sum, rest, packed_raw, features_rest, adam_rest, cfg);
         }
+        else
+        {
+            float3 rgb_raw = 0.5 + SH_C0 * g.sh0;
+            float3 cmask = float3(rgb_raw.x > 0.0 ? 1.0 : 0.0,
+                                  rgb_raw.y > 0.0 ? 1.0 : 0.0,
+                                  rgb_raw.z > 0.0 ? 1.0 : 0.0);
+            for (uint v = 0u; v <= prev_views; ++v)
+            {
+                if (((color_mask >> v) & 1u) == 0u) continue;
+                float3 gc_v;
+                if (v == prev_views)
+                    gc_v = g_color;
+                else
+                {
+                    uint cp = (v * 3u) * cfg.max_splats + gid;
+                    gc_v = float3(
+                        asfloat(batch_scratch[cp]),
+                        asfloat(batch_scratch[cp + cfg.max_splats]),
+                        asfloat(batch_scratch[cp + 2u * cfg.max_splats]));
+                }
+                g_color_sum += gc_v * cmask;
+            }
+            g_color = g_color_sum * inv_pixels;
+            grads.mean *= inv_pixels;
+            grads.log_scale *= inv_pixels;
+            grads.rot *= inv_pixels;
+            grads.opacity *= inv_pixels;
+            if (hasBadMainGrad(grads, g_color)) return;
+        }
+    }
+    else
+    {
+        grads.mean *= inv_pixels;
+        grads.log_scale *= inv_pixels;
+        grads.rot *= inv_pixels;
+        grads.opacity *= inv_pixels;
+        g_color = float3(0.0);
+        if (hasBadMainGrad(grads, g_color)) return;
+
+        if (cfg.sparse_adam == 0u && active > 0u)
+            decaySHRestAdam(gid, active, fu, pbase, rng, features_rest, adam_rest, cfg);
     }
 
     finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);

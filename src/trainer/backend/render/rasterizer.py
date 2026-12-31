@@ -103,6 +103,15 @@ class Rasterizer(ComputePass):
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
             label="camera_data",
         )
+        self._camera_data = np.empty(36, dtype=np.float32)
+        self._camera_bytes = self._camera_data.view(np.uint8)
+        self._batch_cam_staging = device.create_buffer(
+            size=4 * _CAMERA_BYTES,
+            usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
+            label="batch_camera_staging",
+        )
+        self._batch_cam_data = np.empty((4, 36), dtype=np.float32)
+        self._batch_cam_bytes = self._batch_cam_data.view(np.uint8)
         self.sorted_values = sort.resources.values
 
     def invalidate_cluster_aabbs(self) -> None:
@@ -122,16 +131,52 @@ class Rasterizer(ComputePass):
         self.width, self.height = width, height
         self.num_tiles_x = (width + TILE_WIDTH - 1) // TILE_WIDTH
         self.num_tiles_y = (height + TILE_HEIGHT - 1) // TILE_HEIGHT
-        data = np.empty(36, dtype=np.float32)
-        data[0:16] = camera.view_matrix.flatten()
-        data[16:32] = camera.proj_matrix.flatten()
-        data[32:34] = np.array([self.width, self.height], dtype=np.float32)
-        data[34:36] = COS4_SRGB_EXPONENT * self.natural_vignetting, 0.0
-        self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
+        data = self._camera_data
+        data[0:16] = camera.view_matrix.reshape(-1)
+        data[16:32] = camera.proj_matrix.reshape(-1)
+        data[32] = self.width
+        data[33] = self.height
+        data[34] = COS4_SRGB_EXPONENT * self.natural_vignetting
+        data[35] = 0.0
+        self.camera_buffer.copy_from_numpy(self._camera_bytes)
+
+    def upload_camera_batch(self, cameras: list[Camera]) -> None:
+        """Stage up to 4 cameras into GPU memory once for a single-submit multi-view batch."""
+        n = len(cameras)
+        assert 1 <= n <= 4
+        buf = self._batch_cam_data
+        vig = COS4_SRGB_EXPONENT * self.natural_vignetting
+        for i, cam in enumerate(cameras):
+            w, h = cam.image_size
+            if w > self.max_width or h > self.max_height:
+                raise ValueError(
+                    f"camera resolution {cam.image_size} does not match pipeline "
+                    f"capacity {(self.max_width, self.max_height)}")
+            row = buf[i]
+            row[0:16] = cam.view_matrix.reshape(-1)
+            row[16:32] = cam.proj_matrix.reshape(-1)
+            row[32] = w
+            row[33] = h
+            row[34] = vig
+            row[35] = 0.0
+        self._batch_cam_staging.copy_from_numpy(self._batch_cam_bytes[:n])
 
     def record(self, camera: Camera, contextual: IterationContextualVariables,
-               *, compact_box_mult: float = 1.0, emit_active_bits: bool = True) -> None:
-        self.upload_camera(camera)
+               *, compact_box_mult: float = 1.0, emit_active_bits: bool = True,
+               camera_slot: int | None = None) -> None:
+        if camera_slot is None:
+            self.upload_camera(camera)
+        else:
+            width, height = camera.image_size
+            self.width, self.height = width, height
+            self.num_tiles_x = (width + TILE_WIDTH - 1) // TILE_WIDTH
+            self.num_tiles_y = (height + TILE_HEIGHT - 1) // TILE_HEIGHT
+            batch = self._commands.batch
+            assert batch is not None
+            batch.end_compute_pass()
+            batch.encoder.copy_buffer(
+                self.camera_buffer, 0,
+                self._batch_cam_staging, camera_slot * _CAMERA_BYTES, _CAMERA_BYTES)
         k, r = self._k, self.raster
         primitive, config = self._primitive, self.config
         num_tiles, capacity = self.num_tiles, self._capacity

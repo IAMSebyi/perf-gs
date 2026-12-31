@@ -170,6 +170,8 @@ class TrainingApplication:
             self._create_viewer(self._sceneContext)
         self._start_profiler()
         self._create_training_services()
+        if self.pipeline is not None:
+            self.pipeline.warm_pipelines()
         self.setup_wall_s = time.perf_counter() - started
 
     def _prepare_scene(self, scene_dir, prepared=None) -> None:
@@ -1223,21 +1225,41 @@ class TrainingLoop:
                 )
                 views.append((cam_entry.camera, ctx_v, tgt, dst, aw * ah))
             total_pixels = float(sum(v[4] for v in views))
+            can_single_submit = (
+                2 <= batch_size <= 4
+                and pipeline._fused_backward_adam
+                and pipeline.buffers.sh is not None
+                and pipeline.buffers.sh.features_rest_grad.shape[0] >= pipeline.max_splats * 21
+                and all(isinstance(v[2], spy.Texture) for v in views)
+            )
             with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):
-                for vi, (cam, ctx_v, tgt, dst, _) in enumerate(views):
-                    if vi > 0:
-                        self.runtime.queue_limiter.before_submit()
-                        if dst is not None:
-                            pipeline.targets.select(tgt, destination=dst)
-                        else:
-                            pipeline.targets.select(tgt)
-                    pipeline.train_step_batch_view(
-                        cam, lrs=context.learning_rates, contextual=ctx_v,
-                        first_view=(vi == 0), last_view=(vi == batch_size - 1),
+                if can_single_submit:
+                    pipeline.train_step_batch(
+                        [(cam, ctx_v, tgt) for cam, ctx_v, tgt, _, _ in views],
+                        lrs=context.learning_rates,
                         total_pixels=total_pixels,
                     )
-                    if vi < batch_size - 1:
-                        self.runtime.queue_limiter.record(pipeline.last_submit_id)
+                else:
+                    prev_cam_centers: list[list[float]] = []
+                    for vi, (cam, ctx_v, tgt, dst, _) in enumerate(views):
+                        if vi > 0:
+                            self.runtime.queue_limiter.before_submit()
+                            if dst is not None:
+                                pipeline.targets.select(tgt, destination=dst)
+                            else:
+                                pipeline.targets.select(tgt)
+                        pipeline.train_step_batch_view(
+                            cam, lrs=context.learning_rates, contextual=ctx_v,
+                            first_view=(vi == 0), last_view=(vi == batch_size - 1),
+                            total_pixels=total_pixels,
+                            view_idx=vi,
+                            prev_cam_centers=(prev_cam_centers if batch_size <= 4 else None),
+                        )
+                        if vi < batch_size - 1:
+                            vm = cam.view_matrix
+                            cc = -(vm[:3, :3].T @ vm[:3, 3])
+                            prev_cam_centers.append([float(cc[0]), float(cc[1]), float(cc[2]), 0.0])
+                            self.runtime.queue_limiter.record(pipeline.last_submit_id)
         if self._ema_decay > 0.0 and context.step_number > self.args.densify_to:
             with pipeline.commands.recording("ema_tail"):
                 pipeline.optimizer.record_ema_update(

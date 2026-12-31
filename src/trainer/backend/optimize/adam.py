@@ -38,8 +38,10 @@ class AdamOptimizer(ComputePass):
         "clear_uint": ("optimizers/grad_utils.slang", "clearUintBuffer"),
         "fused_backward_adam": ("optimizers/fused_backward_adam.slang", "fusedBackwardStepAdam"),
         "fused_backward_adam_sh": ("optimizers/fused_backward_adam.slang", "fusedBackwardStepAdamSH"),
+        "fused_batch_adam_sh": ("optimizers/fused_backward_adam.slang", "fusedBatchStepAdamSH"),
         "accum_batch_grads": ("optimizers/accum_batch_grads.slang", "accumBatchViewGrads"),
         "accum_batch_grads_sh": ("optimizers/accum_batch_grads.slang", "accumBatchViewGradsSH"),
+        "accum_batch_deferred_sh": ("optimizers/accum_batch_grads.slang", "accumBatchDeferredSH"),
     }
 
     EMA_KERNELS = {
@@ -279,6 +281,135 @@ class AdamOptimizer(ComputePass):
                 self._dispatch_indirect(
                     self._k.accum_batch_grads, "accum_batch_grads", args,
                     **common)
+
+    def accum_batch_deferred_sh(
+        self, *, view_idx: int, first_view: bool,
+        camera_buffer, filter_3d, densification,
+        raster_config, track_screen_grad: bool, track_blend_weight: bool,
+        frame_dim: tuple[int, int],
+        active_bits=None, use_active_bits: bool = False,
+    ) -> None:
+        """Accumulate float32 geometry grads + raw color seed in batch_scratch without touching features_rest."""
+        assert self._gradients.seed_aos is not None and self._sh is not None
+        assert self._sh.features_rest_grad.shape[0] >= self._capacity * 21
+        count = self._primitive.active_count
+        args = self._adam.dispatch_args
+        fw, fh = frame_dim
+        pixel_scale = float(self._pixels) / float(max(fw * fh, 1))
+        self._dispatch(self._k.prepare_args, "accum_prepare_args",
+            thread_count=[1, 1, 1],
+            count_buf=count.storage,
+            dispatch_args=args.storage,
+            max_splats=self._capacity)
+        with self._marker_group("accum_batch_grads"):
+            self._dispatch_indirect(
+                self._k.accum_batch_deferred_sh, "accum_batch_deferred_sh", args,
+                gaussians=self._primitive.values.storage,
+                num_gaussians_counter=count.storage,
+                camera=camera_buffer,
+                seed_aos=self._gradients.seed_aos.storage,
+                filter_3D=filter_3d.storage,
+                grad_mean_2d_mag_accum=densification.grad_mean_2d_mag.storage,
+                visibility_count_accum=densification.visibility_count.storage,
+                blend_weight_accum=densification.blend_weight.storage,
+                batch_scratch=self._sh.features_rest_grad.storage,
+                cluster_visible=self._cluster_visible.storage,
+                active_bits=(active_bits.storage if active_bits is not None else self._cluster_visible.storage),
+                view_idx=int(view_idx),
+                first_view=1 if first_view else 0,
+                mip_enabled=1 if raster_config.mip_enabled else 0,
+                kernel_size=float(raster_config.kernel_size),
+                track_screen_grad=1 if track_screen_grad else 0,
+                track_blend_weight=1 if track_blend_weight else 0,
+                frame_dim=[float(fw), float(fh)],
+                pixel_scale=float(pixel_scale),
+                use_active_bits=1 if (use_active_bits and active_bits is not None) else 0,
+                max_splats=int(self._capacity),
+            )
+
+    def record_fused_batch_step(
+        self, lrs: AdamLRs, sh_degree: int, *,
+        prev_cam_centers: list[list[float]],
+        camera_buffer, filter_3d, densification,
+        raster_config, track_screen_grad: bool, track_blend_weight: bool,
+        frame_dim: tuple[int, int],
+        pixels_per_step: float,
+        opacity_entropy_weight: float,
+        scale_reg_decoupled: float,
+        active_bits=None,
+        use_active_bits: bool = False,
+    ) -> None:
+        """Fused last-view backward + multi-view SH grad eval + Adam step."""
+        assert self._gradients.seed_aos is not None and self._sh is not None
+        assert 1 <= len(prev_cam_centers) <= 3 and self._sh.features_rest_grad.shape[0] >= self._capacity * 21
+        cfg = self.config
+        self.step_count += 1
+        bc1 = 1.0 - cfg.beta1 ** float(self.step_count)
+        bc2 = 1.0 - cfg.beta2 ** float(self.step_count)
+        count = self._primitive.active_count
+        args = self._adam.dispatch_args
+        rest_floats = self._sh.rest_floats
+        active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
+        fw, fh = frame_dim
+        pixel_scale = float(self._pixels) / float(max(fw * fh, 1))
+        self._dispatch(self._k.prepare_args, "adam_prepare_args",
+            thread_count=[1, 1, 1],
+            count_buf=count.storage,
+            dispatch_args=args.storage,
+            max_splats=self._capacity)
+        fused_cfg = {
+            "lr_mean": lrs.mean,
+            "lr_scale": lrs.scale,
+            "lr_rot": lrs.rot,
+            "lr_opacity": lrs.opacity,
+            "lr_color": lrs.color,
+            "lr_rest": lrs.sh_rest,
+            "bias_correction1": bc1,
+            "bias_correction2": bc2,
+            "beta1": cfg.beta1,
+            "beta2": cfg.beta2,
+            "eps": cfg.eps,
+            "w_opacity_entropy": float(opacity_entropy_weight),
+            "w_scale_decoupled": float(scale_reg_decoupled),
+            "pixels_per_step": float(pixels_per_step),
+            "frame_dim": [float(fw), float(fh)],
+            "pixel_scale": float(pixel_scale),
+            "mip_enabled": 1 if raster_config.mip_enabled else 0,
+            "kernel_size": float(raster_config.kernel_size),
+            "track_screen_grad": 1 if track_screen_grad else 0,
+            "track_blend_weight": 1 if track_blend_weight else 0,
+            "active_sh_degree": int(sh_degree),
+            "rest_floats": int(rest_floats),
+            "active_rest_floats": int(active_rest),
+            "max_splats": int(self._capacity),
+            "step": int(self.step_count),
+            "sparse_adam": 1 if cfg.sparse_adam else 0,
+            "use_active_bits": 1 if (use_active_bits and cfg.sparse_adam and active_bits is not None) else 0,
+        }
+        padded = prev_cam_centers + [[0.0, 0.0, 0.0, 0.0]] * (3 - len(prev_cam_centers))
+        with self._marker_group("fused_backward_adam"):
+            self._dispatch_indirect(
+                self._k.fused_batch_adam_sh, "fused_batch_adam_sh", args,
+                gaussians=self._primitive.values.storage,
+                adam_state=self._adam.state.storage,
+                features_rest=self._sh.features_rest.storage,
+                adam_rest=self._sh.adam_rest.storage,
+                num_gaussians_counter=count.storage,
+                camera=camera_buffer,
+                seed_aos=self._gradients.seed_aos.storage,
+                filter_3D=filter_3d.storage,
+                grad_mean_2d_mag_accum=densification.grad_mean_2d_mag.storage,
+                visibility_count_accum=densification.visibility_count.storage,
+                blend_weight_accum=densification.blend_weight.storage,
+                batch_scratch=self._sh.features_rest_grad.storage,
+                cluster_visible=self._cluster_visible.storage,
+                active_bits=(active_bits.storage if active_bits is not None else self._cluster_visible.storage),
+                cfg=fused_cfg,
+                cam_center_0=padded[0],
+                cam_center_1=padded[1],
+                cam_center_2=padded[2],
+                prev_views=len(prev_cam_centers),
+            )
 
     def record_ema_update(self, *, decay: float, init_only: bool) -> None:
         """Update the post-densify EMA tail buffer for (opacity, log_scale)."""

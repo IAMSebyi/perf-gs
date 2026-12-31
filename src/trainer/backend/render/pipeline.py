@@ -212,6 +212,10 @@ class TrainingPipeline:
         self.stbn = (StbnMask.disabled(device) if viewer_only
                      else StbnMask.for_config(device, self.stbn_config))
         self.buffers = self._allocate()
+        sess_defines = buffers._session_defines(self.shared_data_module) or {}
+        if not viewer_only and ("SH_ADAM_FP8" in sess_defines or "MAIN_ADAM_FP8" in sess_defines):
+            if not device.has_feature(spy.Feature.float8):
+                raise RuntimeError("FP8 Adam flags require device support for Feature.float8")
         self._build_components()
 
         # Render state of the last training step; renders outside one inherit it.
@@ -409,6 +413,7 @@ class TrainingPipeline:
         self.max_sort_pairs = max_sort_pairs or default_sort_pairs(max_splats, viewer_only=True)
         # Release the old set first so both never coexist in VRAM.
         self.buffers = self.scan = self.sort = self.primitives = self.rasterizer = None
+        self.commands.clear_dispatch_cache()
         self.buffers = buffers.allocate_viewer(
             device=self.device, shared_data_module=self.shared_data_module,
             **self._allocation_sizes())
@@ -416,9 +421,102 @@ class TrainingPipeline:
 
     def on_hot_reload(self) -> None:
         """Refresh the reflection module after ``device.reload_all_programs()``."""
+        self.commands.clear_dispatch_cache()
         self.shared_data_module = _module_for_reflection(self.device, self.slang_session)
 
-    def record_forward(self, camera: Camera, contextual: IterationContextualVariables) -> None:
+    def warm_pipelines(self) -> None:
+        """Create driver compute pipelines for the active training path up front."""
+        selected = []
+        r = self.rasterizer
+        rk = r._k
+        selected.extend([rk.clear_textures, rk.bucket_count,
+                         rk.forward_fast if r._fast_forward else rk.forward])
+        if r.config.cluster_cull:
+            selected.extend([rk.build_cluster_aabb, rk.cull_clusters_frustum])
+        if r.config.fused_binning:
+            selected.extend([
+                rk.clear_tile_ranges_and_counter, rk.prepare_depth_args,
+                rk.bin_project_emit_sh if r._sh is not None else rk.bin_project_emit,
+                rk.prepare_pair_args, rk.identify_tile_ranges_shifted,
+            ])
+        else:
+            selected.extend([rk.clear_tile_ranges, rk.bin_count, rk.gather_tile_counts,
+                             rk.identify_tile_ranges])
+            if r._sh is not None:
+                selected.append(rk.sh_forward)
+            selected.append(rk.bin_emit_splats if r.config.bin_emit_mode == "splat" else rk.bin_emit)
+        selected.extend(vars(self.scan._k).values())
+        selected.extend(vars(self.sort._k).values())
+        if self.viewer_only:
+            self.kernels.warm_pipelines(selected)
+            return
+        lk = self.loss._k
+        if self.loss.config.ssim_weight > 0 and self.loss.config.ssim_window == 3:
+            selected.append(lk.ssim_grad3)
+        elif self.loss.config.ssim_weight > 0:
+            selected.extend([lk.ssim_maps, lk.ssim_grad])
+        else:
+            selected.append(lk.loss)
+        bk = self.backward._k
+        if self.backward.per_bucket:
+            selected.extend([bk.tile_max_processed, bk.scatter_live_buckets, bk.bucket_prepare_dispatch])
+            if self.backward.fast_backward:
+                selected.extend([bk.backward_fast_sg, bk.backward_fast_notrack])
+            else:
+                selected.append(bk.backward_persbucket)
+        else:
+            selected.append(bk.backward_persplat if self.backward.per_splat else bk.backward)
+        if not self._fused_backward_adam:
+            if self.backward.per_splat:
+                selected.append(bk.projection_backward_aos if self.backward.fast_backward else bk.projection_backward)
+            if self.buffers.sh_enabled:
+                selected.append(bk.sh_backward)
+        ok = self.optimizer._k
+        selected.append(ok.prepare_args)
+        if self._fused_backward_adam:
+            selected.append(ok.fused_backward_adam_sh if self.buffers.sh_enabled else ok.fused_backward_adam)
+        if self._batch_grad_accum:
+            selected.append(ok.accum_batch_grads_sh if self.buffers.sh_enabled else ok.accum_batch_grads)
+            if self.buffers.sh is not None and self.buffers.sh.features_rest_grad.shape[0] >= self.max_splats * 21:
+                selected.extend([ok.accum_batch_deferred_sh, ok.fused_batch_adam_sh])
+        if self._batch_grad_accum or not self._fused_backward_adam:
+            selected.append(ok.adam)
+            if self.buffers.sh_enabled:
+                selected.append(ok.adam_rest)
+        if self._ema_tail:
+            selected.extend([ok.ema_update, ok.ema_commit])
+        # Densification / Morton / Mip kernels triggered during training iterations.
+        sd = self.simple_densifier
+        if sd is not None:
+            selected.extend([sd._k.decide_actions, sd._k.snapshot_count, sd._k.prepare_dispatch,
+                             sd._k.build_prune_mask,
+                             sd._k.split_and_clone_sh if self.buffers.sh_enabled else sd._k.split_and_clone])
+            selected.extend([sd._k.scatter_compact_gaussian, sd._k.scatter_compact_adam,
+                             sd._k.scatter_compact_features, sd._k.scatter_compact_adam_rest])
+            if self.buffers.eta is not None:
+                selected.append(sd._k.scatter_compact_eta_only)
+        st = self.structure_densifier
+        if st is not None:
+            if st._has_probes and st._probe_k is not None:
+                selected.extend([st._probe_k.score_probes, st._probe_k.decide_actions_probes,
+                                 st._probe_k.split_sh_probes if self.buffers.sh_enabled else st._probe_k.split_probes,
+                                 st._probe_k.clear_probe_buffers])
+                if hasattr(st._k, "scatter_compact_probe_slot"):
+                    selected.append(st._k.scatter_compact_probe_slot)
+            else:
+                selected.extend([st._k.score, st._k.decide_actions,
+                                 st._k.split_sh if self.buffers.sh_enabled else st._k.split])
+        if self.morton is not None:
+            selected.extend(vars(self.morton._k).values())
+        if self.mip_filter is not None:
+            selected.extend(vars(self.mip_filter._k).values())
+        # Deduplicate preserving order.
+        seen: set[int] = set()
+        unique = [k for k in selected if not (id(k) in seen or seen.add(id(k)))]
+        self.kernels.warm_pipelines(unique)
+
+    def record_forward(self, camera: Camera, contextual: IterationContextualVariables,
+                       *, camera_slot: int | None = None) -> None:
         config = self.raster_config
         compact = config.compact_box_mult
         if config.compact_box_until and self.iteration >= config.compact_box_until:
@@ -428,7 +526,8 @@ class TrainingPipeline:
             or (self._fused_backward_adam and self.optimizer_config.sparse_adam)
         )
         self.rasterizer.record(camera, contextual, compact_box_mult=compact,
-                               emit_active_bits=emit_active_bits)
+                               emit_active_bits=emit_active_bits,
+                               camera_slot=camera_slot)
 
     def record_loss(self, contextual: IterationContextualVariables, *,
                     rendered: spy.Texture | None = None) -> None:
@@ -525,10 +624,75 @@ class TrainingPipeline:
                     if slot is not None:
                         ppisp.record_step(slot, step, update=lrs.color != 0.0)
 
+    def train_step_batch(
+        self, views: list[tuple[Camera, IterationContextualVariables, spy.Texture]],
+        *, lrs: AdamLRs, total_pixels: float,
+    ) -> None:
+        """Record 2..4 GPU-resident views of a batch into a single command buffer/submit."""
+        assert self._batch_grad_accum and self._fast_backward and self._fused_backward_adam
+        assert self.buffers.sh is not None and self.buffers.sh.features_rest_grad.shape[0] >= self.max_splats * 21
+        n = len(views)
+        assert 2 <= n <= 4
+        cams = [v[0] for v in views]
+        self.rasterizer.upload_camera_batch(cams)
+        prev_cam_centers: list[list[float]] = []
+        for cam in cams[:-1]:
+            vm = cam.view_matrix
+            cc = -(vm[:3, :3].T @ vm[:3, 3])
+            prev_cam_centers.append([float(cc[0]), float(cc[1]), float(cc[2]), 0.0])
+        group = self.commands.marker_group
+        with self.commands.recording("train_step_batch"):
+            for vi, (cam, ctx_v, tgt) in enumerate(views):
+                self.set_extinction_hardness(ctx_v.hardness_value)
+                self.set_active_sh_degree(ctx_v.sh_degree)
+                self.targets.select(tgt)
+                variables = ctx_v.densification_variables
+                with group("forward"):
+                    self.record_forward(cam, ctx_v, camera_slot=vi)
+                with group("loss"):
+                    self.record_loss(ctx_v, rendered=self.buffers.raster.output_image)
+                with group("backward"):
+                    self.backward.record_blend_only(ctx_v, self._stbn_kwargs(ctx_v))
+                    self._record_structure_accum(ctx_v, use_seed_aos=True)
+                if vi < n - 1:
+                    self.optimizer.accum_batch_deferred_sh(
+                        view_idx=vi,
+                        first_view=(vi == 0),
+                        camera_buffer=self.rasterizer.camera_buffer,
+                        filter_3d=self.buffers.primitive.filter_3d,
+                        densification=self.buffers.densification,
+                        raster_config=self.raster_config,
+                        track_screen_grad=self.backward.tracks_screen_gradient(ctx_v),
+                        track_blend_weight=(variables is not None and variables.track_blend_weight),
+                        frame_dim=cam.image_size,
+                        active_bits=self.buffers.raster.tile_count_by_depth,
+                        use_active_bits=self.rasterizer.last_used_fused_binning,
+                    )
+                else:
+                    with group("adam"):
+                        self.optimizer.record_fused_batch_step(
+                            lrs, ctx_v.sh_degree,
+                            prev_cam_centers=prev_cam_centers,
+                            camera_buffer=self.rasterizer.camera_buffer,
+                            filter_3d=self.buffers.primitive.filter_3d,
+                            densification=self.buffers.densification,
+                            raster_config=self.raster_config,
+                            track_screen_grad=self.backward.tracks_screen_gradient(ctx_v),
+                            track_blend_weight=(variables is not None and variables.track_blend_weight),
+                            frame_dim=cam.image_size,
+                            pixels_per_step=total_pixels,
+                            opacity_entropy_weight=ctx_v.opacity_entropy_weight,
+                            scale_reg_decoupled=ctx_v.scale_reg_decoupled,
+                            active_bits=self.buffers.raster.tile_count_by_depth,
+                            use_active_bits=self.rasterizer.last_used_fused_binning,
+                        )
+
     def train_step_batch_view(
         self, camera: Camera, *, lrs: AdamLRs,
         contextual: IterationContextualVariables,
         first_view: bool, last_view: bool, total_pixels: float,
+        view_idx: int = 0,
+        prev_cam_centers: list[list[float]] | None = None,
     ) -> None:
         """One view of a multi-view batch: accumulate grads, run Adam on last_view."""
         assert self._batch_grad_accum and self._fast_backward and self._all_visible is not None
@@ -536,6 +700,14 @@ class TrainingPipeline:
         self.set_active_sh_degree(contextual.sh_degree)
         variables = contextual.densification_variables
         group = self.commands.marker_group
+        use_deferred = (
+            self._fused_backward_adam
+            and prev_cam_centers is not None
+            and len(prev_cam_centers) <= 3
+            and self.buffers.sh is not None
+            and self.buffers.sh.features_rest_grad.shape[0] >= self.max_splats * 21
+            and (not last_view or len(prev_cam_centers) >= 1)
+        )
         with self.commands.recording("train_step_batch_view"):
             with group("forward"):
                 self.record_forward(camera, contextual)
@@ -544,28 +716,62 @@ class TrainingPipeline:
             with group("backward"):
                 self.backward.record_blend_only(contextual, self._stbn_kwargs(contextual))
                 self._record_structure_accum(contextual, use_seed_aos=True)
-            self.optimizer.accum_batch_view(
-                contextual.sh_degree,
-                camera_buffer=self.rasterizer.camera_buffer,
-                filter_3d=self.buffers.primitive.filter_3d,
-                densification=self.buffers.densification,
-                raster_config=self.raster_config,
-                track_screen_grad=self.backward.tracks_screen_gradient(contextual),
-                track_blend_weight=(variables is not None and variables.track_blend_weight),
-                frame_dim=camera.image_size,
-                first_view=first_view,
-                active_bits=self.buffers.raster.tile_count_by_depth,
-                use_active_bits=self.rasterizer.last_used_fused_binning,
-            )
-            if last_view:
-                with group("adam"):
-                    self.optimizer.record(
-                        lrs, contextual.sh_degree,
-                        pixels_per_step=total_pixels,
-                        opacity_entropy_weight=contextual.opacity_entropy_weight,
-                        scale_reg_decoupled=contextual.scale_reg_decoupled,
-                        cluster_visible_override=self._all_visible,
+            if use_deferred:
+                if not last_view:
+                    self.optimizer.accum_batch_deferred_sh(
+                        view_idx=view_idx,
+                        first_view=first_view,
+                        camera_buffer=self.rasterizer.camera_buffer,
+                        filter_3d=self.buffers.primitive.filter_3d,
+                        densification=self.buffers.densification,
+                        raster_config=self.raster_config,
+                        track_screen_grad=self.backward.tracks_screen_gradient(contextual),
+                        track_blend_weight=(variables is not None and variables.track_blend_weight),
+                        frame_dim=camera.image_size,
+                        active_bits=self.buffers.raster.tile_count_by_depth,
+                        use_active_bits=self.rasterizer.last_used_fused_binning,
                     )
+                else:
+                    with group("adam"):
+                        self.optimizer.record_fused_batch_step(
+                            lrs, contextual.sh_degree,
+                            prev_cam_centers=prev_cam_centers,
+                            camera_buffer=self.rasterizer.camera_buffer,
+                            filter_3d=self.buffers.primitive.filter_3d,
+                            densification=self.buffers.densification,
+                            raster_config=self.raster_config,
+                            track_screen_grad=self.backward.tracks_screen_gradient(contextual),
+                            track_blend_weight=(variables is not None and variables.track_blend_weight),
+                            frame_dim=camera.image_size,
+                            pixels_per_step=total_pixels,
+                            opacity_entropy_weight=contextual.opacity_entropy_weight,
+                            scale_reg_decoupled=contextual.scale_reg_decoupled,
+                            active_bits=self.buffers.raster.tile_count_by_depth,
+                            use_active_bits=self.rasterizer.last_used_fused_binning,
+                        )
+            else:
+                self.optimizer.accum_batch_view(
+                    contextual.sh_degree,
+                    camera_buffer=self.rasterizer.camera_buffer,
+                    filter_3d=self.buffers.primitive.filter_3d,
+                    densification=self.buffers.densification,
+                    raster_config=self.raster_config,
+                    track_screen_grad=self.backward.tracks_screen_gradient(contextual),
+                    track_blend_weight=(variables is not None and variables.track_blend_weight),
+                    frame_dim=camera.image_size,
+                    first_view=first_view,
+                    active_bits=self.buffers.raster.tile_count_by_depth,
+                    use_active_bits=self.rasterizer.last_used_fused_binning,
+                )
+                if last_view:
+                    with group("adam"):
+                        self.optimizer.record(
+                            lrs, contextual.sh_degree,
+                            pixels_per_step=total_pixels,
+                            opacity_entropy_weight=contextual.opacity_entropy_weight,
+                            scale_reg_decoupled=contextual.scale_reg_decoupled,
+                            cluster_visible_override=self._all_visible,
+                        )
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:
