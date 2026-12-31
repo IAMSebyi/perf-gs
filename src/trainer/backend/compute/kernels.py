@@ -33,3 +33,9 @@ class KernelLibrary:
     def load(self, specs: KernelSpecs) -> SimpleNamespace:
         return SimpleNamespace(**{name: self.kernel(path, entry)
                                   for name, (path, entry) in specs.items()})
+
+    def warm_pipelines(self, kernels=None) -> None:
+        """Eagerly trigger Vulkan/driver PSO creation so first dispatches do not stall."""
+        targets = self._kernels.values() if kernels is None else kernels
+        for kernel in targets:
+            _ = kernel.pipeline
