@@ -24,7 +24,6 @@ struct CoopFastSlot
     float2 mean;
     float3 conic_log2;
     float  log2_amp;
-    float  inv_amp;
     uint   gid;
     uint   rg;
     uint   b_pad;
@@ -34,9 +33,6 @@ groupshared CoopFastSlot gs_slots[RASTER_BUCKET_SIZE];
 groupshared half gs_W[COOP_BATCH * TILE_AREA];
 groupshared half gs_B[TILE_AREA * 8u];
 groupshared float gs_M[COOP_BATCH * 8u];
-groupshared uint gs_slot_idx[COOP_BATCH];
-groupshared float3 gs_rgb_sum[COOP_BATCH];
-groupshared float3 gs_aux_sum[COOP_BATCH];
 
 void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     uint3 gid,
@@ -92,7 +88,6 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
         fs.conic_log2 = bd.conic * NEG_HALF_LOG2E;
         float amp = bd.amplitude;
         fs.log2_amp = (amp > 0.0) ? log2(amp) : -100.0;
-        fs.inv_amp = (amp > 0.0) ? (1.0 / amp) : 0.0;
         fs.gid = g_idx;
 
 #ifdef COMPACT_BLEND
@@ -213,6 +208,9 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     while (s < bucket_count)
     {
         uint n_act = 0u;
+        uint my_slot = 0u;
+        float3 my_rgb = float3(0.0);
+        float3 my_aux = float3(0.0);
         while (s < bucket_count && n_act < COOP_BATCH)
         {
             uint s_rev = bucket_count - 1u - s;
@@ -306,12 +304,12 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             float sax = (TRACK_SG && track_screen_grad != 0u) ? WaveActiveSum(ax_lane) : 0.0;
             float say = (TRACK_SG && track_screen_grad != 0u) ? WaveActiveSum(ay_lane) : 0.0;
             float sbw = (TRACK_BW && track_blend_weight != 0u) ? WaveActiveSum(bw_lane) : 0.0;
-            if (lane == 0u)
+            if (lane == n_act)
             {
-                gs_slot_idx[n_act] = s - 1u;
-                gs_rgb_sum[n_act] = float3(sr, sg, sb);
+                my_slot = s - 1u;
+                my_rgb = float3(sr, sg, sb);
                 if (TRACK_SG || TRACK_BW)
-                    gs_aux_sum[n_act] = float3(sax, say, sbw);
+                    my_aux = float3(sax, say, sbw);
             }
             ++n_act;
         }
@@ -332,16 +330,16 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
 
         if (lane < n_act)
         {
-            CoopFastSlot fs = gs_slots[gs_slot_idx[lane]];
+            CoopFastSlot fs = gs_slots[my_slot];
             float3 conic = fs.conic_log2 * NEG_TWO_LN2;
             float dx_b = fs.mean.x - tile_ox;
             float dy_b = fs.mean.y - tile_oy;
+            float inv_amp = (fs.log2_amp > -99.0) ? exp2(-fs.log2_amp) : 0.0;
             uint mo = lane * 8u;
             float m00 = gs_M[mo + 0u], m10 = gs_M[mo + 1u], m20 = gs_M[mo + 2u];
             float m01 = gs_M[mo + 3u], m11 = gs_M[mo + 4u], m02 = gs_M[mo + 5u];
             float s_dx = m10 - dx_b * m00;
             float s_dy = m01 - dy_b * m00;
-            float3 rgb = gs_rgb_sum[lane];
             uint base = fs.gid * SEED_AOS_STRIDE;
 
             float g0 = (conic.x * s_dx + conic.y * s_dy) * GRAD_UNSCALE;
@@ -349,10 +347,10 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             float g2 = (-0.5 * ((dx_b * dx_b) * m00 - 2.0 * dx_b * m10 + m20)) * GRAD_UNSCALE;
             float g3 = (-((dx_b * dy_b) * m00 - dx_b * m01 - dy_b * m10 + m11)) * GRAD_UNSCALE;
             float g4 = (-0.5 * ((dy_b * dy_b) * m00 - 2.0 * dy_b * m01 + m02)) * GRAD_UNSCALE;
-            float g5 = (m00 * fs.inv_amp) * GRAD_UNSCALE;
-            float g6 = rgb.x * (SH_C0 * GRAD_UNSCALE);
-            float g7 = rgb.y * (SH_C0 * GRAD_UNSCALE);
-            float g8 = rgb.z * (SH_C0 * GRAD_UNSCALE);
+            float g5 = (m00 * inv_amp) * GRAD_UNSCALE;
+            float g6 = my_rgb.x * (SH_C0 * GRAD_UNSCALE);
+            float g7 = my_rgb.y * (SH_C0 * GRAD_UNSCALE);
+            float g8 = my_rgb.z * (SH_C0 * GRAD_UNSCALE);
 
             if (g0 != 0.0) InterlockedAdd(seed_aos[base + 0u], g0);
             if (g1 != 0.0) InterlockedAdd(seed_aos[base + 1u], g1);
@@ -365,15 +363,14 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             if (g8 != 0.0) InterlockedAdd(seed_aos[base + 8u], g8);
             if (TRACK_SG && track_screen_grad != 0u)
             {
-                float3 aux = gs_aux_sum[lane];
-                float g9 = aux.x * GRAD_UNSCALE;
-                float g10 = aux.y * GRAD_UNSCALE;
+                float g9 = my_aux.x * GRAD_UNSCALE;
+                float g10 = my_aux.y * GRAD_UNSCALE;
                 if (g9 != 0.0) InterlockedAdd(seed_aos[base + 9u], g9);
                 if (g10 != 0.0) InterlockedAdd(seed_aos[base + 10u], g10);
             }
             if (TRACK_BW && track_blend_weight != 0u)
             {
-                float g11 = gs_aux_sum[lane].z * (BW_UNSCALE * blend_weight_scale);
+                float g11 = my_aux.z * (BW_UNSCALE * blend_weight_scale);
                 if (g11 != 0.0) InterlockedAdd(seed_aos[base + 11u], g11);
             }
         }

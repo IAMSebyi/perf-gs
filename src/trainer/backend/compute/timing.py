@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 
 import slangpy as spy
 
-# One train_step records well under this many marker boundaries, even fully instrumented.
-DEFAULT_POOL_SIZE = 128
+# Sequential B=4 steps record ~180 timestamp boundaries; keep ample headroom.
+DEFAULT_POOL_SIZE = 512
 
 
 @dataclass
