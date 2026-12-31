@@ -9,7 +9,12 @@ import numpy as np
 from trainer.backend.compute.gpu import CommandRecorder
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.memory.buffers import PrimitiveStorage, SphericalHarmonicsResources
-from trainer.common.sh import pack_features_rest, unpack_features_rest
+from trainer.common.sh import (
+    pack_features_rest,
+    pack_features_rest_int8,
+    unpack_features_rest,
+    unpack_features_rest_int8,
+)
 
 
 def gaussian_records(dtype: np.dtype, *, means: np.ndarray, log_scales: np.ndarray,
@@ -83,11 +88,14 @@ class PrimitiveIO:
             return
         assert features_rest.shape[1] == self.sh.rest_floats, (
             f"features_rest width {features_rest.shape[1]} != rest_floats {self.sh.rest_floats}")
-        self.sh.features_rest.copy_from_numpy(
-            pack_features_rest(np.ascontiguousarray(features_rest, dtype=np.float32)))
+        arr = np.ascontiguousarray(features_rest, dtype=np.float32)
+        packed = pack_features_rest_int8(arr) if self.sh.int8_rest else pack_features_rest(arr)
+        self.sh.features_rest.copy_from_numpy(packed)
 
     def read_features_rest(self, n: int) -> np.ndarray:
         """``(n, rest_floats)`` SH rest coefficients of the first n slots."""
         packed = np.frombuffer(self.sh.features_rest.to_numpy(),
                                dtype=np.uint32)[:n * self.sh.feat_uints]
+        if self.sh.int8_rest:
+            return unpack_features_rest_int8(packed, n, self.sh.rest_floats)
         return unpack_features_rest(packed, n, self.sh.rest_floats)

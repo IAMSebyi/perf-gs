@@ -95,8 +95,19 @@ float3[SH_REST_COEFFS] loadSHRestActive(StructuredBuffer<uint> features_rest,
                                         uint active_coeffs)
 {
     float3 rest[SH_REST_COEFFS];
-    uint base = gid * halfFeatUints(rest_floats);
     uint n_coeffs = min(rest_floats / 3u, active_coeffs);
+#if defined(SH_REST_INT8)
+    uint base = gid * shRestUints(rest_floats);
+    [ForceUnroll]
+    for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+    {
+        if (k < n_coeffs)
+            rest[k] = unpackShInt8(features_rest[base + k]);
+        else
+            rest[k] = float3(0.0);
+    }
+#else
+    uint base = gid * halfFeatUints(rest_floats);
     [ForceUnroll]
     for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
     {
@@ -112,6 +123,7 @@ float3[SH_REST_COEFFS] loadSHRestActive(StructuredBuffer<uint> features_rest,
             rest[k] = float3(0.0);
         }
     }
+#endif
     return rest;
 }
 

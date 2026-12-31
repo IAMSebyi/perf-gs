@@ -141,6 +141,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="decoupled scale shrink weight applied in Adam (0 = off).")
     parser.add_argument("--sparse-adam", action="store_true", default=OptimizerConfig.sparse_adam,
                         help="skip Adam updates for splats with zero gradient in the current view (--fused-backward-adam).")
+    parser.add_argument("--sh-adam-shared-v", action="store_true", default=False,
+                        help="share one root-mean-square second moment across RGB per SH coeff (bf16 only; 30 vs 45 planes at SH3).")
+    parser.add_argument("--sh-adam-fp8", action="store_true", default=False,
+                        help="store SH-rest Adam (mR,mG,mB,root_v) in FloatE4M3 with per-splat shared int8 exponents (19 vs 45 planes at SH3; requires Feature.float8).")
+    parser.add_argument("--sh-rest-int8", action="store_true", default=False,
+                        help="pack SH-rest weights as (int8 r, int8 g, int8 b, int8 exp) per coeff (15 vs 24 uints at SH3).")
+    parser.add_argument("--main-adam-fp8", action="store_true", default=False,
+                        help="store main AdamState moments in FloatE4M3 with per-group int8 exponents (36 vs 56 B/splat; requires Feature.float8).")
     parser.add_argument("--ema-decay", type=float, default=OptimizerConfig.ema_decay,
                         help="post-densify EMA tail decay for opacity/log_scale (e.g. 0.98; 0 = off).")
     parser.add_argument("--res-downscales", type=float, nargs="*", default=None,

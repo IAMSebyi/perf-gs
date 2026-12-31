@@ -23,7 +23,7 @@ from trainer.backend.compute.execution import (
     TILE_HEIGHT,
     TILE_WIDTH,
 )
-from trainer.backend.compute.fixed_point import FIXED_POINT_INT64, fixed_point_format
+from trainer.backend.compute.fixed_point import FIXED_POINT_INT64, _session_defines, fixed_point_format
 from trainer.backend.memory.layout import StructLayout
 
 # One fixed-point gradient accumulator per optimized scalar, in GaussianChannel order.
@@ -279,6 +279,7 @@ class SphericalHarmonicsResources:
     features_rest_grad: spy.NDBuffer
     adam_rest: spy.NDBuffer
     moment_planes: int
+    int8_rest: bool = False
 
 
 @dataclass
@@ -597,18 +598,28 @@ def allocate(
 
     sh = None
     if sh_rest_floats > 0:
-        feat_uints = (sh_rest_floats + 1) // 2
-        moment_planes = sh_rest_floats * int(types.sh_moments.buffer_layout.reflection.stride) // 4
+        defines = _session_defines(shared_data_module) or {}
+        int8_rest = "SH_REST_INT8" in defines
+        grad_uints = (sh_rest_floats + 1) // 2
+        feat_uints = (sh_rest_floats // 3) if int8_rest else grad_uints
+        if "SH_ADAM_FP8" in defines:
+            coeffs = sh_rest_floats // 3
+            moment_planes = coeffs + (coeffs + 3) // 4
+        elif "ADAM_MOMENTS_BF16" in defines and "SH_ADAM_SHARED_V" in defines:
+            moment_planes = (sh_rest_floats // 3) * 2
+        else:
+            moment_planes = sh_rest_floats * int(types.sh_moments.buffer_layout.reflection.stride) // 4
         sh = SphericalHarmonicsResources(
             rest_floats=sh_rest_floats,
             feat_uints=feat_uints,
             features_rest=allocator.uint_buffer("sh.features_rest", max_splats * feat_uints),
             features_rest_grad=allocator.uint_buffer(
                 "sh.features_rest_grad",
-                1 if stub_grads else max_splats * feat_uints),
-            # fp32 (or bf16-pair) moments: fp16 underflows the tiny SH v = g^2.
+                1 if stub_grads else max_splats * grad_uints),
+            # fp32 (or bf16-pair / fp8) moments: fp16 underflows the tiny SH v = g^2.
             adam_rest=allocator.uint_buffer("sh.adam_rest", max_splats * moment_planes),
             moment_planes=moment_planes,
+            int8_rest=int8_rest,
         )
 
     max_clusters = ceil_div(max_splats, CLUSTER_SIZE)
@@ -704,7 +715,9 @@ def allocate_viewer(
 
     sh = None
     if sh_rest_floats > 0:
-        feat_uints = (sh_rest_floats + 1) // 2
+        defines = _session_defines(shared_data_module) or {}
+        int8_rest = "SH_REST_INT8" in defines
+        feat_uints = (sh_rest_floats // 3) if int8_rest else (sh_rest_floats + 1) // 2
         sh = SphericalHarmonicsResources(
             rest_floats=sh_rest_floats,
             feat_uints=feat_uints,
@@ -712,6 +725,7 @@ def allocate_viewer(
             features_rest_grad=allocator.uint_buffer("sh.features_rest_grad", 1),
             adam_rest=allocator.uint_buffer("sh.adam_rest", 1),
             moment_planes=0,
+            int8_rest=int8_rest,
         )
 
     active_count.copy_from_numpy(np.zeros(1, dtype=np.uint32))

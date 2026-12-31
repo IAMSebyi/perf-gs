@@ -107,7 +107,7 @@ void scatterCompactFeatures(
     if (i >= max_splats) return;
     if (valid_mask[i] == 0u) return;
     uint dst = scan[i];
-    uint fu = halfFeatUints(rest_floats);
+    uint fu = shRestUints(rest_floats);
     uint fd = dst * fu, fs = i * fu;
     for (uint c = 0u; c < fu; ++c)
         features_rest_out[fd + c] = features_rest_in[fs + c];

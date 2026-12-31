@@ -33,6 +33,14 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["STBN_MAX_TILE_PIXELS"] = f"{pixels_per_tile(spec.stbn_staged_fraction)}u"
     if spec.adam_bf16:
         defines["ADAM_MOMENTS_BF16"] = "1"
+    if spec.adam_bf16 and spec.sh_adam_shared_v:
+        defines["SH_ADAM_SHARED_V"] = "1"
+    if spec.sh_adam_fp8:
+        defines["SH_ADAM_FP8"] = "1"
+    if spec.sh_rest_int8:
+        defines["SH_REST_INT8"] = "1"
+    if spec.main_adam_fp8:
+        defines["MAIN_ADAM_FP8"] = "1"
     if spec.track_opacity_moment_age:
         defines["TRACK_OPACITY_MOMENT_AGE"] = "1"
     if spec.splat_kernel is not SplatKernel.GAUSSIAN:

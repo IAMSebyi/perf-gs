@@ -16,11 +16,11 @@ void shInheritRest(uint child, uint parent, uint rest_floats, uint max_splats,
                    RWStructuredBuffer<uint> features_rest,
                    RWStructuredBuffer<uint> adam_rest)
 {
-    uint fu = halfFeatUints(rest_floats);
+    uint fu = shRestUints(rest_floats);
     uint fc = child * fu, fp = parent * fu;
     for (uint c = 0u; c < fu; ++c)
         features_rest[fc + c] = features_rest[fp + c];
-    uint au = rest_floats * SH_MOMENT_WORDS;
+    uint au = shRestMomentPlanes(rest_floats);
     for (uint c = 0u; c < au; ++c)
         adam_rest[c * max_splats + child] = 0u;
 }
@@ -29,7 +29,7 @@ void shInheritRest(uint child, uint parent, uint rest_floats, uint max_splats,
 void shZeroRestAdam(uint slot, uint rest_floats, uint max_splats,
                     RWStructuredBuffer<uint> adam_rest)
 {
-    uint au = rest_floats * SH_MOMENT_WORDS;
+    uint au = shRestMomentPlanes(rest_floats);
     for (uint c = 0u; c < au; ++c)
         adam_rest[c * max_splats + slot] = 0u;
 }

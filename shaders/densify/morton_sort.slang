@@ -188,7 +188,7 @@ void mortonScatterFeatures(
     if (i >= max_splats) return;
     if (i >= count_buf[0]) return;
     uint src = sorted_values[i];
-    uint fu = halfFeatUints(rest_floats);
+    uint fu = shRestUints(rest_floats);
     uint fd = i * fu, fs = src * fu;
     for (uint c = 0u; c < fu; ++c)
         features_rest_out[fd + c] = features_rest_in[fs + c];
