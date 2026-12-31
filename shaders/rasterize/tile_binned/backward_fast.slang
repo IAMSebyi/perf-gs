@@ -50,7 +50,8 @@ void _backwardRasterizeFastImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     RWStructuredBuffer<float> seed_aos,
     uint track_blend_weight,
     float blend_weight_scale,
-    uint track_screen_grad)
+    uint track_screen_grad,
+    uint views)
 {
     uint tid = gtid.x;
     uint lane = WaveGetLaneIndex() % RASTER_BUCKET_SIZE;
@@ -62,7 +63,7 @@ void _backwardRasterizeFastImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     uint slot_id = group * NUM_WARPS + warp_idx;
     bool bucket_valid = (slot_id < live_total);
 
-    uint tile_idx = 0u, local_bucket = 0u;
+    uint tile_idx = 0u, local_bucket = 0u, view = 0u;
     uint t_start = 0u, tile_count = 0u;
     uint tile_origin_x = 0u, tile_origin_y = 0u;
     uint cp_bucket = 0u, bucket_begin = 0u, bucket_end = 0u, bucket_count = 0u;
@@ -77,7 +78,8 @@ void _backwardRasterizeFastImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
         tile_idx = lb.x;
         local_bucket = lb.y;
         uint tile_x = tile_idx % grid_tiles.x;
-        uint tile_y = tile_idx / grid_tiles.x;
+        view = tile_idx / (grid_tiles.x * grid_tiles.y);
+        uint tile_y = (tile_idx / grid_tiles.x) % grid_tiles.y;
         tile_origin_x = tile_x * TILE_WIDTH;
         tile_origin_y = tile_y * TILE_HEIGHT;
         t_start = tile_start[tile_idx];
@@ -100,8 +102,14 @@ void _backwardRasterizeFastImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             fs.log2_amp = (amp > 0.0) ? log2(amp) : -100.0;
             fs.inv_amp = (amp > 0.0) ? (1.0 / amp) : 0.0;
             fs.gid = g_idx;
+
+#ifdef COMPACT_BLEND
+            fs.rg = bd.rg;
+            fs.b_pad = bd.b_pad;
+#else
             fs.rg = packHalf2(bd.color.x, bd.color.y);
             fs.b_pad = packHalf2(bd.color.z, 0.0);
+#endif
             gs_slots[warp_idx][lane] = fs;
         }
     }
@@ -138,16 +146,17 @@ void _backwardRasterizeFastImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             if (px_x < frame_dim_px.x && py < frame_dim_px.y)
             {
                 uint2 px = uint2(px_x, py);
-                uint proc = gaussian_count_per_pixel[px];
+                uint2 src = atlasPixel(px, view, views, frame_dim_px.y);
+                uint proc = gaussian_count_per_pixel[src];
                 if (proc > bucket_begin)
                 {
                     uint end_rel = min(proc - bucket_begin, bucket_count);
                     le[m] = end_rel;
                     lane_max_live = max(lane_max_live, end_rel);
-                    float gain = camera[0].lensGain(px);
-                    float4 dl = dL_dC_texture[px];
+                    float gain = camera[view].lensGain(px);
+                    float4 dl = dL_dC_texture[src];
                     float3 dlr = dl.rgb * gain;
-                    float4 out_px = output_image[px];
+                    float4 out_px = output_image[src];
                     float T_final = 1.0 - out_px.a;
                     dr[m] = dlr.x * GRAD_HALF_SCALE;
                     dg[m] = dlr.y * GRAD_HALF_SCALE;
@@ -343,13 +352,14 @@ void NAME(                                                                      
     RWStructuredBuffer<float> seed_aos,                                                 \
     uniform uint track_blend_weight,                                                    \
     uniform float blend_weight_scale,                                                   \
-    uniform uint track_screen_grad)                                                     \
+    uniform uint track_screen_grad,                                                     \
+    uniform uint views)                                                                 \
 {                                                                                       \
     _backwardRasterizeFastImpl<TSG, TBW>(                                               \
         gid, gtid, blend_data, tile_start, tile_end, sorted_gaussian_ids,               \
         bucket_offsets, live_buckets, live_bucket_total, raster_checkpoints,            \
         camera, output_image, gaussian_count_per_pixel, dL_dC_texture, seed_aos,        \
-        track_blend_weight, blend_weight_scale, track_screen_grad);                     \
+        track_blend_weight, blend_weight_scale, track_screen_grad, views);              \
 }
 
 DEFINE_FAST_BWD_ENTRY(backwardRasterizeFast,        true,  true)

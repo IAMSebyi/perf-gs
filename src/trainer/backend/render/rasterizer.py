@@ -75,6 +75,8 @@ class Rasterizer(ComputePass):
         extra = []
         if sh is not None:
             extra.append(self.SH_KERNELS)
+        if raster.batch_views > 1:
+            extra.append({"prepare_batch_args": ("densify/densify_dispatch.slang", "prepareBatchBinArgs")})
         if config.cluster_cull:
             extra.append(self.CULL_KERNELS)
         super().__init__(commands, kernels, extra_kernels=extra)
@@ -98,6 +100,7 @@ class Rasterizer(ComputePass):
         self._cluster_aabb_refresh_every = _CLUSTER_AABB_REFRESH_EVERY
         self.depth_scale: float = 2.0
         self.last_used_fused_binning: bool = False
+        self.last_views = 1
         self.camera_buffer = device.create_buffer(
             size=_CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
@@ -161,9 +164,20 @@ class Rasterizer(ComputePass):
             row[35] = 0.0
         self._batch_cam_staging.copy_from_numpy(self._batch_cam_bytes[:n])
 
+    def camera_for_views(self, views: int) -> spy.Buffer:
+        return self._batch_cam_staging if views > 1 else self.camera_buffer
+
     def record(self, camera: Camera, contextual: IterationContextualVariables,
                *, compact_box_mult: float = 1.0, emit_active_bits: bool = True,
-               camera_slot: int | None = None) -> None:
+               camera_slot: int | None = None, views: int = 1) -> None:
+        if views > self.raster.batch_views or views < 1:
+            raise ValueError("Insufficient batched raster capacity")
+        if views > 1 and (camera_slot != views - 1 or not emit_active_bits or not self.config.fused_binning):
+            raise ValueError("Batched raster requires staged cameras, fused binning and active bits")
+        if views > 1 and (self._sh is None or not self._fast_forward or contextual.hardness_value != 1.0
+                          or (contextual.densification_variables is not None
+                              and contextual.densification_variables.structure_tensor_texture is not None)):
+            raise ValueError("Batch raster requires fast SH rasterization without structure scoring")
         if camera_slot is None:
             self.upload_camera(camera)
         else:
@@ -179,21 +193,27 @@ class Rasterizer(ComputePass):
                 self._batch_cam_staging, camera_slot * _CAMERA_BYTES, _CAMERA_BYTES)
         k, r = self._k, self.raster
         primitive, config = self._primitive, self.config
-        num_tiles, capacity = self.num_tiles, self._capacity
+        num_tiles, capacity = self.num_tiles * views, self._capacity
+        camera_buffer = self.camera_for_views(views)
 
         tile_bits = max(1, (num_tiles - 1).bit_length())
-        use_fused_binning = (config.fused_binning and tile_bits <= _FUSED_BINNING_MAX_TILE_BITS)
+        # Dense view offsets avoid holes in the tile scans. Reserve the full
+        # view + tile bit budget to keep the depth guard conservative.
+        budget_bits = max(1, (self.num_tiles - 1).bit_length()) + (views - 1).bit_length()
+        use_fused_binning = (config.fused_binning and budget_bits <= _FUSED_BINNING_MAX_TILE_BITS)
         self.last_used_fused_binning = use_fused_binning
+        self.last_views = views
         pairs = self._sort.resources
         pair_count = self._scan.resources.total
         args = r.depth_sort.dispatch_args
 
         with self._marker_group("clear"):
-            self._dispatch(k.clear_textures, "clear_textures",
-                thread_count=[self.width, self.height, 1],
-                output_image=r.output_image,
-                gaussian_count_per_pixel=r.gaussian_count_per_pixel,
-                frame_dim=spy.uint2(self.width, self.height))
+            if views == 1:
+                self._dispatch(k.clear_textures, "clear_textures",
+                    thread_count=[self.width, self.height, 1],
+                    output_image=r.output_image,
+                    gaussian_count_per_pixel=r.gaussian_count_per_pixel,
+                    frame_dim=spy.uint2(self.width, self.height))
             if use_fused_binning:
                 self._dispatch(k.clear_tile_ranges_and_counter, "clear_tile_ranges_and_counter",
                     thread_count=[num_tiles, 1, 1],
@@ -225,28 +245,29 @@ class Rasterizer(ComputePass):
                 else:
                     self._cluster_aabb_age += 1
                 self._dispatch(k.cull_clusters_frustum, "cull_clusters_frustum",
-                    thread_count=[num_clusters, 1, 1],
+                    thread_count=[num_clusters, views, 1],
                     cluster_aabb_min=r.cluster_aabb_min.storage,
                     cluster_aabb_max=r.cluster_aabb_max.storage,
-                    camera=self.camera_buffer,
+                    camera=camera_buffer,
                     cluster_visible=r.cluster_visible.storage,
                     num_clusters=num_clusters)
 
         if use_fused_binning:
-            depth_bits = max(1, min(int(config.fused_binning_depth_bits), 32 - tile_bits))
+            depth_bits = max(1, min(int(config.fused_binning_depth_bits), 32 - budget_bits))
             key_bits = tile_bits + depth_bits
             write_struct = int(
                 contextual.densification_variables is not None
                 and contextual.densification_variables.structure_tensor_texture is not None
             )
             with self._marker_group("bin_count"):
-                self._dispatch(k.prepare_depth_args, "live_dispatch_args", thread_count=[1, 1, 1],
+                prepare = k.prepare_batch_args if views > 1 else k.prepare_depth_args
+                self._dispatch(prepare, "live_dispatch_args", thread_count=[1, 1, 1],
                     count_buf=primitive.active_count.storage, dispatch_args=args.storage,
-                    max_splats=capacity)
+                    max_splats=capacity, **({"views": views} if views > 1 else {}))
                 fused_kwargs = dict(
                     gaussians=primitive.values.storage,
                     num_gaussians_counter=primitive.active_count.storage,
-                    camera=self.camera_buffer,
+                    camera=camera_buffer,
                     projected_2d=r.projected_2d.storage,
                     blend_data=r.blend_data.storage,
                     tile_count_per_gaussian=r.tile_count_per_gaussian.storage,
@@ -298,7 +319,7 @@ class Rasterizer(ComputePass):
                     thread_count=[capacity, 1, 1],
                     gaussians=primitive.values.storage,
                     num_gaussians_counter=primitive.active_count.storage,
-                    camera=self.camera_buffer,
+                    camera=camera_buffer,
                     projected_2d=r.projected_2d.storage,
                     blend_data=r.blend_data.storage,
                     tile_count_per_gaussian=r.tile_count_per_gaussian.storage,
@@ -319,7 +340,7 @@ class Rasterizer(ComputePass):
                         thread_count=[capacity, 1, 1],
                         gaussians=primitive.values.storage,
                         num_gaussians_counter=primitive.active_count.storage,
-                        camera=self.camera_buffer,
+                        camera=camera_buffer,
                         features_rest=self._sh.features_rest.storage,
                         tile_count_per_gaussian=r.tile_count_per_gaussian.storage,
                         blend_data=r.blend_data.storage,
@@ -344,7 +365,7 @@ class Rasterizer(ComputePass):
             with self._marker_group("bin_emit"):
                 emit_kwargs = dict(
                     blend_data=r.blend_data.storage,
-                    camera=self.camera_buffer,
+                    camera=camera_buffer,
                     depth_sorted_ids=depth_sorted_ids.storage,
                     depth_count=r.depth_count.storage,
                     pair_offset_by_depth=r.pair_offset_by_depth.storage,
@@ -392,14 +413,15 @@ class Rasterizer(ComputePass):
 
         with self._marker_group("rasterize"):
             if self._fast_forward and contextual.hardness_value == 1.0:
-                # One warp per tile (4 tiles/workgroup), groupshared 32-splat buckets.
+                # One thread per vertical pixel pair, groupshared 32-splat buckets.
                 self._dispatch(k.forward_fast, "forward_fast",
                     thread_count=[num_tiles * RASTER_BUCKET_SIZE, 1, 1],
+                    views=views,
                     blend_data=r.blend_data.storage,
                     tile_start=r.tile_start.storage,
                     tile_end=r.tile_end.storage,
                     sorted_gaussian_ids=sorted_values.storage,
-                    camera=self.camera_buffer,
+                    camera=camera_buffer,
                     bucket_offsets=r.bucket_offsets.storage,
                     raster_checkpoints=r.raster_checkpoints.storage,
                     output_image=r.output_image,
@@ -413,7 +435,7 @@ class Rasterizer(ComputePass):
                     tile_start=r.tile_start.storage,
                     tile_end=r.tile_end.storage,
                     sorted_gaussian_ids=sorted_values.storage,
-                    camera=self.camera_buffer,
+                    camera=camera_buffer,
                     bucket_offsets=r.bucket_offsets.storage,
                     raster_checkpoints=r.raster_checkpoints.storage,
                     output_image=r.output_image,

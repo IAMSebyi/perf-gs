@@ -31,6 +31,20 @@ void prepareDensifyArgs(
 // One workgroup per selected parent; tile large lists over two dimensions.
 [shader("compute")]
 [numthreads(1, 1, 1)]
+void prepareBatchBinArgs(
+    StructuredBuffer<uint> count_buf,
+    RWStructuredBuffer<uint> dispatch_args,
+    uniform uint max_splats,
+    uniform uint views)
+{
+    uint live = min(count_buf[0], max_splats);
+    dispatch_args[0] = max(1u, (live + 255u) / 256u);
+    dispatch_args[1] = views;
+    dispatch_args[2] = 1u;
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
 void prepareStructureSplitArgs(
     StructuredBuffer<uint> count_buf,
     RWStructuredBuffer<uint> dispatch_args,

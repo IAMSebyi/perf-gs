@@ -115,7 +115,7 @@ class RasterBackward(ComputePass):
         variables = contextual.densification_variables
         return variables is None or variables.track_screen_grad or not self.per_splat
 
-    def record_blend_only(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
+    def record_blend_only(self, contextual: IterationContextualVariables, stbn_kwargs: dict, *, views: int = 1) -> None:
         """Record only the blend backward (into seed_aos) for fused projection+SH+Adam."""
         assert self.fast_backward
         variables = contextual.densification_variables
@@ -132,11 +132,11 @@ class RasterBackward(ComputePass):
         if hardness != 1.0:
             raise RuntimeError("fast_backward requires extinction_hardness == 1.0")
         with self._marker_group("rasterize_backward"):
-            self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness)
+            self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness, views=views)
 
     def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
-        assert self._gradients.screen_x.shape[0] >= self._capacity, \
-            "record() requires full-capacity gradient buffers (use train_step() in fused mode)"
+        if self._gradients.screen_x.shape[0] < self._capacity:
+            raise RuntimeError("record() requires full-capacity gradient buffers (use train_step() in fused mode)")
         variables = contextual.densification_variables
         track_blend_weight = variables is not None and variables.track_blend_weight
         if track_blend_weight and not self.per_splat:
@@ -188,10 +188,10 @@ class RasterBackward(ComputePass):
         )
 
     def _record_blend(self, stbn_kwargs: dict, backward_stbn: dict, tracking: dict,
-                      hardness: float) -> None:
+                      hardness: float, *, views: int = 1) -> None:
         k = self._k
         r, live = self._raster, self._backward
-        num_tiles = self._rasterizer.num_tiles
+        num_tiles = self._rasterizer.num_tiles * views
         if self.per_bucket:
             with self._marker_group("live_bucket_compaction"):
                 self._dispatch(k.tile_max_processed, "tile_max_processed",
@@ -200,7 +200,7 @@ class RasterBackward(ComputePass):
                     live_bucket_count=live.live_bucket_count.storage,
                     frame_dim_px=spy.uint2(self._rasterizer.width, self._rasterizer.height),
                     num_tiles_x=self._rasterizer.num_tiles_x,
-                    num_tiles=num_tiles,
+                    num_tiles=num_tiles, views=views,
                     **stbn_kwargs)
                 self._scan.scan(n=num_tiles, in_buf=live.live_bucket_count,
                                 out_buf=live.live_bucket_offsets,
@@ -233,7 +233,8 @@ class RasterBackward(ComputePass):
                     live_buckets=live.live_buckets.storage,
                     live_bucket_total=live.live_bucket_total.storage,
                     raster_checkpoints=r.raster_checkpoints.storage,
-                    camera=self._rasterizer.camera_buffer,
+                    camera=self._rasterizer.camera_for_views(views),
+                    views=views,
                     output_image=r.output_image,
                     gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                     dL_dC_texture=self._image_gradient,

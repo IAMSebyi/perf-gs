@@ -2,7 +2,7 @@
 
 // Fast tile-binned forward rasterizer with groupshared cooperative splat loading.
 // Specialized for hardness == 1 (alpha-over) and SPLAT_KERNEL == 0 (Gaussian):
-//   - One 32-lane warp owns one full tile (2 pixels/lane on 8x8, 4 pixels/lane on 16x8).
+//   - One warp owns an 8x8 tile, two warps share a 16x8 tile.
 //   - Warps cooperatively load 32-splat buckets into groupshared (32 B/splat), eliminating
 //     redundant random global BlendData gathers.
 //   - Evaluates coverage via conic_log2 FMA forward differences + exp2, with warp-wide skips
@@ -14,8 +14,9 @@
 #include "common/execution.slang"
 #include "fast_common.slang"
 
-static const uint FWD_TILES_PER_GROUP = 4u;
-static const uint FWD_PIXELS_PER_LANE = TILE_AREA / RASTER_BUCKET_SIZE;  // 2 on 8x8, 4 on 16x8
+static const uint FWD_THREADS_PER_TILE = TILE_AREA / 2u;
+static const uint FWD_TILES_PER_GROUP = 128u / FWD_THREADS_PER_TILE;
+static const uint FWD_PIXELS_PER_LANE = 2u;
 static const uint FWD_PAIRS_PER_LANE = FWD_PIXELS_PER_LANE / 2u;
 
 static const float FWD_T_EARLY_BREAK = 1e-4;
@@ -31,10 +32,10 @@ struct ForwardSlot
 };
 
 groupshared ForwardSlot gs_fwd[FWD_TILES_PER_GROUP][RASTER_BUCKET_SIZE];
-groupshared uint gs_warp_active[FWD_TILES_PER_GROUP];
+groupshared uint gs_warp_active[4];
 
 [shader("compute")]
-[numthreads(RASTER_BUCKET_SIZE * FWD_TILES_PER_GROUP, 1, 1)]
+[numthreads(128, 1, 1)]
 void forwardRasterizeFast(
     uint3 gid: SV_GroupID,
     uint3 gtid: SV_GroupThreadID,
@@ -46,21 +47,24 @@ void forwardRasterizeFast(
     StructuredBuffer<uint> bucket_offsets,
     RWStructuredBuffer<uint2> raster_checkpoints,
     RWTexture2D<float4> output_image,
-    RWTexture2D<uint> gaussian_count_per_pixel)
+    RWTexture2D<uint> gaussian_count_per_pixel,
+    uniform uint views)
 {
-    uint lane = WaveGetLaneIndex() % RASTER_BUCKET_SIZE;
+    uint lane = gtid.x % FWD_THREADS_PER_TILE;
     uint warp_idx = gtid.x / RASTER_BUCKET_SIZE;
+    uint tile_slot = gtid.x / FWD_THREADS_PER_TILE;
 
     uint2 frame_dim_px = uint2(camera[0].image_size);
     uint2 tile_dim = uint2(TILE_WIDTH, TILE_HEIGHT);
     uint2 num_tiles = (frame_dim_px + tile_dim - 1u) / tile_dim;
     uint total_tiles = num_tiles.x * num_tiles.y;
 
-    uint tile_idx = gid.x * FWD_TILES_PER_GROUP + warp_idx;
-    bool tile_valid = (tile_idx < total_tiles);
+    uint tile_idx = gid.x * FWD_TILES_PER_GROUP + tile_slot;
+    bool tile_valid = tile_idx < total_tiles * views;
+    uint view = tile_valid ? tile_idx / total_tiles : 0u;
 
     uint tile_x = tile_valid ? (tile_idx % num_tiles.x) : 0u;
-    uint tile_y = tile_valid ? (tile_idx / num_tiles.x) : 0u;
+    uint tile_y = tile_valid ? ((tile_idx % total_tiles) / num_tiles.x) : 0u;
     uint tile_origin_x = tile_x * TILE_WIDTH;
     uint tile_origin_y = tile_y * TILE_HEIGHT;
 
@@ -119,23 +123,26 @@ void forwardRasterizeFast(
                         packCheckpoint(T[r], C[r]);
                 }
             }
-
-            // Cooperatively load this bucket's splats into LDS.
-            if (lane < b_count)
-            {
-                uint g_idx = sorted_gaussian_ids[t_start + bucket_begin + lane];
-                BlendData bd = blend_data[g_idx];
-                ForwardSlot fs;
-                fs.mean = bd.mean;
-                fs.conic_log2 = bd.conic * NEG_HALF_LOG2E;
-                float amp = bd.amplitude;
-                fs.log2_amp = (amp > 0.0) ? log2(amp) : -100.0;
-                fs.rg = packHalf2(bd.color.x, bd.color.y);
-                fs.b_pad = packHalf2(bd.color.z, 0.0);
-                gs_fwd[warp_idx][lane] = fs;
-            }
         }
-        if (lane == 0u)
+        if (lane < b_count)
+        {
+            uint g_idx = sorted_gaussian_ids[t_start + bucket_begin + lane];
+            BlendData bd = blend_data[g_idx];
+            ForwardSlot fs;
+            fs.mean = bd.mean;
+            fs.conic_log2 = bd.conic * NEG_HALF_LOG2E;
+            float amp = bd.amplitude;
+            fs.log2_amp = (amp > 0.0) ? log2(amp) : -100.0;
+#ifdef COMPACT_BLEND
+            fs.rg = bd.rg;
+            fs.b_pad = bd.b_pad;
+#else
+            fs.rg = packHalf2(bd.color.x, bd.color.y);
+            fs.b_pad = packHalf2(bd.color.z, 0.0);
+#endif
+            gs_fwd[tile_slot][lane] = fs;
+        }
+        if (WaveGetLaneIndex() == 0u)
             gs_warp_active[warp_idx] = do_bucket ? 1u : 0u;
         GroupMemoryBarrierWithGroupSync();
 
@@ -146,7 +153,7 @@ void forwardRasterizeFast(
         {
             for (uint s = 0u; s < b_count; ++s)
             {
-                ForwardSlot fs = gs_fwd[warp_idx][s];
+                ForwardSlot fs = gs_fwd[tile_slot][s];
 
                 float dx = fs.mean.x - px_xf;
                 float dy0 = fs.mean.y - py0_f;
@@ -229,7 +236,8 @@ void forwardRasterizeFast(
     {
         if (!valid[r]) continue;
         uint2 px = uint2(px_x, tile_origin_y + row_base + r);
-        output_image[px] = float4(C[r] * camera[0].lensGain(px), 1.0 - T[r]);
-        gaussian_count_per_pixel[px] = processed[r];
+        uint2 dst = atlasPixel(px, view, views, frame_dim_px.y);
+        output_image[dst] = float4(C[r] * camera[view].lensGain(px), 1.0 - T[r]);
+        gaussian_count_per_pixel[dst] = processed[r];
     }
 }

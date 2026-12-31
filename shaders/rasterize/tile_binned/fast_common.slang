@@ -5,8 +5,9 @@
 #ifndef FAST_RASTER_COMMON_SLANG
 #define FAST_RASTER_COMMON_SLANG
 
+#include "common/execution.slang"
+
 // 12 floats/splat AoS: [0..1] mean2d, [2..4] conic, [5] amp, [6..8] color, [9..10] abs, [11] bw.
-static const uint SEED_AOS_STRIDE = 12u;
 
 static const float ALPHA_MAX = 0.99;
 static const float LOG2E = 1.4426950408889634;
@@ -21,5 +22,11 @@ static const float T_HALF_SCALE = 128.0;
 static const float GRAD_HALF_SCALE = 1.0 / 32.0;
 static const float GRAD_UNSCALE = 1.0 / (T_HALF_SCALE * GRAD_HALF_SCALE);  // 0.25
 static const float BW_UNSCALE = 1.0 / T_HALF_SCALE;
+
+// Keep the last camera's pixels in the ordinary image's first slice.
+uint2 atlasPixel(uint2 pixel, uint view, uint views, uint height)
+{
+    return pixel + uint2(0u, (views - 1u - view) * height);
+}
 
 #endif

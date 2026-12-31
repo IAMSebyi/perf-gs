@@ -61,6 +61,7 @@ void emitSplatPairs(
     uint count,
     float depth_vs,
     uint tiles_x,
+    uint tile_base,
     uint depth_bits,
     float depth_scale,
     uint max_sort_pairs,
@@ -81,7 +82,7 @@ void emitSplatPairs(
         for (uint index = lo; index <= hi && pair < end; ++index)
         {
             uint tile_id = rows ? (strip * tiles_x + index) : (index * tiles_x + strip);
-            tile_keys[pair] = (tile_id << depth_bits) | depth_q;
+            tile_keys[pair] = ((tile_base + tile_id) << depth_bits) | depth_q;
             values[pair] = gid;
             ++pair;
         }
@@ -147,8 +148,8 @@ void binProjectEmit(
         bd.mean = mean_2d;
         bd.conic = conicFromCov(cov2d);
         bd.amplitude = splatAmplitude(g.opacity, comp);
-        bd.color = shDC(g.sh0);
-        bd.opacity = g.opacity;
+        bd.setColor(shDC(g.sh0));
+        bd.setOpacity(g.opacity);
 
         if (write_structure_data != 0u)
         {
@@ -184,7 +185,7 @@ void binProjectEmit(
     if (count == 0u) return;
 
     uint tiles_x = (uint(camera[0].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
-    emitSplatPairs(tiles, gid, off, count, depth_vs, tiles_x, depth_bits,
+    emitSplatPairs(tiles, gid, off, count, depth_vs, tiles_x, 0u, depth_bits,
                    depth_scale, max_sort_pairs, tile_keys, values);
 }
 
@@ -219,7 +220,10 @@ void binProjectEmitSH(
     uniform uint max_sort_pairs,
     uniform uint max_splats)
 {
+    // A workgroup owns a single view, including its active-bit words.
+    uint view = dtid.y;
     uint gid = dtid.x;
+    uint record = view * max_splats + gid;
     uint tid = gtid.x;
     if (emit_active_bits != 0u && tid < 8u)
         gs_act_word[tid] = 0u;
@@ -233,7 +237,7 @@ void binProjectEmitSH(
     if (write_structure_data != 0u && gid < max_splats)
         tile_count_per_gaussian[gid] = 0u;
 
-    if (gid < live && cluster_visible[gid / CLUSTER_SIZE] != 0u)
+    if (gid < live && cluster_visible[view * ((max_splats + CLUSTER_SIZE - 1u) / CLUSTER_SIZE) + gid / CLUSTER_SIZE] != 0u)
     {
         Gaussian3D g = gaussians[gid];
         float2 mean_2d; float3 cov2d; float cov2d_det; float comp;
@@ -243,15 +247,15 @@ void binProjectEmitSH(
         model.mean = g.mean;
         model.log_scale = g.log_scale;
         model.rot_quat = g.rot_quat;
-        model.projectInto(camera[0], f3d, kernel_size, mip_enabled,
+        model.projectInto(camera[view], f3d, kernel_size, mip_enabled,
                           mean_2d, cov2d, depth_vs, cov2d_det, comp);
 
         BlendData bd;
         bd.mean = mean_2d;
         bd.conic = conicFromCov(cov2d);
         bd.amplitude = splatAmplitude(g.opacity, comp);
-        bd.color = shDC(g.sh0);
-        bd.opacity = g.opacity;
+        bd.setColor(shDC(g.sh0));
+        bd.setOpacity(g.opacity);
 
         if (write_structure_data != 0u)
         {
@@ -263,7 +267,7 @@ void binProjectEmitSH(
             projected_2d[gid] = proj;
         }
 
-        if (depth_vs >= z_near && SplatTiles.make(bd, camera[0].image_size, compact_box_mult, tiles))
+        if (depth_vs >= z_near && SplatTiles.make(bd, camera[view].image_size, compact_box_mult, tiles))
         {
             uint2 unused_tile;
             count = tiles.walk(0xFFFFFFFFu, unused_tile);
@@ -271,18 +275,18 @@ void binProjectEmitSH(
             {
                 if (active_sh_degree > 0u)
                 {
-                    float3 cam_center = cameraCenterWorld(camera[0].view_matrix);
+                    float3 cam_center = cameraCenterWorld(camera[view].view_matrix);
                     uint active_coeffs = (active_sh_degree + 1u) * (active_sh_degree + 1u) - 1u;
                     float3 rest[SH_REST_COEFFS] = loadSHRestActive(
                         features_rest, gid, rest_floats, active_coeffs);
-                    bd.color = max(shColorFromMean(g.sh0, rest, g.mean, cam_center,
-                                                   int(active_sh_degree)), 0.0);
+                    bd.setColor(max(shColorFromMean(g.sh0, rest, g.mean, cam_center,
+                                                   int(active_sh_degree)), 0.0));
                 }
                 else
                 {
-                    bd.color = max(bd.color, 0.0);
+                    bd.setColor(max(bd.getColor(), 0.0));
                 }
-                blend_data[gid] = bd;
+                blend_data[record] = bd;
             }
             if (write_structure_data != 0u)
                 tile_count_per_gaussian[gid] = count;
@@ -297,11 +301,12 @@ void binProjectEmitSH(
         uint word_idx = ((gid - tid) >> 5u) + tid;
         uint bit_words = (max_splats + 31u) >> 5u;
         if (word_idx < bit_words)
-            active_bits[word_idx] = gs_act_word[tid];
+            active_bits[view * bit_words + word_idx] = gs_act_word[tid];
     }
     if (count == 0u) return;
 
-    uint tiles_x = (uint(camera[0].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
-    emitSplatPairs(tiles, gid, off, count, depth_vs, tiles_x, depth_bits,
+    uint tiles_x = (uint(camera[view].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
+    uint tiles_y = (uint(camera[view].image_size.y) + TILE_HEIGHT - 1u) / TILE_HEIGHT;
+    emitSplatPairs(tiles, record, off, count, depth_vs, tiles_x, view * tiles_x * tiles_y, depth_bits,
                    depth_scale, max_sort_pairs, tile_keys, values);
 }

@@ -62,7 +62,7 @@ class TargetImages:
             type=spy.TextureType.texture_2d,
             format=spy.Format.rgba8_unorm,
             width=self.width, height=self.height,
-            usage=_TEXTURE_USAGE,
+            usage=_TEXTURE_USAGE | spy.TextureUsage.copy_source,
             label="target_image_cached",
         )
         texture.copy_from_numpy(packed)
@@ -71,6 +71,18 @@ class TargetImages:
     def create(self, image: np.ndarray) -> spy.Texture:
         """A new target texture from ``(H, W, 3)`` RGB or ``(H, W, 4)`` RGBA."""
         return self.upload(self.pack(image))
+
+    def record_batch(self, targets: list[spy.Texture], atlas: spy.Texture,
+                     width: int, height: int) -> None:
+        """Copy resident targets into the same reversed slices as the fast raster output."""
+        batch = self._commands.batch
+        assert batch is not None
+        batch.end_compute_pass()
+        for index, target in enumerate(reversed(targets)):
+            batch.encoder.copy_texture(
+                atlas, 0, 0, spy.uint3(0, index * height, 0),
+                target, 0, 0, spy.uint3(0, 0, 0), spy.uint3(width, height, 1))
+        self.select(targets[-1])
 
     def select(self, target: spy.Texture | np.ndarray, *,
                destination: spy.Texture | None = None) -> None:

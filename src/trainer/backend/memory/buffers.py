@@ -160,6 +160,7 @@ class RasterResources:
     cluster_visible: spy.NDBuffer
     cluster_aabb_min: spy.NDBuffer | None = None
     cluster_aabb_max: spy.NDBuffer | None = None
+    batch_views: int = 1
 
 
 @dataclass
@@ -194,6 +195,7 @@ class LossResources:
     ssim_m1: spy.Texture | None
     ssim_m2: spy.Texture | None
     ssim_m3: spy.Texture | None
+    batch_target: spy.Texture | None = None
 
 
 @dataclass
@@ -369,12 +371,12 @@ class _Alloc:
             _DEFAULT_BUFFER_USAGE | spy.BufferUsage.indirect_argument)
 
     def tex(self, fmt: spy.Format, label: str,
-            usage: spy.TextureUsage | None = None) -> spy.Texture:
+            usage: spy.TextureUsage | None = None, *, views: int = 1) -> spy.Texture:
         return self.device.create_texture(
             type=spy.TextureType.texture_2d,
             format=fmt,
             width=self.width,
-            height=self.height,
+            height=self.height * views,
             usage=usage if usage is not None else (
                 spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access),
             label=label,
@@ -428,13 +430,14 @@ def _allocate_depth_order(allocator: _Alloc, max_splats: int) -> dict:
     return {
         "depth_sort": _allocate_sort(allocator, max_splats, "depth_sort", key_words=1),
         "depth_count": allocator.uint_buffer("depth_count", 1),
+        # Fused binning reuses this for ceil(max_splats / 32) active words per view.
         "tile_count_by_depth": allocator.uint_buffer("tile_count_by_depth", max_splats),
         "pair_offset_by_depth": allocator.uint_buffer("pair_offset_by_depth", max_splats),
     }
 
 
-def _allocate_scan(allocator: _Alloc, max_splats: int, with_work: bool) -> ScanResources:
-    num_l1_blocks = max(1, ceil_div(max_splats, SCAN_BLOCK_SIZE))
+def _allocate_scan(allocator: _Alloc, max_splats: int, with_work: bool, max_tiles: int = 0) -> ScanResources:
+    num_l1_blocks = max(1, ceil_div(max(max_splats, max_tiles), SCAN_BLOCK_SIZE))
     num_l2_blocks = max(1, ceil_div(num_l1_blocks, SCAN_BLOCK_SIZE))
     return ScanResources(
         work=allocator.uint_buffer("scan.work", max_splats) if with_work else None,
@@ -444,9 +447,9 @@ def _allocate_scan(allocator: _Alloc, max_splats: int, with_work: bool) -> ScanR
     )
 
 
-def _all_clusters_visible(allocator: _Alloc, max_splats: int) -> spy.NDBuffer:
+def _all_clusters_visible(allocator: _Alloc, max_splats: int, views: int = 1) -> spy.NDBuffer:
     """bin_count reads it every frame; all-ones until a cluster cull overwrites it."""
-    max_clusters = ceil_div(max_splats, CLUSTER_SIZE)
+    max_clusters = ceil_div(max_splats, CLUSTER_SIZE) * views
     visible = allocator.uint_buffer("cluster_visible", max_clusters)
     visible.copy_from_numpy(np.ones(max_clusters, dtype=np.uint32))
     return visible
@@ -473,6 +476,8 @@ def allocate(
     fast_backward: bool = False,
     fused_backward_adam: bool = False,
     batch_grad_accum: bool = False,
+    batch_views: int = 1,
+    stub_batch_grads: bool = False,
     ema_tail: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use."""
@@ -480,13 +485,19 @@ def allocate(
     fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
     allocator = _allocator if _allocator is not None else _Alloc(device, width, height, fixed_dtype)
     num_tiles_x, num_tiles_y = _tile_grid(width, height)
-    num_tiles = num_tiles_x * num_tiles_y
+    if (stub_batch_grads or batch_views > 1) and not (
+            batch_grad_accum and fast_backward and fused_backward_adam and not ppisp_view_count
+            and (sh_rest_floats + 1) // 2 >= 21 and 1 <= batch_views <= 4):
+        raise ValueError("Batch raster and gradient stubs require deferred SH with full scratch capacity")
+    if batch_views > 1 and batch_views * ceil_div(max_splats, 32) > max_splats:
+        raise ValueError("Insufficient active bit words for batch")
+    num_tiles = num_tiles_x * num_tiles_y * batch_views
     max_buckets = max_raster_buckets(max_sort_pairs, num_tiles)
 
     primitive_values = allocator.typed_buffer("primitive.values", types.gaussian, max_splats)
     active_count = allocator.uint_buffer("primitive.active_count", 1)
     projected_2d = allocator.typed_buffer("projected_2d", types.projected, max_splats)
-    blend_data = allocator.typed_buffer("blend_data", types.blend, max_splats)
+    blend_data = allocator.typed_buffer("blend_data", types.blend, max_splats * batch_views)
     tile_count = allocator.uint_buffer("tile_count_per_gaussian", max_splats)
     depth_order = _allocate_depth_order(allocator, max_splats)
     sort = _allocate_sort(allocator, max_sort_pairs)
@@ -504,12 +515,18 @@ def allocate(
         live_buckets=allocator.typed_buffer("live_buckets", "uint2", max_buckets),
         dispatch_args=allocator.indirect_buffer("bucket_dispatch_args"),
     )
-    output_image = allocator.tex(spy.Format.rgba32_float, "output_image")
-    gaussian_count_per_pixel = allocator.tex(spy.Format.r32_uint, "gaussian_count_per_pixel")
+    # The first slice is also the normal single-view output.
+    atlas = {"views": batch_views} if batch_views > 1 else {}
+    output_image = allocator.tex(spy.Format.rgba32_float, "output_image", **atlas)
+    gaussian_count_per_pixel = allocator.tex(spy.Format.r32_uint, "gaussian_count_per_pixel", **atlas)
 
     loss = LossResources(
         target_image=allocator.tex(spy.Format.rgba8_unorm, "target_image"),
-        image_gradient=allocator.tex(spy.Format.rgba32_float, "dL_dC"),
+        image_gradient=allocator.tex(spy.Format.rgba32_float, "dL_dC", **atlas),
+        batch_target=allocator.tex(
+            spy.Format.rgba8_unorm, "batch_target",
+            spy.TextureUsage.unordered_access | spy.TextureUsage.copy_destination,
+            views=batch_views) if batch_views > 1 else None,
         ssim_m1=allocator.tex(spy.Format.rgba32_float, "ssim_m1") if ssim_window == 11 else None,
         ssim_m2=allocator.tex(spy.Format.rgba32_float, "ssim_m2") if ssim_window == 11 else None,
         ssim_m3=allocator.tex(spy.Format.rgba32_float, "ssim_m3") if ssim_window == 11 else None,
@@ -523,13 +540,13 @@ def allocate(
             gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )
     stub_grads = fused_backward_adam and ppisp_view_count == 0 and not batch_grad_accum
-    grad_cap = 1 if stub_grads else max_splats
+    grad_cap = 1 if stub_grads or stub_batch_grads else max_splats
     grad_params = {name: allocator.fixed_buffer(f"grad_buffers[{name}]", grad_cap)
                    for name in GRAD_SCALAR_COMPONENTS}
     grad_seeds = ({} if fast_backward else
                   {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
                    for name in GRAD_2D_SEED_COMPONENTS})
-    seed_aos = (allocator.typed_buffer("gradients.seed_aos", "float", max_splats * SEED_AOS_STRIDE)
+    seed_aos = (allocator.typed_buffer("gradients.seed_aos", "float", max_splats * SEED_AOS_STRIDE * batch_views)
                 if fast_backward else None)
     adam_state = allocator.typed_buffer("adam.state", types.adam, max_splats)
 
@@ -548,7 +565,7 @@ def allocate(
     scratch_arena = _make_scratch_arena(allocator, types, max_splats, sh_rest_floats)
     actions = allocator.uint_buffer("densification.actions", max_splats)
     valid_mask = allocator.uint_buffer("densification.valid_mask", max_splats)
-    scan = _allocate_scan(allocator, max_splats, with_work=True)
+    scan = _allocate_scan(allocator, max_splats, with_work=True, max_tiles=num_tiles)
     densification = DensificationResources(
         grad_mean_2d_mag=grad_mean_2d_mag,
         visibility_count=visibility_count,
@@ -638,7 +655,8 @@ def allocate(
         gaussian_count_per_pixel=gaussian_count_per_pixel,
         cluster_aabb_min=allocator.typed_buffer("cluster_aabb_min", "float4", max_clusters),
         cluster_aabb_max=allocator.typed_buffer("cluster_aabb_max", "float4", max_clusters),
-        cluster_visible=_all_clusters_visible(allocator, max_splats),
+        cluster_visible=_all_clusters_visible(allocator, max_splats, batch_views),
+        batch_views=batch_views,
     )
 
     ema_tail_buf = (allocator.typed_buffer("ema_tail_buf", "float4", max_splats)
@@ -696,7 +714,7 @@ def allocate_viewer(
         "raster_checkpoints", "uint2", max_buckets * TILE_AREA)
     output_image = allocator.tex(spy.Format.rgba32_float, "output_image")
     gaussian_count_per_pixel = allocator.tex(spy.Format.r32_uint, "gaussian_count_per_pixel")
-    scan = _allocate_scan(allocator, max_splats, with_work=False)
+    scan = _allocate_scan(allocator, max(max_splats, num_tiles), with_work=False)
     raster = RasterResources(
         projected_2d=projected_2d,
         blend_data=blend_data,
@@ -767,8 +785,8 @@ class _AllocationCounter:
     def indirect_buffer(self, label, records=1):
         return self.uint_buffer(label, 3 * records)
 
-    def tex(self, fmt, label, usage=None):
-        self.total += self.pixels * {
+    def tex(self, fmt, label, usage=None, *, views=1):
+        self.total += self.pixels * views * {
             spy.Format.rgba32_float: 16,
             spy.Format.rgba8_unorm: 4,
             spy.Format.r32_uint: 4,

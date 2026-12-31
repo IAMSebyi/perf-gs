@@ -41,17 +41,21 @@ class ImageLoss(ComputePass):
         return self._r.image_gradient
 
     def record(self, *, rendered: spy.Texture, target: spy.Texture, stbn_kwargs: dict,
-               iteration: int = 0, image_size: tuple[int, int] | None = None) -> None:
+               iteration: int = 0, image_size: tuple[int, int] | None = None,
+               views: int = 1) -> None:
         config, r = self.config, self._r
         width, height = image_size or (self._width, self._height)
         threads = [width, height, 1]
         dims = spy.uint2(width, height)
         fused = (config.ssim_window == 3 and
                  (not config.ssim_window_until or iteration < config.ssim_window_until))
+        if views > 1 and not (config.ssim_weight > 0 and fused):
+            raise ValueError("Batch raster requires the fused 3x3 SSIM loss")
         if config.ssim_weight > 0 and fused:
             with self._marker_group("ssim_grad3"):
                 self._dispatch(self._k.ssim_grad3, "ssim_grad3",
-                    thread_count=threads, output_image=rendered, target_image=target,
+                    thread_count=[width, height, views],
+                    views=views, output_image=rendered, target_image=target,
                     dL_dC=r.image_gradient, frame_dim=dims,
                     lambda_ssim=config.ssim_weight, w_alpha=config.alpha_weight,
                     lambda_l2=config.l2_weight, **stbn_kwargs)

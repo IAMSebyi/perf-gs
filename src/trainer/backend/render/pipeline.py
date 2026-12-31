@@ -12,8 +12,8 @@ import numpy as np
 import slangpy as spy
 
 from trainer.backend.compute.algorithms import PrefixScan, RadixSort
-from trainer.backend.compute.device import SHADERS_DIR
-from trainer.backend.compute.execution import SEED_AOS_STRIDE
+from trainer.backend.compute.device import SHADERS_DIR, create_slang_session
+from trainer.backend.compute.execution import TILE_AREA, TILE_HEIGHT, TILE_WIDTH
 from trainer.backend.compute.gpu import CommandRecorder, GpuRuntime
 from trainer.backend.compute.kernels import KernelLibrary
 from trainer.backend.densify.morton import MortonReorder
@@ -97,6 +97,22 @@ def resolve_fast_modes(
     return fast_backward, coopmat_backward, fused_backward_adam
 
 
+def batch_capacity(module: spy.Module, *, raster: RasterConfig, loss: LossConfig,
+                   width: int, height: int, max_batch: int, max_splats: int,
+                   fused_adam: bool, sh_degree: int, ppisp_view_count: int) -> int:
+    """The atlas, seed slices and tile scans must all fit the same dispatch."""
+    if not (raster.batched_raster and raster.fused_binning and fused_adam
+            and not ppisp_view_count and sh_degree == 3 and 2 <= max_batch <= 4
+            and loss.ssim_window == 3 and loss.ssim_weight > 0
+            and raster.fused_binning_depth_bits >= 8):
+        return 1
+    tile_count = buffers.ceil_div(width, TILE_WIDTH) * buffers.ceil_div(height, TILE_HEIGHT)
+    if (tile_count * max_batch > 65535 or height * max_batch > 16384
+            or width > 16384 or max_splats > 65535 * 256 or max_splats < max_batch):
+        return 1
+    return max_batch
+
+
 def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             height: int, sh_degree: int, structure_aware: bool = False,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
@@ -105,6 +121,8 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             fast_backward: bool = False,
                             fused_backward_adam: bool = False,
                             batch_grad_accum: bool = False,
+                            batch_views: int = 1,
+                            stub_batch_grads: bool = False,
                             ema_tail: bool = False) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
     sizes = {"max_splats": max_splats, "width": width, "height": height,
@@ -118,6 +136,8 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
         sizes["fast_backward"] = fast_backward
         sizes["fused_backward_adam"] = fused_backward_adam
         sizes["batch_grad_accum"] = batch_grad_accum
+        sizes["batch_views"] = batch_views
+        sizes["stub_batch_grads"] = stub_batch_grads
         sizes["ema_tail"] = ema_tail
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
@@ -152,19 +172,18 @@ class TrainingPipeline:
         optimizer_config: OptimizerConfig | None = None,
         structure_config: StructureConfig | None = None,
         batch_grad_accum: bool = False,
+        max_batch: int = 4,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
         self.gpu_lock = gpu_lock if gpu_lock is not None else contextlib.nullcontext()
         self.runtime = GpuRuntime(device, self.gpu_lock)
         self.commands = CommandRecorder(self.runtime)
-        self.kernels = KernelLibrary(device, self.slang_session)
         self.width = width
         self.height = height
         self.max_splats = max_splats
         self.max_sort_pairs = max_sort_pairs or default_sort_pairs(max_splats, viewer_only)
         self.viewer_only = viewer_only
-        self.shared_data_module = _module_for_reflection(device, self.slang_session)
 
         if raster_config is None and initial_state and "mip_kernel_size" in initial_state:
             raster_config = RasterConfig(mip_enabled=True, kernel_size=initial_state["mip_kernel_size"])
@@ -172,6 +191,15 @@ class TrainingPipeline:
         if viewer_only and raster_config.cluster_cull:
             raster_config = replace(raster_config, cluster_cull=False)
         self.raster_config = raster_config
+        # Direct API callers can opt in without having to construct a Slang session.
+        defines = dict(self.slang_session.desc.compiler_options.defines)
+        requested = dict(defines)
+        if raster_config.compact_blend:
+            requested["COMPACT_BLEND"] = "1"
+        if requested != defines:
+            self.slang_session = create_slang_session(device, requested)
+        self.kernels = KernelLibrary(device, self.slang_session)
+        self.shared_data_module = _module_for_reflection(device, self.slang_session)
         self.loss_config = loss_config or LossConfig()
         self.regularization_config = regularization_config or RegularizationConfig()
         self.optimizer_config = optimizer_config or OptimizerConfig()
@@ -208,6 +236,19 @@ class TrainingPipeline:
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
         self._batch_grad_accum = bool(batch_grad_accum) and not viewer_only
         self._ema_tail = (self.optimizer_config.ema_decay > 0.0) and not viewer_only
+        self._stub_batch_grads = raster_config.stub_batch_grads and not viewer_only
+        if self._stub_batch_grads and not (
+                self._batch_grad_accum and 2 <= max_batch <= 4 and self._fused_backward_adam
+                and not self._ppisp_views and (self._sh_rest_floats + 1) // 2 >= 21):
+            raise ValueError("Gradient stubs require deferred SH degree 3, fused Adam, no PPISP and batches of 2..4")
+        if not viewer_only and "COMPACT_BLEND" in requested:
+            if not self._fast_backward or int(requested.get("SPLAT_KERNEL", "0")) != 0:
+                raise ValueError("Compact blend requires fast Gaussian backward on this device")
+        self._batch_views = batch_capacity(
+            self.shared_data_module, raster=raster_config, loss=self.loss_config,
+            width=width, height=height, max_batch=max_batch if self._batch_grad_accum else 1,
+            max_splats=max_splats, fused_adam=self._fused_backward_adam,
+            sh_degree=self.appearance_config.sh_degree, ppisp_view_count=len(self._ppisp_views))
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
                      else StbnMask.for_config(device, self.stbn_config))
@@ -232,7 +273,7 @@ class TrainingPipeline:
         if self.structure_densifier is not None:
             self.structure_densifier.clear_scores()
         if self._fast_backward and self.buffers.gradients.seed_aos is not None:
-            count = self.max_splats * SEED_AOS_STRIDE
+            count = int(self.buffers.gradients.seed_aos.shape[0])
             with self.commands.recording("clear_seed_aos"):
                 self.commands.dispatch(
                     self.kernels.kernel(*AdamOptimizer.KERNELS["clear_uint"]),
@@ -254,6 +295,8 @@ class TrainingPipeline:
             sizes["fast_backward"] = self._fast_backward
             sizes["fused_backward_adam"] = self._fused_backward_adam
             sizes["batch_grad_accum"] = self._batch_grad_accum
+            sizes["batch_views"] = self._batch_views
+            sizes["stub_batch_grads"] = self._stub_batch_grads
             sizes["ema_tail"] = self._ema_tail
         return sizes
 
@@ -431,6 +474,8 @@ class TrainingPipeline:
         rk = r._k
         selected.extend([rk.clear_textures, rk.bucket_count,
                          rk.forward_fast if r._fast_forward else rk.forward])
+        if self._batch_views > 1:
+            selected.append(rk.prepare_batch_args)
         if r.config.cluster_cull:
             selected.extend([rk.build_cluster_aabb, rk.cull_clusters_frustum])
         if r.config.fused_binning:
@@ -451,17 +496,18 @@ class TrainingPipeline:
             self.kernels.warm_pipelines(selected)
             return
         lk = self.loss._k
-        if self.loss.config.ssim_weight > 0 and self.loss.config.ssim_window == 3:
-            selected.append(lk.ssim_grad3)
-        elif self.loss.config.ssim_weight > 0:
-            selected.extend([lk.ssim_maps, lk.ssim_grad])
+        if self.loss.config.ssim_weight > 0:
+            if self.loss.config.ssim_window == 3:
+                selected.append(lk.ssim_grad3)
+            if self.loss.config.needs_ssim_maps:
+                selected.extend([lk.ssim_maps, lk.ssim_grad])
         else:
             selected.append(lk.loss)
         bk = self.backward._k
         if self.backward.per_bucket:
             selected.extend([bk.tile_max_processed, bk.scatter_live_buckets, bk.bucket_prepare_dispatch])
             if self.backward.fast_backward:
-                selected.extend([bk.backward_fast_sg, bk.backward_fast_notrack])
+                selected.extend([bk.backward_fast, bk.backward_fast_sg, bk.backward_fast_notrack])
             else:
                 selected.append(bk.backward_persbucket)
         else:
@@ -476,10 +522,13 @@ class TrainingPipeline:
         if self._fused_backward_adam:
             selected.append(ok.fused_backward_adam_sh if self.buffers.sh_enabled else ok.fused_backward_adam)
         if self._batch_grad_accum:
-            selected.append(ok.accum_batch_grads_sh if self.buffers.sh_enabled else ok.accum_batch_grads)
-            if self.buffers.sh is not None and self.buffers.sh.features_rest_grad.shape[0] >= self.max_splats * 21:
+            if not self._stub_batch_grads:
+                selected.append(ok.accum_batch_grads_sh if self.buffers.sh_enabled else ok.accum_batch_grads)
+            if self.can_defer_batch(2):
                 selected.extend([ok.accum_batch_deferred_sh, ok.fused_batch_adam_sh])
-        if self._batch_grad_accum or not self._fused_backward_adam:
+            if self._batch_views > 1:
+                selected.append(ok.direct_batch_adam_sh)
+        if (self._batch_grad_accum and not self._stub_batch_grads) or not self._fused_backward_adam:
             selected.append(ok.adam)
             if self.buffers.sh_enabled:
                 selected.append(ok.adam_rest)
@@ -516,7 +565,7 @@ class TrainingPipeline:
         self.kernels.warm_pipelines(unique)
 
     def record_forward(self, camera: Camera, contextual: IterationContextualVariables,
-                       *, camera_slot: int | None = None) -> None:
+                       *, camera_slot: int | None = None, views: int = 1) -> None:
         config = self.raster_config
         compact = config.compact_box_mult
         if config.compact_box_until and self.iteration >= config.compact_box_until:
@@ -527,7 +576,7 @@ class TrainingPipeline:
         )
         self.rasterizer.record(camera, contextual, compact_box_mult=compact,
                                emit_active_bits=emit_active_bits,
-                               camera_slot=camera_slot)
+                               camera_slot=camera_slot, views=views)
 
     def record_loss(self, contextual: IterationContextualVariables, *,
                     rendered: spy.Texture | None = None) -> None:
@@ -624,15 +673,76 @@ class TrainingPipeline:
                     if slot is not None:
                         ppisp.record_step(slot, step, update=lrs.color != 0.0)
 
+    def can_defer_batch(self, views: int) -> bool:
+        return (2 <= views <= 4 and self._batch_grad_accum and self._fused_backward_adam
+                and not self._ppisp_views and self.buffers.sh is not None
+                and self.buffers.sh.features_rest_grad.shape[0] >= self.max_splats * 21)
+
+    def _can_batch_raster(self, views: list[tuple[Camera, IterationContextualVariables, spy.Texture]]) -> bool:
+        if len(views) > self._batch_views:
+            return False
+        cutoff = self.loss_config.ssim_window_until
+        if cutoff and self.iteration >= cutoff:
+            return False
+        first, ctx, _ = views[0]
+        width, height = first.image_size
+        tracking = ctx.densification_variables
+        track_blend = tracking is not None and tracking.track_blend_weight
+        for cam, current, target in views:
+            if (cam.image_size != first.image_size or current.hardness_value != 1.0
+                    or current.sh_degree != ctx.sh_degree
+                    or self.backward.tracks_screen_gradient(current) != self.backward.tracks_screen_gradient(ctx)
+                    or (current.contextual_stbn is not None
+                        and 0 < current.contextual_stbn.pixels_per_tile < TILE_AREA)
+                    or not isinstance(target, spy.Texture) or target.format != spy.Format.rgba8_unorm
+                    or target.width < width or target.height < height
+                    or not target.desc.usage & spy.TextureUsage.copy_source):
+                return False
+            props = current.densification_variables
+            if props is not None and props.structure_tensor_texture is not None:
+                return False
+            if (props is not None and props.track_blend_weight) != track_blend:
+                return False
+        return True
+
+    def _record_batched_raster(self, views, prev_cam_centers, lrs, total_pixels) -> None:
+        count = len(views)
+        cam, ctx, _ = views[-1]
+        self.set_extinction_hardness(ctx.hardness_value)
+        self.set_active_sh_degree(ctx.sh_degree)
+        b = self.buffers
+        props = ctx.densification_variables
+        self.targets.record_batch([v[2] for v in views], b.loss.batch_target, *cam.image_size)
+        group = self.commands.marker_group
+        with group("forward"):
+            self.record_forward(cam, ctx, camera_slot=count - 1, views=count)
+        with group("loss"):
+            self.loss.record(rendered=b.raster.output_image, target=b.loss.batch_target,
+                             stbn_kwargs=self._stbn_kwargs(ctx), iteration=self.iteration,
+                             image_size=cam.image_size, views=count)
+        with group("backward"):
+            self.backward.record_blend_only(ctx, self._stbn_kwargs(ctx), views=count)
+        with group("adam"):
+            self.optimizer.record_fused_batch_step(
+                lrs, ctx.sh_degree, prev_cam_centers=prev_cam_centers,
+                camera_buffer=self.rasterizer.camera_for_views(count),
+                filter_3d=b.primitive.filter_3d, densification=b.densification,
+                raster_config=self.raster_config, track_screen_grad=self.backward.tracks_screen_gradient(ctx),
+                track_blend_weight=props is not None and props.track_blend_weight,
+                frame_dim=cam.image_size, pixels_per_step=total_pixels,
+                opacity_entropy_weight=ctx.opacity_entropy_weight, scale_reg_decoupled=ctx.scale_reg_decoupled,
+                active_bits=b.raster.tile_count_by_depth, use_active_bits=True, direct_seeds=True)
+
     def train_step_batch(
         self, views: list[tuple[Camera, IterationContextualVariables, spy.Texture]],
         *, lrs: AdamLRs, total_pixels: float,
     ) -> None:
         """Record 2..4 GPU-resident views of a batch into a single command buffer/submit."""
-        assert self._batch_grad_accum and self._fast_backward and self._fused_backward_adam
-        assert self.buffers.sh is not None and self.buffers.sh.features_rest_grad.shape[0] >= self.max_splats * 21
         n = len(views)
-        assert 2 <= n <= 4
+        if not self.can_defer_batch(n):
+            raise ValueError("Single-submit batching requires 2..4 views and full deferred SH scratch")
+        if self._stub_batch_grads and not all(isinstance(v[2], spy.Texture) for v in views):
+            raise ValueError("Gradient stubs require resident batch targets")
         cams = [v[0] for v in views]
         self.rasterizer.upload_camera_batch(cams)
         prev_cam_centers: list[list[float]] = []
@@ -642,6 +752,9 @@ class TrainingPipeline:
             prev_cam_centers.append([float(cc[0]), float(cc[1]), float(cc[2]), 0.0])
         group = self.commands.marker_group
         with self.commands.recording("train_step_batch"):
+            if self._can_batch_raster(views):
+                self._record_batched_raster(views, prev_cam_centers, lrs, total_pixels)
+                return
             for vi, (cam, ctx_v, tgt) in enumerate(views):
                 self.set_extinction_hardness(ctx_v.hardness_value)
                 self.set_active_sh_degree(ctx_v.sh_degree)
@@ -695,6 +808,8 @@ class TrainingPipeline:
         prev_cam_centers: list[list[float]] | None = None,
     ) -> None:
         """One view of a multi-view batch: accumulate grads, run Adam on last_view."""
+        if self._stub_batch_grads:
+            raise RuntimeError("Gradient stubs require train_step_batch for every multi-view step")
         assert self._batch_grad_accum and self._fast_backward and self._all_visible is not None
         self.set_extinction_hardness(contextual.hardness_value)
         self.set_active_sh_degree(contextual.sh_degree)
@@ -795,7 +910,9 @@ class TrainingPipeline:
             ends = r.tile_end.to_numpy().view(np.uint32)
             overlap = r.gaussian_count_per_pixel.to_numpy().view(np.uint32)
         n = self.rasterizer.num_tiles
-        tile_counts = np.clip(ends[:n].astype(np.int64) - starts[:n].astype(np.int64),
+        start = (self.rasterizer.last_views - 1) * n
+        tiles = slice(start, start + n)
+        tile_counts = np.clip(ends[tiles].astype(np.int64) - starts[tiles].astype(np.int64),
                               0, None).astype(np.uint32)
-        return (tile_counts, overlap.reshape(self.height, self.width)[:self.rasterizer.height, :self.rasterizer.width],
+        return (tile_counts, overlap.reshape(-1, self.width)[:self.rasterizer.height, :self.rasterizer.width],
                 self.rasterizer.num_tiles_x, self.rasterizer.num_tiles_y)

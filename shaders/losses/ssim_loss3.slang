@@ -3,6 +3,7 @@
 // Fused gradient of a 3x3 Gaussian SSIM window (InstantGS, arXiv:2612.29510).
 // The two convolutions need a two-pixel image halo. Derivative maps stay in LDS.
 #include "../common/stbn.slang"
+#include "../rasterize/tile_binned/fast_common.slang"
 
 static const uint TILE = 16;
 static const uint THREADS = TILE * TILE;
@@ -36,20 +37,22 @@ void ssimGradient3(
     uniform uint stbn_slice,
     uniform uint stbn_tile_pixels,
     uniform uint2 frame_dim,
+    uniform uint views,
     uniform float lambda_ssim,
     uniform float w_alpha,
     uniform float lambda_l2)
 {
     uint lane = gtid.y * TILE + gtid.x;
     int2 origin = int2(gid.xy * TILE);
+    uint2 offset = atlasPixel(uint2(0), gid.z, views, frame_dim.y);
     for (uint i = lane; i < IMAGE_WIDTH * IMAGE_WIDTH; i += THREADS)
     {
         int2 p = origin + int2(i % IMAGE_WIDTH, i / IMAGE_WIDTH) - 2;
         float3 x = 0.0, y = 0.0;
         if (insideFrame(p, frame_dim))
         {
-            x = output_image[uint2(p)].rgb;
-            y = target_image[uint2(p)].rgb;
+            x = output_image[uint2(p) + offset].rgb;
+            y = target_image[uint2(p) + offset].rgb;
         }
         image_x[i] = x;
         image_y[i] = y;
@@ -102,7 +105,7 @@ void ssimGradient3(
     if (any(p >= frame_dim)) return;
     if (!stbnSelected(stbn_table, p, stbn_dims, stbn_slice, stbn_tile_pixels))
     {
-        dL_dC[p] = float4(0.0);
+        dL_dC[p + offset] = float4(0.0);
         return;
     }
 
@@ -127,6 +130,6 @@ void ssimGradient3(
     float3 grad_ssim = -(cm1 + x_rgb * cm2 + y_rgb * cm3);
     float3 grad_rgb = lambda_ssim * grad_ssim + (1.0 - lambda_ssim) * sign(diff);
     if (lambda_l2 > 0.0) grad_rgb += 2.0 * lambda_l2 * diff;
-    float grad_alpha = w_alpha > 0.0 ? w_alpha * sign(output_image[p].a - target_image[p].a) : 0.0;
-    dL_dC[p] = float4(grad_rgb, grad_alpha) * stbnWeight(stbn_tile_pixels);
+    float grad_alpha = w_alpha > 0.0 ? w_alpha * sign(output_image[p + offset].a - target_image[p + offset].a) : 0.0;
+    dL_dC[p + offset] = float4(grad_rgb, grad_alpha) * stbnWeight(stbn_tile_pixels);
 }

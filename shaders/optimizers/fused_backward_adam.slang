@@ -146,6 +146,7 @@ void writeSHRestActive(
 
 bool runFusedCore(
     uint gid,
+    uint view,
     RWStructuredBuffer<Gaussian3D> gaussians,
     StructuredBuffer<CameraData> camera,
     RWStructuredBuffer<float> seed_aos,
@@ -159,7 +160,7 @@ bool runFusedCore(
     out float3 g_color_out,
     out bool any_color)
 {
-    uint base = gid * SEED_AOS_STRIDE;
+    uint base = (view * cfg.max_splats + gid) * SEED_AOS_STRIDE;
     float s0 = seed_aos[base + 0u], s1 = seed_aos[base + 1u];
     float s2 = seed_aos[base + 2u], s3 = seed_aos[base + 3u];
     float s4 = seed_aos[base + 4u], s5 = seed_aos[base + 5u];
@@ -214,7 +215,7 @@ bool runFusedCore(
 
         float f3d = (cfg.mip_enabled != 0u) ? filter_3D[gid] : 0.0;
         float2 mean_2d; float3 cov2d; float depth_vs, cov2d_det, comp;
-        model.projectInto(camera[0], f3d, cfg.kernel_size, cfg.mip_enabled,
+        model.projectInto(camera[view], f3d, cfg.kernel_size, cfg.mip_enabled,
                           mean_2d, cov2d, depth_vs, cov2d_det, comp);
         var dp_cov2d = diffPair(cov2d);
         bwd_diff(conicFromCov)(dp_cov2d, float3(sA.z, sA.w, sB.x));
@@ -225,13 +226,13 @@ bool runFusedCore(
             bwd_diff(splatAmplitude)(dp_logit, dp_comp, sB.y);
             grads.opacity = dp_logit.d;
             bwd_diff(projectModel<GaussianModel>)(
-                dp_model, camera[0], f3d, cfg.kernel_size, cfg.mip_enabled,
+                dp_model, camera[view], f3d, cfg.kernel_size, cfg.mip_enabled,
                 sA.xy, dp_cov2d.d, 0.0, 0.0, dp_comp.d);
         }
         else
         {
             bwd_diff(projectModel<GaussianModel>)(
-                dp_model, camera[0], f3d, cfg.kernel_size, cfg.mip_enabled,
+                dp_model, camera[view], f3d, cfg.kernel_size, cfg.mip_enabled,
                 sA.xy, dp_cov2d.d, 0.0, 0.0, 0.0);
         }
         grads.mean = dp_model.d.mean;
@@ -342,7 +343,7 @@ void fusedBackwardStepAdam(
     MainGrads grads;
     float3 g_color;
     bool any_color;
-    if (!runFusedCore(gid, gaussians, camera, seed_aos, filter_3D,
+    if (!runFusedCore(gid, 0u, gaussians, camera, seed_aos, filter_3D,
                       grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
                       cfg, g, grads, g_color, any_color))
         return;
@@ -627,7 +628,7 @@ void fusedBackwardStepAdamSH(
     MainGrads grads;
     float3 g_color;
     bool any_color;
-    if (!runFusedCore(gid, gaussians, camera, seed_aos, filter_3D,
+    if (!runFusedCore(gid, 0u, gaussians, camera, seed_aos, filter_3D,
                       grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
                       cfg, g, grads, g_color, any_color))
         return;
@@ -685,13 +686,12 @@ void fusedBackwardStepAdamSH(
     finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);
 }
 
-// Deferred multi-view SH batch step (B in 2..4): consumes color seeds (planes [0..8]),
+// Deferred multi-view SH batch step (B in 2..4). The sequential path consumes color seeds (planes [0..8]),
 // visibility mask (plane [9]), and float32 geometry grads (planes [10..20]) from batch_scratch,
-// plus last view's seed_aos directly; reads/updates features_rest and adam_rest once per batch.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void fusedBatchStepAdamSH(
-    uint3 dtid: SV_DispatchThreadID,
+// plus last view's seed_aos directly. The batched path reads every seed slice directly.
+// Both update features_rest and adam_rest once per batch.
+void batchAdam<let DIRECT_SEEDS : bool>(
+    uint3 dtid,
     RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
     RWStructuredBuffer<uint> features_rest,
@@ -706,57 +706,101 @@ void fusedBatchStepAdamSH(
     RWStructuredBuffer<uint> batch_scratch,
     StructuredBuffer<uint> cluster_visible,
     StructuredBuffer<uint> active_bits,
-    uniform FusedAdamConfig cfg,
-    uniform float4 cam_center_0,
-    uniform float4 cam_center_1,
-    uniform float4 cam_center_2,
-    uniform uint prev_views)
+    FusedAdamConfig cfg,
+    float4 cam_center_0,
+    float4 cam_center_1,
+    float4 cam_center_2,
+    uint prev_views)
 {
     uint gid = dtid.x;
     uint live = min(num_gaussians_counter[0], cfg.max_splats);
     if (gid >= live) return;
-
-    uint vmask = batch_scratch[9u * cfg.max_splats + gid];
-    bool cur_active = (cluster_visible[gid / CLUSTER_SIZE] != 0u)
-        && (cfg.use_active_bits == 0u || ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) != 0u);
-    if (cfg.sparse_adam != 0u && vmask == 0u && !cur_active) return;
 
     Gaussian3D g = (Gaussian3D)0;
     MainGrads grads = (MainGrads)0;
     float3 g_color = float3(0.0);
     bool any_color = false;
     bool loaded = false;
-
-    if (cur_active)
+    uint vmask = 0u;
+    float3 previous_colors[3] = {float3(0.0), float3(0.0), float3(0.0)};
+    if (DIRECT_SEEDS)
     {
-        FusedAdamConfig core_cfg = cfg;
-        // Force load if earlier views accumulated into this splat even if last view has zero seed.
-        if (vmask != 0u) core_cfg.sparse_adam = 0u;
-        loaded = runFusedCore(gid, gaussians, camera, seed_aos, filter_3D,
-                              grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
-                              core_cfg, g, grads, g_color, any_color);
-        if (!loaded && vmask == 0u) return;
+        // Each view owns a whole seed slice. Consume it once, including auxiliary
+        // tracking, so the next batch can reuse the slices without clearing them.
+        uint words = (cfg.max_splats + 31u) / 32u;
+        [ForceUnroll]
+        for (uint v = 0u; v < 4u; ++v)
+        {
+            if (v > prev_views) continue;
+            uint word = active_bits[v * words + (gid >> 5u)];
+            if (((word >> (gid & 31u)) & 1u) == 0u) continue;
+            Gaussian3D current;
+            MainGrads partial;
+            float3 color;
+            bool has_color;
+            if (runFusedCore(gid, v, gaussians, camera, seed_aos, filter_3D,
+                             grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
+                             cfg, current, partial, color, has_color))
+            {
+                loaded = true;
+                g = current;
+                grads.mean += partial.mean;
+                grads.log_scale += partial.log_scale;
+                grads.rot += partial.rot;
+                grads.opacity += partial.opacity;
+                if (v == prev_views)
+                {
+                    g_color = color;
+                    any_color = has_color;
+                }
+                else if (v < 3u && has_color)
+                {
+                    previous_colors[v] = color;
+                    vmask |= 1u << v;
+                }
+            }
+        }
+        if (!loaded && cfg.sparse_adam != 0u) return;
+        if (!loaded) g = gaussians[gid];
     }
-    if (!loaded)
-        g = gaussians[gid];
-
-    if ((vmask & 0x70u) != 0u)
+    else
     {
-        uint gp = 10u * cfg.max_splats + gid;
-        grads.mean += float3(
-            asfloat(batch_scratch[gp + 0u * cfg.max_splats]),
-            asfloat(batch_scratch[gp + 1u * cfg.max_splats]),
-            asfloat(batch_scratch[gp + 2u * cfg.max_splats]));
-        grads.log_scale += float3(
-            asfloat(batch_scratch[gp + 3u * cfg.max_splats]),
-            asfloat(batch_scratch[gp + 4u * cfg.max_splats]),
-            asfloat(batch_scratch[gp + 5u * cfg.max_splats]));
-        grads.rot += float4(
-            asfloat(batch_scratch[gp + 6u * cfg.max_splats]),
-            asfloat(batch_scratch[gp + 7u * cfg.max_splats]),
-            asfloat(batch_scratch[gp + 8u * cfg.max_splats]),
-            asfloat(batch_scratch[gp + 9u * cfg.max_splats]));
-        grads.opacity += asfloat(batch_scratch[gp + 10u * cfg.max_splats]);
+        vmask = batch_scratch[9u * cfg.max_splats + gid];
+        bool cur_active = (cluster_visible[gid / CLUSTER_SIZE] != 0u)
+            && (cfg.use_active_bits == 0u || ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) != 0u);
+        if (cfg.sparse_adam != 0u && vmask == 0u && !cur_active) return;
+
+        if (cur_active)
+        {
+            FusedAdamConfig core_cfg = cfg;
+            // Force load if earlier views accumulated into this splat even if last view has zero seed.
+            if (vmask != 0u) core_cfg.sparse_adam = 0u;
+            loaded = runFusedCore(gid, 0u, gaussians, camera, seed_aos, filter_3D,
+                                  grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,
+                                  core_cfg, g, grads, g_color, any_color);
+            if (!loaded && vmask == 0u) return;
+        }
+        if (!loaded)
+            g = gaussians[gid];
+
+        if ((vmask & 0x70u) != 0u)
+        {
+            uint gp = 10u * cfg.max_splats + gid;
+            grads.mean += float3(
+                asfloat(batch_scratch[gp + 0u * cfg.max_splats]),
+                asfloat(batch_scratch[gp + 1u * cfg.max_splats]),
+                asfloat(batch_scratch[gp + 2u * cfg.max_splats]));
+            grads.log_scale += float3(
+                asfloat(batch_scratch[gp + 3u * cfg.max_splats]),
+                asfloat(batch_scratch[gp + 4u * cfg.max_splats]),
+                asfloat(batch_scratch[gp + 5u * cfg.max_splats]));
+            grads.rot += float4(
+                asfloat(batch_scratch[gp + 6u * cfg.max_splats]),
+                asfloat(batch_scratch[gp + 7u * cfg.max_splats]),
+                asfloat(batch_scratch[gp + 8u * cfg.max_splats]),
+                asfloat(batch_scratch[gp + 9u * cfg.max_splats]));
+            grads.opacity += asfloat(batch_scratch[gp + 10u * cfg.max_splats]);
+        }
     }
 
     uint color_mask = (vmask & 0x7u) | (any_color ? (1u << prev_views) : 0u);
@@ -781,7 +825,8 @@ void fusedBatchStepAdamSH(
             for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
                 dp_rest_sum[k] = float3(0.0);
 
-            for (uint v = 0u; v <= prev_views; ++v)
+            [ForceUnroll]
+            for (uint v = 0u; v < 4u; ++v)
             {
                 if (((color_mask >> v) & 1u) == 0u) continue;
                 float3 gc_v;
@@ -789,12 +834,12 @@ void fusedBatchStepAdamSH(
                 if (v == prev_views)
                 {
                     gc_v = g_color;
-                    cam_v = cameraCenterWorld(camera[0].view_matrix);
+                    cam_v = cameraCenterWorld(camera[DIRECT_SEEDS ? prev_views : 0u].view_matrix);
                 }
                 else
                 {
                     uint cp = (v * 3u) * cfg.max_splats + gid;
-                    gc_v = float3(
+                    gc_v = DIRECT_SEEDS ? previous_colors[min(v, 2u)] : float3(
                         asfloat(batch_scratch[cp]),
                         asfloat(batch_scratch[cp + cfg.max_splats]),
                         asfloat(batch_scratch[cp + 2u * cfg.max_splats]));
@@ -811,8 +856,9 @@ void fusedBatchStepAdamSH(
                 var dp_mean = diffPair(g.mean);
                 bwd_diff(shColorFromMean)(g.sh0, dp_rest, dp_mean, cam_v, deg, seed);
                 grads.mean += dp_mean.d;
-                for (uint k = 0u; k < active_coeffs; ++k)
-                    dp_rest_sum[k] += dp_rest.d[k];
+                [ForceUnroll]
+                for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+                    if (k < active_coeffs) dp_rest_sum[k] += dp_rest.d[k];
             }
 
             g_color = g_color_sum * inv_pixels;
@@ -831,7 +877,8 @@ void fusedBatchStepAdamSH(
             float3 cmask = float3(rgb_raw.x > 0.0 ? 1.0 : 0.0,
                                   rgb_raw.y > 0.0 ? 1.0 : 0.0,
                                   rgb_raw.z > 0.0 ? 1.0 : 0.0);
-            for (uint v = 0u; v <= prev_views; ++v)
+            [ForceUnroll]
+            for (uint v = 0u; v < 4u; ++v)
             {
                 if (((color_mask >> v) & 1u) == 0u) continue;
                 float3 gc_v;
@@ -840,7 +887,7 @@ void fusedBatchStepAdamSH(
                 else
                 {
                     uint cp = (v * 3u) * cfg.max_splats + gid;
-                    gc_v = float3(
+                    gc_v = DIRECT_SEEDS ? previous_colors[min(v, 2u)] : float3(
                         asfloat(batch_scratch[cp]),
                         asfloat(batch_scratch[cp + cfg.max_splats]),
                         asfloat(batch_scratch[cp + 2u * cfg.max_splats]));
@@ -870,3 +917,37 @@ void fusedBatchStepAdamSH(
 
     finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);
 }
+
+#define BATCH_ADAM_ENTRY(NAME, DIRECT)                                                                          \
+[shader("compute")]                                                                                             \
+[numthreads(256, 1, 1)]                                                                                         \
+void NAME(                                                                                                      \
+    uint3 dtid: SV_DispatchThreadID,                                                                            \
+    RWStructuredBuffer<Gaussian3D> gaussians,                                                                   \
+    RWStructuredBuffer<AdamState> adam_state,                                                                   \
+    RWStructuredBuffer<uint> features_rest,                                                                     \
+    RWStructuredBuffer<uint> adam_rest,                                                                         \
+    StructuredBuffer<uint> num_gaussians_counter,                                                               \
+    StructuredBuffer<CameraData> camera,                                                                        \
+    RWStructuredBuffer<float> seed_aos,                                                                         \
+    StructuredBuffer<float> filter_3D,                                                                          \
+    RWStructuredBuffer<fixed_t> grad_mean_2d_mag_accum,                                                         \
+    RWStructuredBuffer<uint> visibility_count_accum,                                                            \
+    RWStructuredBuffer<fixed_t> blend_weight_accum,                                                             \
+    RWStructuredBuffer<uint> batch_scratch,                                                                     \
+    StructuredBuffer<uint> cluster_visible,                                                                     \
+    StructuredBuffer<uint> active_bits,                                                                         \
+    uniform FusedAdamConfig cfg,                                                                                \
+    uniform float4 cam_center_0,                                                                                \
+    uniform float4 cam_center_1,                                                                                \
+    uniform float4 cam_center_2,                                                                                \
+    uniform uint prev_views)                                                                                    \
+{                                                                                                               \
+    batchAdam<DIRECT>(                                                                                          \
+        dtid, gaussians, adam_state, features_rest, adam_rest, num_gaussians_counter,                           \
+        camera, seed_aos, filter_3D, grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,        \
+        batch_scratch, cluster_visible, active_bits, cfg, cam_center_0, cam_center_1, cam_center_2, prev_views);\
+}
+
+BATCH_ADAM_ENTRY(fusedBatchStepAdamSH, false)
+BATCH_ADAM_ENTRY(directBatchStepAdamSH, true)

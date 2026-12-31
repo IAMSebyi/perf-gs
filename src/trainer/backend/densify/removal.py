@@ -63,6 +63,8 @@ class RemovalPruner(ComputePass):
             processed=raster.gaussian_count_per_pixel,
             image=raster.output_image,
             scores=self._scores.storage,
+            tile_base=(self._rasterizer.last_views - 1) * self._rasterizer.num_tiles,
+            splat_base=(self._rasterizer.last_views - 1) * self._capacity,
             phase=(13 * step) % 16,
             hardness=hardness,
         )

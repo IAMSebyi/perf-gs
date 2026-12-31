@@ -54,6 +54,8 @@ class DensifyStatistics(ComputePass):
 
     def accumulate(self, image_size: tuple[int, int] | None = None) -> None:
         """Fold this step's screen gradient into the window and reset it."""
+        if self._gradients.screen_x.shape[0] < self._capacity:
+            raise RuntimeError("Screen gradient accumulation requires full buffers")
         r = self.resources
         frame = self._frame if image_size is None else spy.float2(*image_size)
         scale = (self._frame.x * self._frame.y) / (frame.x * frame.y)

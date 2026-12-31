@@ -129,11 +129,11 @@ void cullClustersFrustum(
     if (c >= num_clusters) return;
 
     // Row-major matrices: mul(proj, view) maps world -> clip.
-    float4x4 mvp = mul(camera[0].proj_matrix, camera[0].view_matrix);
+    float4x4 mvp = mul(camera[dtid.y].proj_matrix, camera[dtid.y].view_matrix);
     float4 planes[6];
     extractFrustumPlanes(mvp, planes);
 
     float3 bmin = cluster_aabb_min[c].xyz;
     float3 bmax = cluster_aabb_max[c].xyz;
-    cluster_visible[c] = aabbInFrustum(bmin, bmax, planes) ? 1u : 0u;
+    cluster_visible[dtid.y * num_clusters + c] = aabbInFrustum(bmin, bmax, planes) ? 1u : 0u;
 }

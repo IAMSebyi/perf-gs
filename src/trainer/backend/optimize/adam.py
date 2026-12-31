@@ -56,7 +56,9 @@ class AdamOptimizer(ComputePass):
                  width: int, height: int,
                  config: OptimizerConfig | None = None,
                  ema_tail: spy.NDBuffer | None = None) -> None:
-        extra = (self.EMA_KERNELS,) if ema_tail is not None else ()
+        extra = [self.EMA_KERNELS] if ema_tail is not None else []
+        if gradients.seed_aos is not None and gradients.seed_aos.shape[0] > capacity * SEED_AOS_STRIDE:
+            extra.append({"direct_batch_adam_sh": ("optimizers/fused_backward_adam.slang", "directBatchStepAdamSH")})
         super().__init__(commands, kernels, extra_kernels=extra)
         self._primitive = primitive
         self._adam = adam
@@ -77,6 +79,8 @@ class AdamOptimizer(ComputePass):
                opacity_entropy_weight: float | None = None,
                scale_reg_decoupled: float | None = None,
                cluster_visible_override=None) -> None:
+        if self._gradients.screen_x.shape[0] < self._capacity:
+            raise RuntimeError("Separate Adam requires full gradient buffers")
         cfg = self.config
         pixels = self._pixels if pixels_per_step is None else pixels_per_step
         w_entropy = cfg.opacity_entropy if opacity_entropy_weight is None else opacity_entropy_weight
@@ -236,6 +240,8 @@ class AdamOptimizer(ComputePass):
         active_bits=None, use_active_bits: bool = False,
     ) -> None:
         """Accumulate one view's seed_aos into grad_params (+ features_rest_grad)."""
+        if self._gradients.screen_x.shape[0] < self._capacity:
+            raise RuntimeError("Full gradient buffers required for non-deferred batching")
         assert self._gradients.seed_aos is not None
         count = self._primitive.active_count
         args = self._adam.dispatch_args
@@ -338,10 +344,14 @@ class AdamOptimizer(ComputePass):
         scale_reg_decoupled: float,
         active_bits=None,
         use_active_bits: bool = False,
+        direct_seeds: bool = False,
     ) -> None:
         """Fused last-view backward + multi-view SH grad eval + Adam step."""
         assert self._gradients.seed_aos is not None and self._sh is not None
         assert 1 <= len(prev_cam_centers) <= 3 and self._sh.features_rest_grad.shape[0] >= self._capacity * 21
+        seed_count = (len(prev_cam_centers) + 1) * self._capacity * SEED_AOS_STRIDE
+        if direct_seeds and self._gradients.seed_aos.shape[0] < seed_count:
+            raise ValueError("Insufficient per-view seed storage")
         cfg = self.config
         self.step_count += 1
         bc1 = 1.0 - cfg.beta1 ** float(self.step_count)
@@ -388,8 +398,9 @@ class AdamOptimizer(ComputePass):
         }
         padded = prev_cam_centers + [[0.0, 0.0, 0.0, 0.0]] * (3 - len(prev_cam_centers))
         with self._marker_group("fused_backward_adam"):
+            kernel = self._k.direct_batch_adam_sh if direct_seeds else self._k.fused_batch_adam_sh
             self._dispatch_indirect(
-                self._k.fused_batch_adam_sh, "fused_batch_adam_sh", args,
+                kernel, "fused_batch_adam_sh", args,
                 gaussians=self._primitive.values.storage,
                 adam_state=self._adam.state.storage,
                 features_rest=self._sh.features_rest.storage,
@@ -461,7 +472,7 @@ class AdamOptimizer(ComputePass):
                 grad_buffer=buffer.storage,
                 max_splats=buf_len)
         if self._gradients.seed_aos is not None:
-            count = self._capacity * SEED_AOS_STRIDE
+            count = int(self._gradients.seed_aos.shape[0])
             self._dispatch(self._k.clear_uint, "seed_aos_clear",
                 thread_count=[count, 1, 1],
                 buffer=self._gradients.seed_aos.storage,

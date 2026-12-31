@@ -7,6 +7,7 @@
 #include "../../common/stbn.slang"
 
 #include "common/execution.slang"
+#include "fast_common.slang"
 // Must match backwardRasterizePerBucket's numthreads(TILE_AREA) and slot = gid.x * NUM_WARPS + warp.
 static const uint FLAT_WARPS_PER_WG = TILE_AREA / RASTER_BUCKET_SIZE;
 
@@ -27,7 +28,8 @@ void tileMaxProcessed(
     uniform uint stbn_tile_pixels,
     uniform uint2 frame_dim_px,
     uniform uint num_tiles_x,
-    uniform uint num_tiles)
+    uniform uint num_tiles,
+    uniform uint views)
 {
     uint tile_idx = gid.x;
     if (tile_idx >= num_tiles) return;
@@ -37,11 +39,13 @@ void tileMaxProcessed(
     GroupMemoryBarrierWithGroupSync();
 
     uint tile_x = tile_idx % num_tiles_x;
-    uint tile_y = tile_idx / num_tiles_x;
+    uint tiles_y = (frame_dim_px.y + TILE_HEIGHT - 1u) / TILE_HEIGHT;
+    uint view = tile_idx / (num_tiles_x * tiles_y);
+    uint tile_y = (tile_idx / num_tiles_x) % tiles_y;
     uint2 pixel = uint2(tile_x * TILE_WIDTH  + (tid % TILE_WIDTH),
                         tile_y * TILE_HEIGHT + (tid / TILE_WIDTH));
     bool contributes = pixel.x < frame_dim_px.x && pixel.y < frame_dim_px.y && stbnSelected(stbn_table, pixel, stbn_dims, stbn_slice, stbn_tile_pixels);
-    uint processed = contributes ? gaussian_count_per_pixel[pixel] : 0u;
+    uint processed = contributes ? gaussian_count_per_pixel[atlasPixel(pixel, view, views, frame_dim_px.y)] : 0u;
     InterlockedMax(gs_tile_max, processed);
     GroupMemoryBarrierWithGroupSync();
 

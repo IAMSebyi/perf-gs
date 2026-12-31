@@ -56,7 +56,8 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     RWStructuredBuffer<float> seed_aos,
     uint track_blend_weight,
     float blend_weight_scale,
-    uint track_screen_grad)
+    uint track_screen_grad,
+    uint views)
 {
     uint lane = WaveGetLaneIndex() % RASTER_BUCKET_SIZE;
     uint live_total = live_bucket_total[0];
@@ -69,9 +70,10 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
 
     uint2 lb = live_buckets[slot_id];
     uint tile_idx = lb.x;
+    uint view = tile_idx / (grid_tiles.x * grid_tiles.y);
     uint local_bucket = lb.y;
     uint tile_origin_x = (tile_idx % grid_tiles.x) * TILE_WIDTH;
-    uint tile_origin_y = (tile_idx / grid_tiles.x) * TILE_HEIGHT;
+    uint tile_origin_y = ((tile_idx / grid_tiles.x) % grid_tiles.y) * TILE_HEIGHT;
     uint t_start = tile_start[tile_idx];
     uint t_end = tile_end[tile_idx];
     uint tile_count = (t_end > t_start) ? (t_end - t_start) : 0u;
@@ -92,8 +94,14 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
         fs.log2_amp = (amp > 0.0) ? log2(amp) : -100.0;
         fs.inv_amp = (amp > 0.0) ? (1.0 / amp) : 0.0;
         fs.gid = g_idx;
+
+#ifdef COMPACT_BLEND
+        fs.rg = bd.rg;
+        fs.b_pad = bd.b_pad;
+#else
         fs.rg = packHalf2(bd.color.x, bd.color.y);
         fs.b_pad = packHalf2(bd.color.z, 0.0);
+#endif
         gs_slots[lane] = fs;
     }
     GroupMemoryBarrierWithGroupSync();
@@ -127,16 +135,17 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             if (px_x < frame_dim_px.x && py < frame_dim_px.y)
             {
                 uint2 px = uint2(px_x, py);
-                uint proc = gaussian_count_per_pixel[px];
+                uint2 src = atlasPixel(px, view, views, frame_dim_px.y);
+                uint proc = gaussian_count_per_pixel[src];
                 if (proc > bucket_begin)
                 {
                     uint end_rel = min(proc - bucket_begin, bucket_count);
                     le[m] = end_rel;
                     lane_max_live = max(lane_max_live, end_rel);
-                    float gain = camera[0].lensGain(px);
-                    float4 dl = dL_dC_texture[px];
+                    float gain = camera[view].lensGain(px);
+                    float4 dl = dL_dC_texture[src];
                     float3 dlr = dl.rgb * gain;
-                    float4 out_px = output_image[px];
+                    float4 out_px = output_image[src];
                     float T_final = 1.0 - out_px.a;
                     dr[m] = dlr.x * GRAD_HALF_SCALE;
                     dg[m] = dlr.y * GRAD_HALF_SCALE;
@@ -393,13 +402,14 @@ void NAME(                                                                      
     RWStructuredBuffer<float> seed_aos,                                                 \
     uniform uint track_blend_weight,                                                    \
     uniform float blend_weight_scale,                                                   \
-    uniform uint track_screen_grad)                                                     \
+    uniform uint track_screen_grad,                                                     \
+    uniform uint views)                                                                 \
 {                                                                                       \
     _backwardCoopImpl<TSG, TBW>(                                                        \
         gid, gtid, blend_data, tile_start, tile_end, sorted_gaussian_ids,               \
         bucket_offsets, live_buckets, live_bucket_total, raster_checkpoints,            \
         camera, output_image, gaussian_count_per_pixel, dL_dC_texture, seed_aos,        \
-        track_blend_weight, blend_weight_scale, track_screen_grad);                     \
+        track_blend_weight, blend_weight_scale, track_screen_grad, views);              \
 }
 
 DEFINE_COOP_BWD_ENTRY(backwardCoopFast,        true,  true)
