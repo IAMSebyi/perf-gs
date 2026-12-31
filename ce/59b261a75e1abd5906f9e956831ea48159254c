@@ -1,0 +1,20 @@
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 201,258-267,269-273,275-277,280,282-286,288-289,291-337,340,1007,1058,1119,1139,1180-1182,1184
+shaders/primitives/gaussian/sh.slang
+  h_af746f1f05a814 130-199
+shaders/rasterize/tile_binned/bin_fused.slang
+  h_af746f1f05a814 77-83,138,175-183,251,288-296,303-309,314
+shaders/rasterize/tile_binned/forward_fast.slang
+  h_af746f1f05a814 166-172,174,222-224,270-272
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ce59b261a75e1abd5906f9e956831ea48159254c",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
