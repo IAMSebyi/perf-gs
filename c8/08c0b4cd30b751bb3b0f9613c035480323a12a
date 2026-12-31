@@ -1,0 +1,46 @@
+src/trainer/config/validation.py
+  s_9dcfce8534429c::t_8e9b1c6c1b2725 71-75,77,79
+src/trainer/frontend/app.py
+  s_9dcfce8534429c::t_028a40cc7bd16a 471
+src/trainer/frontend/cli.py
+  s_9dcfce8534429c::t_8e9b1c6c1b2725 199-204
+src/trainer/frontend/factory.py
+  s_9dcfce8534429c::t_938148110464c4 52-53
+src/trainer/config/resolve.py
+  s_9dcfce8534429c::t_938148110464c4 54
+  s_9dcfce8534429c::t_8e9b1c6c1b2725 103-104
+tests/test_fast_raster.py
+  s_9dcfce8534429c::t_58952a9b070437 395,413,437-441
+  s_9dcfce8534429c::t_028a40cc7bd16a 303,307,310,335-339
+  s_9dcfce8534429c::t_3fa5b3b2be6e30 22,342-346,360-380,387-388,390-391,399,410,414-415,420-422,426-436,442-445,465-466
+  s_9dcfce8534429c::t_06427ff28d55b3 293
+  s_9dcfce8534429c::t_fd34b58cbfd36a 341
+tests/test_cli_defaults.py
+  s_9dcfce8534429c::t_8e9b1c6c1b2725 95-96
+tests/test_config_validation.py
+  s_9dcfce8534429c::t_3fa5b3b2be6e30 71,76-77
+src/trainer/config/config.py
+  s_9dcfce8534429c::t_8e9b1c6c1b2725 34-35
+  s_9dcfce8534429c::t_938148110464c4 198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c808c0b4cd30b751bb3b0f9613c035480323a12a",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_9dcfce8534429c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc75-9fe9-7d53-98f2-55f775d8d706",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
