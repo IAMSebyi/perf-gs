@@ -85,7 +85,9 @@ class DensificationController:
                             if ev.blend_prune else 0.0)
 
         if do_structure_step:
-            stats = pipeline.structure_densifier.densify(structure_cfg, min_blend_weight)
+            stats = pipeline.structure_densifier.densify(
+                structure_cfg, min_blend_weight,
+                readback=bool(structure_cfg.detailed_diagnostics))
         elif mode == DensificationMode.STRUCTURE_AWARE:
             allow_scale_prune = it > args.reset_every
             stats = pipeline.simple_densifier.run(

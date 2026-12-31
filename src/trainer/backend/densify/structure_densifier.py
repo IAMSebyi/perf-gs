@@ -306,13 +306,18 @@ class StructureDensifier(Densifier):
                 action=r.actions.storage, density_counters=self._split_resources.children_sum.storage,
                 prune_fraction=fraction, capacity=self._capacity)
 
-    def densify(self, cfg: StructureConfig, min_blend_weight: float = 0.0) -> dict:
+    def densify(self, cfg: StructureConfig, min_blend_weight: float = 0.0,
+                *, readback: bool = True) -> dict:
         """Split/clone the splats the window flagged, prune, compact, cap opacity.
 
-        Read back the requested growth to report capacity pressure.
+        Read back the requested growth only when ``readback`` is requested so normal
+        training avoids a mid-loop queue stall.
         """
         with self._commands.recording("densify_structure"):
             self.record(cfg, min_blend_weight)
+        if not readback:
+            return {"pre_count": None, "post_split_count": None, "final_count": None,
+                    "overbudget": False, "optimizer_pruned": None}
         self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
         counters = self._split_resources.children_sum.storage.to_numpy().view(np.uint32)
         children = int(counters[0])
