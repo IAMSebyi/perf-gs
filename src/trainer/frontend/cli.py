@@ -196,6 +196,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batched-raster", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.batched_raster,
                         help="Batch 2 to 4 equal-sized GPU views into one sort, raster, SSIM and Adam pass. Pair capacity applies to the whole batch.")
+    parser.add_argument("--split-batch-pairs", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.split_batch_pairs,
+                        help="Process a four-view batched raster as two pairs in one submit, with one Adam update.")
+    parser.add_argument("--half2-fwd-ssim", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.half2_fwd_ssim,
+                        help="Use vertical half2 color blending and paired 3x3 SSIM on 8x8 fast raster tiles.")
     parser.add_argument("--compact-blend", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.compact_blend,
                         help="Pack fast Gaussian blend records into 32 bytes with FP16 RGB.")

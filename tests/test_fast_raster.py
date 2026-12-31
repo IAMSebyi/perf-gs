@@ -19,6 +19,7 @@ from trainer.config.config import (
     IterationContextualVariables,
     LossConfig,
     RasterConfig,
+    StructureConfig,
 )
 from trainer.config.config_types import DensificationMode
 from trainer.data.dataset import Camera
@@ -289,7 +290,7 @@ def _errors(name, ref, got):
     return maximum, relative
 
 
-def test_compact_raster_parity(gpu_device):
+def test_compact_and_half2_raster_parity(gpu_device):
     dev = gpu_device
     if not all(dev.has_feature(f) for f in (spy.Feature.half, spy.Feature.atomic_float,
                                           spy.Feature.cooperative_matrix)):
@@ -299,13 +300,14 @@ def test_compact_raster_parity(gpu_device):
     ctx = IterationContextualVariables(hardness_value=1.0, sh_degree=0)
     fmt = fixed_point_format(dev)
 
-    def render(compact, coop=True):
+    def render(compact, coop=True, half2=False):
         p = TrainingPipeline(
             dev, width, height, max_splats=64, max_sort_pairs=4096,
             raster_config=RasterConfig(fast_backward=True, coopmat_backward=coop, cluster_cull=False,
-                                       compact_blend=compact),
+                                       compact_blend=compact, half2_fwd_ssim=half2),
             loss_config=LossConfig(ssim_window=3), densify_mode=DensificationMode.NONE)
         assert p.buffers.raster.blend_data.storage.size == 64 * (32 if compact else 40)
+        assert p.loss.image_gradient.format == (spy.Format.rgba16_float if half2 else spy.Format.rgba32_float)
         p.set_gaussians(*params)
         p.targets.select(p.targets.create(target))
         p.optimizer.zero_grad()
@@ -330,9 +332,18 @@ def test_compact_raster_parity(gpu_device):
             else:
                 assert maximum == 0 if coop else relative < 0.01
 
+    for name, ref, got in zip(("image", "dL_dC", "parameters"), reference, render(True, half2=True)):
+        maximum, relative = _errors(f"half2 {name}", ref, got)
+        assert relative < 0.002
+        if name == "image":
+            assert maximum < 0.001
 
-@pytest.mark.parametrize("sparse,compact", [(False, False), (True, True)])
-def test_batched_raster_matches_deferred(gpu_device, sparse, compact):
+
+@pytest.mark.parametrize("sparse,compact,split,probes", [
+    (False, False, False, False), (True, True, False, True),
+    (False, True, True, True), (True, True, True, False),
+])
+def test_batched_raster_matches_deferred(gpu_device, sparse, compact, split, probes):
     dev = gpu_device
     if not all(dev.has_feature(f) for f in (spy.Feature.half, spy.Feature.atomic_float,
                                           spy.Feature.cooperative_matrix)):
@@ -346,25 +357,46 @@ def test_batched_raster_matches_deferred(gpu_device, sparse, compact):
         view = cam.view_matrix.copy()
         view[0, 3] = tx
         cameras.append(Camera(view_matrix=view, proj_matrix=cam.proj_matrix, image_size=cam.image_size))
-    ctx = IterationContextualVariables(
-        hardness_value=1.0, sh_degree=3,
-        densification_variables=DensificationProperties(track_blend_weight=sparse))
+    # Exercise splats visible only in the first pair and only in the second.
+    params[0][:2] = [[2.3, 0.0, 3.2], [-2.3, 0.0, 3.2]]
+    params[1][:2] = np.log(0.06)
+    fields = []
+    for index in range(4):
+        field = dev.create_texture(type=spy.TextureType.texture_2d, width=width, height=height,
+                                   format=spy.Format.rgba32_float, usage=spy.TextureUsage.shader_resource)
+        pixels = np.zeros((height, width, 4), dtype=np.float32)
+        pixels[:, :, 0] = rng.uniform(0.01, 1.0, (height, width)) * (index + 1)
+        pixels[:, :, 2] = 0.2 * (index + 1)
+        field.copy_from_numpy(pixels)
+        fields.append(field)
+    contexts = [
+        IterationContextualVariables(
+            hardness_value=1.0, sh_degree=3,
+            densification_variables=DensificationProperties(
+                track_blend_weight=sparse, structure_tensor_texture=field,
+                structure_kwargs={"per_view_grad_thresh": 0.01, "pass_idx": index + 10}))
+        for index, field in enumerate(fields)
+    ]
+    ctx = contexts[0]
     results = []
     for batched in (False, True):
         p = TrainingPipeline(
             dev, width, height, max_splats=65, max_sort_pairs=8192,
             raster_config=RasterConfig(fast_backward=True, coopmat_backward=True, fused_binning=True,
                                        fused_backward_adam=True, batched_raster=batched,
-                                       compact_blend=compact, stub_batch_grads=batched),
+                                       compact_blend=compact, stub_batch_grads=batched,
+                                       split_batch_pairs=split and batched),
             loss_config=LossConfig(ssim_window=3), appearance_config=AppearanceConfig(sh_degree=3),
-            optimizer_config=OptimizerConfig(sparse_adam=sparse), densify_mode=DensificationMode.NONE,
+            optimizer_config=OptimizerConfig(sparse_adam=sparse),
+            densify_mode=DensificationMode.STRUCTURE_AWARE, structure_config=StructureConfig(probe_splitting=probes),
             batch_grad_accum=True)
         p.warm_pipelines()
         p.load_snapshot(*params, features_rest=rest)
+        p.structure_densifier.clear_scores()
         p.densify_stats.clear()
         p.rasterizer.natural_vignetting = 0.4
         targets = [p.targets.create(np.roll(target, i * 5, axis=0)) for i in range(4)]
-        views = list(zip(cameras, [ctx] * 4, targets))
+        views = list(zip(cameras, contexts, targets))
         if batched:
             g = p.buffers.gradients
             assert all(buf.shape[0] == 1 for buf in (*g.params.values(), g.screen_x, g.screen_y))
@@ -375,19 +407,42 @@ def test_batched_raster_matches_deferred(gpu_device, sparse, compact):
                 p.train_step_batch_view(cam, lrs=AdamLRs(), contextual=ctx, first_view=True,
                                         last_view=False, total_pixels=2 * width * height)
         steps = []
-        for n in (4, 2, 3):
+        for step, n in enumerate((4, 2, 3, 4), start=1):
             p.train_step_batch(views[:n], lrs=AdamLRs(), total_pixels=float(n * width * height))
             p.runtime.wait_for_idle()
-            assert p.rasterizer.last_views == (n if batched else 1)
+            expected_views = (1 if n == 3 else 2) if split else n
+            assert p.rasterizer.last_views == (expected_views if batched else 1)
+            assert p.iteration == step
             assert p.read_bin_debug()[0].sum() > 0
             assert not p.buffers.sort.stats.to_numpy()[1]
             assert not np.any(p.buffers.gradients.seed_aos.to_numpy())
             if batched:
-                assert np.isfinite(p.buffers.raster.output_image.to_numpy()[:n * height]).all()
-                assert np.isfinite(p.loss.image_gradient.to_numpy()[:n * height]).all()
+                rows = expected_views * height
+                assert np.isfinite(p.buffers.raster.output_image.to_numpy()[:rows]).all()
+                assert np.isfinite(p.loss.image_gradient.to_numpy()[:rows]).all()
             steps.append((p.read_output_image(), p.loss.image_gradient.to_numpy()[:height].astype(np.float32),
                           p.primitives.read().view(np.float32), p.primitives.read_features_rest(count)))
         stats = p.buffers.densification
+        eta = p.buffers.eta
+        scores = [buf.to_numpy().copy() for buf in (eta.n_total, *eta.components.values())]
+        assert scores[0].sum() > 0
+        if probes:
+            probes_seen = p.buffers.structure.probe_seen_high.to_numpy().copy()
+            probes_grad = p.buffers.structure.probe_lossgrad.to_numpy().copy()
+            assert probes_seen.sum() > 0 and probes_grad.sum() > 0
+            scores.extend([probes_seen, probes_grad])
+        if not batched:
+            expected_scores = scores
+        else:
+            for i, (ref, got) in enumerate(zip(expected_scores, scores)):
+                if 3 <= i < 6:
+                    # Eta maxima are truncated to fixed point after projection.
+                    assert np.max(np.abs(got.astype(np.int64) - ref)) <= 1
+                elif ref.dtype == np.uint32:
+                    np.testing.assert_array_equal(got, ref)
+                else:
+                    maximum, relative = _errors("probe_lossgrad", ref, got)
+                    assert maximum < 0.0001 and relative < 0.0001
         results.append(steps)
         if not batched:
             expected_stats = [buf.to_numpy()[:count].copy() for buf in (
@@ -407,6 +462,8 @@ def test_batch_capacity_and_depth_guard():
                    loss=LossConfig(ssim_window=3), width=1237, height=822, max_batch=4,
                    max_splats=2_600_000, fused_adam=True, sh_degree=3, ppisp_view_count=0)
     assert batch_capacity(None, **options) == 4
+    split = RasterConfig(batched_raster=True, fused_binning=True, split_batch_pairs=True)
+    assert batch_capacity(None, **(options | {"raster": split, "width": 1600})) == 2
     for change in (dict(width=1600), dict(max_batch=5), dict(sh_degree=2),
                    dict(ppisp_view_count=1), dict(raster=RasterConfig(
                        batched_raster=True, fused_binning=True, fused_binning_depth_bits=7))):

@@ -92,6 +92,8 @@ EXPECTED_DEFAULTS = {
     "fused_binning": False,
     "fused_binning_depth_bits": 12,
     "batched_raster": False,
+    "split_batch_pairs": False,
+    "half2_fwd_ssim": False,
     "compact_blend": False,
     "stub_batch_grads": False,
     "profile_every": 0,

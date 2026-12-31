@@ -49,6 +49,8 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["SPLAT_PROFILE_POWER"] = repr(float(spec.splat_profile_power))
     if spec.splat_profile_onset != 0.0:
         defines["SPLAT_PROFILE_ONSET"] = repr(float(spec.splat_profile_onset))
+    if spec.half2_fwd_ssim:
+        defines["HALF2_FWD"] = "1"
     if spec.compact_blend:
         defines["COMPACT_BLEND"] = "1"
     return defines or None

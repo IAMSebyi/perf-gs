@@ -468,6 +468,7 @@ class TrainingApplication:
                 fast_backward=fast_bwd,
                 fused_backward_adam=fused_adam,
                 batch_grad_accum=max_batch > 1, batch_views=batch_views,
+                half_gradients=self._config.raster.half2_fwd_ssim and self._config.loss.alpha_weight == 0,
                 stub_batch_grads=self._config.raster.stub_batch_grads,
                 ema_tail=self._config.optimizer.ema_decay > 0.0, **shape)
             if not args.no_viewer:

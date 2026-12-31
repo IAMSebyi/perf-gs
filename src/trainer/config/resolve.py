@@ -51,6 +51,7 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         splat_profile_onset=float(args.splat_profile_onset),
         track_opacity_moment_age=args.optimizer_prune_fraction > 0.0,
         compact_blend=bool(args.compact_blend),
+        half2_fwd_ssim=bool(args.half2_fwd_ssim),
     )
 
 
@@ -99,6 +100,8 @@ class RunConfig:
                 fused_binning=bool(args.fused_binning),
                 fused_binning_depth_bits=int(args.fused_binning_depth_bits),
                 batched_raster=bool(args.batched_raster),
+                split_batch_pairs=bool(args.split_batch_pairs),
+                half2_fwd_ssim=bool(args.half2_fwd_ssim),
                 compact_blend=bool(args.compact_blend),
                 stub_batch_grads=bool(args.stub_batch_grads),
             ),

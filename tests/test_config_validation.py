@@ -68,11 +68,13 @@ def test_raster_options_validate_deferred_requirements() -> None:
         "--fast-backward", "--fused-backward-adam", "--fused-binning", "--ssim-window", "3",
         "--sh-degree", "3", "--image-residency", "gpu", "--batch-sizes", "4", "2",
         "--batch-size-until", "500", "--stub-batch-grads", "--batched-raster", "--compact-blend",
+        "--split-batch-pairs", "--half2-fwd-ssim",
     ])
     _validate(args)
     raster = RunConfig.from_args(args, 1.0).raster
     assert raster.batched_raster and raster.compact_blend and raster.stub_batch_grads
-    for changes in ({"batch_sizes": [5, 2]}, {"sh_degree": 2}, {"ppisp": True}, {"image_residency": "stream"},
+    assert raster.split_batch_pairs and raster.half2_fwd_ssim
+    for changes in ({"batched_raster": False}, {"ssim_window": 11}, {"batch_sizes": [5, 2]}, {"sh_degree": 2}, {"ppisp": True}, {"image_residency": "stream"},
                     {"splat_kernel": "opaque_core"}, {"stbn_pixel_fraction": 0.5}, {"splat_profile_power": 1.5}):
         with pytest.raises(ConfigError):
             _validate(type(args)(**(vars(args) | changes)))

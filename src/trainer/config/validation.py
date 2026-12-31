@@ -68,11 +68,15 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     batch_until = args.batch_size_until or []
     if len(batch_sizes) != len(batch_until) + 1 or any(b < 1 for b in batch_sizes):
         raise ConfigError("--batch-sizes must contain positive ints with len == len(--batch-size-until) + 1.")
-    if args.compact_blend:
+    if args.split_batch_pairs and not args.batched_raster:
+        raise ConfigError("--split-batch-pairs requires --batched-raster.")
+    if args.half2_fwd_ssim and (args.ssim_window != 3 or args.lambda_ssim <= 0):
+        raise ConfigError("--half2-fwd-ssim requires a positive 3x3 SSIM loss.")
+    if args.compact_blend or args.half2_fwd_ssim:
         if not args.fast_backward or args.splat_kernel != "gaussian" or args.stbn_pixel_fraction < 1:
-            raise ConfigError("Compact blend requires --fast-backward, Gaussian splats and dense pixels.")
+            raise ConfigError("Compact blend and half2 forward require --fast-backward, Gaussian splats and dense pixels.")
         if args.extinction_hardness != 1.0 or args.splat_profile_power != 1.0:
-            raise ConfigError("Compact blend requires extinction hardness 1 and splat profile power 1.")
+            raise ConfigError("Compact blend and half2 forward require extinction hardness 1 and splat profile power 1.")
     if args.stub_batch_grads:
         if (not 2 <= max(batch_sizes) <= 4 or not args.fused_backward_adam or not args.fast_backward
                 or args.ppisp or args.sh_degree != 3 or args.image_residency != "gpu"
