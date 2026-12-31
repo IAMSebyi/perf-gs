@@ -1,0 +1,40 @@
+shaders/densify/decide_actions_structure.slang
+  s_9dcfce8534429c::t_469d2f53aaa94f 4
+shaders/rasterize/tile_binned/sh_forward.slang
+  s_9dcfce8534429c::t_1ff1ebe06c1908 40-42
+shaders/rasterize/tile_binned/splat_tiles.slang
+  s_9dcfce8534429c::t_1ff1ebe06c1908 29
+shaders/primitives/gaussian/blend.slang
+  s_9dcfce8534429c::t_1ff1ebe06c1908 41-42,59
+shaders/rasterize/tile_binned/bin_count.slang
+  s_9dcfce8534429c::t_1ff1ebe06c1908 90-91
+shaders/common/execution.slang
+  s_9dcfce8534429c::t_469d2f53aaa94f 19
+  s_9dcfce8534429c::t_1ff1ebe06c1908 20
+shaders/common/types.slang
+  s_9dcfce8534429c::t_1ff1ebe06c1908 9,12-13,33-36,38-44,46-50,52-54,56-57
+  s_9dcfce8534429c::t_b888a3a222a5d8 10-11,14,37,45,51,55
+shaders/densify/score_structure_aware.slang
+  s_9dcfce8534429c::t_469d2f53aaa94f 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2bdb56e8dccbf545f6813ed29ef26e0610d5a482",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_9dcfce8534429c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc75-9fe9-7d53-98f2-55f775d8d706",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
