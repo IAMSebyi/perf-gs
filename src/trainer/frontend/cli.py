@@ -193,6 +193,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fused-binning-depth-bits", type=int,
                         default=RasterConfig.fused_binning_depth_bits,
                         help="Depth key bits packed below tile_id when --fused-binning is active (total capped at 32).")
+    parser.add_argument("--fused-binning-3pass", action=argparse.BooleanOptionalAction,
+                        default=RasterConfig.fused_binning_3pass,
+                        help="Cap fused-binning sort keys to 24 bits (3 radix passes) by shrinking depth bits at high tile counts.")
     parser.add_argument("--batched-raster", action=argparse.BooleanOptionalAction,
                         default=RasterConfig.batched_raster,
                         help="Batch 2 to 4 equal-sized GPU views into one sort, raster, SSIM and Adam pass. Pair capacity applies to the whole batch.")

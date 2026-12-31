@@ -91,6 +91,7 @@ EXPECTED_DEFAULTS = {
     "fused_backward_adam": False,
     "fused_binning": False,
     "fused_binning_depth_bits": 12,
+    "fused_binning_3pass": False,
     "batched_raster": False,
     "split_batch_pairs": False,
     "half2_fwd_ssim": False,

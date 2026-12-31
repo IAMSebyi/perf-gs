@@ -30,6 +30,7 @@ class RasterConfig:
     fused_backward_adam: bool = False
     fused_binning: bool = False
     fused_binning_depth_bits: int = 12
+    fused_binning_3pass: bool = False
     batched_raster: bool = False
     split_batch_pairs: bool = False
     half2_fwd_ssim: bool = False

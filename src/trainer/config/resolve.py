@@ -99,6 +99,7 @@ class RunConfig:
                 fused_backward_adam=bool(args.fused_backward_adam),
                 fused_binning=bool(args.fused_binning),
                 fused_binning_depth_bits=int(args.fused_binning_depth_bits),
+                fused_binning_3pass=bool(args.fused_binning_3pass),
                 batched_raster=bool(args.batched_raster),
                 split_batch_pairs=bool(args.split_batch_pairs),
                 half2_fwd_ssim=bool(args.half2_fwd_ssim),

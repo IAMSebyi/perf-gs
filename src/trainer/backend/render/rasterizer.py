@@ -264,7 +264,8 @@ class Rasterizer(ComputePass):
                     num_clusters=num_clusters)
 
         if use_fused_binning:
-            depth_bits = max(1, min(int(config.fused_binning_depth_bits), 32 - budget_bits))
+            cap_bits = 24 if config.fused_binning_3pass else 32
+            depth_bits = max(1, min(int(config.fused_binning_depth_bits), max(1, cap_bits - budget_bits)))
             key_bits = tile_bits + depth_bits
             # Batched scoring reads active bits. The projection and tile-count
             # buffers only have room for one view.

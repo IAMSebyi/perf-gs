@@ -47,10 +47,11 @@ uint reserveBlockPairs(uint tid, uint count, RWStructuredBuffer<uint> pair_total
     return gs_block_base + gs_warp_total[w_id] + w_excl;
 }
 
-uint encodeDepthKey(float depth, uint depth_bits, float depth_scale)
+uint encodeDepthKey(float depth, uint depth_bits, float depth_scale, float z_near)
 {
     uint levels = 1u << depth_bits;
-    float q = depth / (depth + depth_scale);
+    float d = max(depth - z_near, 0.0);
+    float q = d / (d + depth_scale);
     return min(uint(q * float(levels)), levels - 1u);
 }
 
@@ -64,6 +65,7 @@ void emitSplatPairs(
     uint tile_base,
     uint depth_bits,
     float depth_scale,
+    float z_near,
     uint max_sort_pairs,
     RWStructuredBuffer<uint> tile_keys,
     RWStructuredBuffer<uint> values)
@@ -71,7 +73,7 @@ void emitSplatPairs(
     if (off >= max_sort_pairs) return;
     uint end = min(off + count, max_sort_pairs);
     uint pair = off;
-    uint depth_q = encodeDepthKey(depth_vs, depth_bits, depth_scale);
+    uint depth_q = encodeDepthKey(depth_vs, depth_bits, depth_scale, z_near);
     bool rows = tiles.row_major();
     uint first = rows ? tiles.tile_min.y : tiles.tile_min.x;
     uint last = rows ? tiles.tile_max.y : tiles.tile_max.x;
@@ -186,7 +188,7 @@ void binProjectEmit(
 
     uint tiles_x = (uint(camera[0].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
     emitSplatPairs(tiles, gid, off, count, depth_vs, tiles_x, 0u, depth_bits,
-                   depth_scale, max_sort_pairs, tile_keys, values);
+                   depth_scale, z_near, max_sort_pairs, tile_keys, values);
 }
 
 [shader("compute")]
@@ -308,5 +310,5 @@ void binProjectEmitSH(
     uint tiles_x = (uint(camera[view].image_size.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
     uint tiles_y = (uint(camera[view].image_size.y) + TILE_HEIGHT - 1u) / TILE_HEIGHT;
     emitSplatPairs(tiles, record, off, count, depth_vs, tiles_x, view * tiles_x * tiles_y, depth_bits,
-                   depth_scale, max_sort_pairs, tile_keys, values);
+                   depth_scale, z_near, max_sort_pairs, tile_keys, values);
 }
