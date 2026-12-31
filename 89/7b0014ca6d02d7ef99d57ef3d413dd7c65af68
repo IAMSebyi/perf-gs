@@ -1,0 +1,24 @@
+shaders/rasterize/tile_binned/bin_fused.slang
+  h_af746f1f05a814 50,53-54,68,76,191,313
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 267-268
+src/trainer/config/config.py
+  h_af746f1f05a814 33
+src/trainer/config/resolve.py
+  h_af746f1f05a814 102
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 196-198
+tests/test_cli_defaults.py
+  h_af746f1f05a814 94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "897b0014ca6d02d7ef99d57ef3d413dd7c65af68",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
