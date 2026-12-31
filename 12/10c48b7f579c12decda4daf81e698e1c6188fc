@@ -1,0 +1,14 @@
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 147,150-151,160,203-204,210-212,223,226,237-239,245-374,631,637-665,692,807-853,879,918-939,942,964,990-992,1002-1004,1019-1021,1096-1190,1211-1212,1240,1257-1258,1291,1313
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1210c48b7f579c12decda4daf81e698e1c6188fc",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
