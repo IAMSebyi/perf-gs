@@ -113,6 +113,12 @@ class Rasterizer(ComputePass):
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
             label="batch_camera_staging",
         )
+        self._batch_camera = self._batch_cam_staging
+        if config.split_batch_pairs and raster.batch_views == 2:
+            self._tail_cameras = device.create_buffer(
+                size=2 * _CAMERA_BYTES,
+                usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
+                label="batch_tail_cameras")
         self._batch_cam_data = np.empty((4, 36), dtype=np.float32)
         self._batch_cam_bytes = self._batch_cam_data.view(np.uint8)
         self.sorted_values = sort.resources.values
@@ -165,19 +171,19 @@ class Rasterizer(ComputePass):
         self._batch_cam_staging.copy_from_numpy(self._batch_cam_bytes[:n])
 
     def camera_for_views(self, views: int) -> spy.Buffer:
-        return self._batch_cam_staging if views > 1 else self.camera_buffer
+        return self._batch_camera if views > 1 else self.camera_buffer
 
     def record(self, camera: Camera, contextual: IterationContextualVariables,
                *, compact_box_mult: float = 1.0, emit_active_bits: bool = True,
                camera_slot: int | None = None, views: int = 1) -> None:
         if views > self.raster.batch_views or views < 1:
             raise ValueError("Insufficient batched raster capacity")
-        if views > 1 and (camera_slot != views - 1 or not emit_active_bits or not self.config.fused_binning):
+        tail_pair = self.config.split_batch_pairs and views == 2 and camera_slot == 3
+        if views > 1 and ((camera_slot != views - 1 and not tail_pair)
+                          or not emit_active_bits or not self.config.fused_binning):
             raise ValueError("Batched raster requires staged cameras, fused binning and active bits")
-        if views > 1 and (self._sh is None or not self._fast_forward or contextual.hardness_value != 1.0
-                          or (contextual.densification_variables is not None
-                              and contextual.densification_variables.structure_tensor_texture is not None)):
-            raise ValueError("Batch raster requires fast SH rasterization without structure scoring")
+        if views > 1 and (self._sh is None or not self._fast_forward or contextual.hardness_value != 1.0):
+            raise ValueError("Batch raster requires fast SH rasterization")
         if camera_slot is None:
             self.upload_camera(camera)
         else:
@@ -188,6 +194,11 @@ class Rasterizer(ComputePass):
             batch = self._commands.batch
             assert batch is not None
             batch.end_compute_pass()
+            self._batch_camera = self._batch_cam_staging
+            if tail_pair:
+                self._batch_camera = self._tail_cameras
+                batch.encoder.copy_buffer(
+                    self._tail_cameras, 0, self._batch_cam_staging, 2 * _CAMERA_BYTES, 2 * _CAMERA_BYTES)
             batch.encoder.copy_buffer(
                 self.camera_buffer, 0,
                 self._batch_cam_staging, camera_slot * _CAMERA_BYTES, _CAMERA_BYTES)
@@ -255,8 +266,10 @@ class Rasterizer(ComputePass):
         if use_fused_binning:
             depth_bits = max(1, min(int(config.fused_binning_depth_bits), 32 - budget_bits))
             key_bits = tile_bits + depth_bits
+            # Batched scoring reads active bits. The projection and tile-count
+            # buffers only have room for one view.
             write_struct = int(
-                contextual.densification_variables is not None
+                views == 1 and contextual.densification_variables is not None
                 and contextual.densification_variables.structure_tensor_texture is not None
             )
             with self._marker_group("bin_count"):

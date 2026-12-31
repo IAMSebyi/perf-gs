@@ -477,6 +477,7 @@ def allocate(
     fused_backward_adam: bool = False,
     batch_grad_accum: bool = False,
     batch_views: int = 1,
+    half_gradients: bool = False,
     stub_batch_grads: bool = False,
     ema_tail: bool = False,
 ) -> GaussianBuffers:
@@ -522,7 +523,9 @@ def allocate(
 
     loss = LossResources(
         target_image=allocator.tex(spy.Format.rgba8_unorm, "target_image"),
-        image_gradient=allocator.tex(spy.Format.rgba32_float, "dL_dC", **atlas),
+        image_gradient=allocator.tex(
+            spy.Format.rgba16_float if half_gradients and ssim_window == 3 else spy.Format.rgba32_float,
+            "dL_dC", **atlas),
         batch_target=allocator.tex(
             spy.Format.rgba8_unorm, "batch_target",
             spy.TextureUsage.unordered_access | spy.TextureUsage.copy_destination,
@@ -788,6 +791,7 @@ class _AllocationCounter:
     def tex(self, fmt, label, usage=None, *, views=1):
         self.total += self.pixels * views * {
             spy.Format.rgba32_float: 16,
+            spy.Format.rgba16_float: 8,
             spy.Format.rgba8_unorm: 4,
             spy.Format.r32_uint: 4,
         }[fmt]

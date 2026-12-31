@@ -65,6 +65,15 @@ float _principal_eigenvalue(float3 s)
     return mid + disc;
 }
 
+// Fused binning sets one bit per splat with a nonempty tile footprint.
+bool touchesTiles(StructuredBuffer<uint> visibility, uint gid, uint view, uint views, uint capacity)
+{
+    // A zero-initialized view count is the legacy single-camera dispatch.
+    if (views <= 1u) return visibility[gid] != 0u;
+    uint word = view * ((capacity + 31u) / 32u) + (gid >> 5u);
+    return ((visibility[word] >> (gid & 31u)) & 1u) != 0u;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void scoreStructureAware(
@@ -82,6 +91,8 @@ void scoreStructureAware(
     // Count of views in which this gaussian was on-screen / valid.
     RWStructuredBuffer<uint> eta_n_total,
     uniform uint use_seed_aos,
+    uniform uint view,
+    uniform uint views,
     uniform float opacity_threshold,  // SADGS active-visibility test: sigmoid(opacity) > this (0.05)
     uniform float per_view_grad_thresh,
     uniform float eta_high_threshold,
@@ -93,18 +104,19 @@ void scoreStructureAware(
     if (gaussian_idx >= max_splats) return;
     if (gaussian_idx >= num_gaussians_counter[0]) return;
 
-    if (tile_count_per_gaussian[gaussian_idx] == 0u) return;
+    if (!touchesTiles(tile_count_per_gaussian, gaussian_idx, view, views, max_splats)) return;
 
     Gaussian3D g = gaussians[gaussian_idx];
     if (1.0 / (1.0 + exp(-g.opacity)) <= opacity_threshold) return;
 
-    CameraData cam = camera[0];
+    CameraData cam = camera[view];
     float2 frame_dim = cam.image_size;
 
     if (per_view_grad_thresh > 0.0)
     {
-        float raw_x = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 9u] : fromFixed(grad_2d_x_iter[gaussian_idx]);
-        float raw_y = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 10u] : fromFixed(grad_2d_y_iter[gaussian_idx]);
+        uint base = (view * max_splats + gaussian_idx) * SEED_AOS_STRIDE;
+        float raw_x = (use_seed_aos != 0u) ? seed_aos[base + 9u] : fromFixed(grad_2d_x_iter[gaussian_idx]);
+        float raw_y = (use_seed_aos != 0u) ? seed_aos[base + 10u] : fromFixed(grad_2d_y_iter[gaussian_idx]);
         float gx = raw_x * (frame_dim.x * 0.5);
         float gy = raw_y * (frame_dim.y * 0.5);
         if (sqrt(gx * gx + gy * gy) < per_view_grad_thresh) return;
@@ -201,7 +213,7 @@ void clearStructureScores(
     eta_n_total[i] = 0u;
 }
 
-float3 _sample_lossgrad_bilinear(RWTexture2D<float4> tex, float2 p, uint2 dim)
+float3 _sample_lossgrad_bilinear(RWTexture2D<float4> tex, float2 p, uint2 dim, uint row_offset)
 {
     float2 pf = floor(p);
     int2 i0 = int2(pf);
@@ -220,7 +232,7 @@ float3 _sample_lossgrad_bilinear(RWTexture2D<float4> tex, float2 p, uint2 dim)
             if (tx < 0 || tx >= W || ty < 0 || ty >= H) continue;
             float wx = (dx == 0) ? (1.0 - f.x) : f.x;
             float wy = (dy == 0) ? (1.0 - f.y) : f.y;
-            acc += (wx * wy) * abs(tex[int2(tx, ty)].xyz);
+            acc += (wx * wy) * abs(tex[uint2(tx, ty + int(row_offset))].xyz);
         }
     }
     return acc;
@@ -275,6 +287,8 @@ void scoreStructureAwareProbes(
     RWStructuredBuffer<uint> probe_seen_high,
     RWStructuredBuffer<float> probe_lossgrad,
     uniform uint use_seed_aos,
+    uniform uint view,
+    uniform uint views,
     uniform float opacity_threshold,
     uniform float per_view_grad_thresh,
     uniform float eta_high_threshold,
@@ -286,18 +300,19 @@ void scoreStructureAwareProbes(
     uint gaussian_idx = dtid.x;
     if (gaussian_idx >= max_splats) return;
     if (gaussian_idx >= num_gaussians_counter[0]) return;
-    if (tile_count_per_gaussian[gaussian_idx] == 0u) return;
+    if (!touchesTiles(tile_count_per_gaussian, gaussian_idx, view, views, max_splats)) return;
 
     Gaussian3D g = gaussians[gaussian_idx];
     if (1.0 / (1.0 + exp(-g.opacity)) <= opacity_threshold) return;
 
-    CameraData cam = camera[0];
+    CameraData cam = camera[view];
     float2 frame_dim = cam.image_size;
 
     if (per_view_grad_thresh > 0.0)
     {
-        float raw_x = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 9u] : fromFixed(grad_2d_x_iter[gaussian_idx]);
-        float raw_y = (use_seed_aos != 0u) ? seed_aos[gaussian_idx * 12u + 10u] : fromFixed(grad_2d_y_iter[gaussian_idx]);
+        uint base = (view * max_splats + gaussian_idx) * SEED_AOS_STRIDE;
+        float raw_x = (use_seed_aos != 0u) ? seed_aos[base + 9u] : fromFixed(grad_2d_x_iter[gaussian_idx]);
+        float raw_y = (use_seed_aos != 0u) ? seed_aos[base + 10u] : fromFixed(grad_2d_y_iter[gaussian_idx]);
         float gx = raw_x * (frame_dim.x * 0.5);
         float gy = raw_y * (frame_dim.y * 0.5);
         if (sqrt(gx * gx + gy * gy) < per_view_grad_thresh) return;
@@ -358,6 +373,7 @@ void scoreStructureAwareProbes(
     if (slot >= max_splats) return;
 
     uint2 frame_dim_u = uint2(frame_dim);
+    uint row_offset = (max(views, 1u) - 1u - view) * frame_dim_u.y;
     uint base = slot * PROBE_CELLS;
 
     // Basis vectors of W * R * diag(scale) in view space.
@@ -391,7 +407,7 @@ void scoreStructureAwareProbes(
                 float plz = pA[0][2] * pA[0][2] + pA[1][2] * pA[1][2] + COV_DILATION;
                 float p_eta = sqrt(max(plx, max(ply, plz))) * p_inv_lmin;
 
-                float3 lg = _sample_lossgrad_bilinear(dL_dC_texture, p_px, frame_dim_u);
+                float3 lg = _sample_lossgrad_bilinear(dL_dC_texture, p_px, frame_dim_u, row_offset);
                 float gmag = lg.x + lg.y + lg.z;
 
                 uint id = uint((gx + 1) * 9 + (gy + 1) * 3 + (gz + 1));

@@ -690,7 +690,24 @@ void fusedBackwardStepAdamSH(
 // visibility mask (plane [9]), and float32 geometry grads (planes [10..20]) from batch_scratch,
 // plus last view's seed_aos directly. The batched path reads every seed slice directly.
 // Both update features_rest and adam_rest once per batch.
-void batchAdam<let DIRECT_SEEDS : bool>(
+// The split path saves views 0 and 1 in scratch. View 2 is always the
+// first local color in the second pair. Keep every register index static.
+float3 batchColor<let DIRECT_SEEDS : bool>(
+    uint gid, uint capacity, uint prior_views, uint v, float3 previous_colors[3],
+    RWStructuredBuffer<uint> batch_scratch)
+{
+    if (DIRECT_SEEDS)
+    {
+        if (prior_views == 0u) return previous_colors[min(v, 2u)];
+        if (v == 2u) return previous_colors[0];
+    }
+    uint cp = 3u * v * capacity + gid;
+    return float3(asfloat(batch_scratch[cp]),
+                  asfloat(batch_scratch[cp + capacity]),
+                  asfloat(batch_scratch[cp + 2u * capacity]));
+}
+
+void batchAdam<let SEED_VIEWS : uint, let STORE_PAIR : bool>(
     uint3 dtid,
     RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
@@ -723,13 +740,17 @@ void batchAdam<let DIRECT_SEEDS : bool>(
     bool loaded = false;
     uint vmask = 0u;
     float3 previous_colors[3] = {float3(0.0), float3(0.0), float3(0.0)};
+    const bool DIRECT_SEEDS = SEED_VIEWS != 0u;
+    uint prior_views = SEED_VIEWS == 2u && prev_views == 3u ? 2u : 0u;
+    if (!DIRECT_SEEDS || prior_views != 0u)
+        vmask = batch_scratch[9u * cfg.max_splats + gid];
     if (DIRECT_SEEDS)
     {
         // Each view owns a whole seed slice. Consume it once, including auxiliary
         // tracking, so the next batch can reuse the slices without clearing them.
         uint words = (cfg.max_splats + 31u) / 32u;
         [ForceUnroll]
-        for (uint v = 0u; v < 4u; ++v)
+        for (uint v = 0u; v < SEED_VIEWS; ++v)
         {
             if (v > prev_views) continue;
             uint word = active_bits[v * words + (gid >> 5u)];
@@ -748,7 +769,7 @@ void batchAdam<let DIRECT_SEEDS : bool>(
                 grads.log_scale += partial.log_scale;
                 grads.rot += partial.rot;
                 grads.opacity += partial.opacity;
-                if (v == prev_views)
+                if (!STORE_PAIR && v + prior_views == prev_views)
                 {
                     g_color = color;
                     any_color = has_color;
@@ -756,16 +777,47 @@ void batchAdam<let DIRECT_SEEDS : bool>(
                 else if (v < 3u && has_color)
                 {
                     previous_colors[v] = color;
-                    vmask |= 1u << v;
+                    vmask |= 1u << (v + prior_views);
                 }
             }
         }
-        if (!loaded && cfg.sparse_adam != 0u) return;
+        if (STORE_PAIR)
+        {
+            // Stash the first pair before binning overwrites its two seed slices.
+            // A zero mask invalidates stale planes from a previous batch.
+            if (loaded) vmask |= 0x10u;
+            batch_scratch[9u * cfg.max_splats + gid] = vmask;
+            [ForceUnroll]
+            for (uint v = 0u; v < 2u; ++v)
+            {
+                if ((vmask & (1u << v)) == 0u) continue;
+                uint cp = 3u * v * cfg.max_splats + gid;
+                batch_scratch[cp] = asuint(previous_colors[v].x);
+                batch_scratch[cp + cfg.max_splats] = asuint(previous_colors[v].y);
+                batch_scratch[cp + 2u * cfg.max_splats] = asuint(previous_colors[v].z);
+            }
+            if (loaded)
+            {
+                uint gp = 10u * cfg.max_splats + gid;
+                batch_scratch[gp + 0u * cfg.max_splats] = asuint(grads.mean.x);
+                batch_scratch[gp + 1u * cfg.max_splats] = asuint(grads.mean.y);
+                batch_scratch[gp + 2u * cfg.max_splats] = asuint(grads.mean.z);
+                batch_scratch[gp + 3u * cfg.max_splats] = asuint(grads.log_scale.x);
+                batch_scratch[gp + 4u * cfg.max_splats] = asuint(grads.log_scale.y);
+                batch_scratch[gp + 5u * cfg.max_splats] = asuint(grads.log_scale.z);
+                batch_scratch[gp + 6u * cfg.max_splats] = asuint(grads.rot.x);
+                batch_scratch[gp + 7u * cfg.max_splats] = asuint(grads.rot.y);
+                batch_scratch[gp + 8u * cfg.max_splats] = asuint(grads.rot.z);
+                batch_scratch[gp + 9u * cfg.max_splats] = asuint(grads.rot.w);
+                batch_scratch[gp + 10u * cfg.max_splats] = asuint(grads.opacity);
+            }
+            return;
+        }
+        if (!loaded && cfg.sparse_adam != 0u && vmask == 0u) return;
         if (!loaded) g = gaussians[gid];
     }
     else
     {
-        vmask = batch_scratch[9u * cfg.max_splats + gid];
         bool cur_active = (cluster_visible[gid / CLUSTER_SIZE] != 0u)
             && (cfg.use_active_bits == 0u || ((active_bits[gid >> 5u] >> (gid & 31u)) & 1u) != 0u);
         if (cfg.sparse_adam != 0u && vmask == 0u && !cur_active) return;
@@ -782,25 +834,24 @@ void batchAdam<let DIRECT_SEEDS : bool>(
         }
         if (!loaded)
             g = gaussians[gid];
-
-        if ((vmask & 0x70u) != 0u)
-        {
-            uint gp = 10u * cfg.max_splats + gid;
-            grads.mean += float3(
-                asfloat(batch_scratch[gp + 0u * cfg.max_splats]),
-                asfloat(batch_scratch[gp + 1u * cfg.max_splats]),
-                asfloat(batch_scratch[gp + 2u * cfg.max_splats]));
-            grads.log_scale += float3(
-                asfloat(batch_scratch[gp + 3u * cfg.max_splats]),
-                asfloat(batch_scratch[gp + 4u * cfg.max_splats]),
-                asfloat(batch_scratch[gp + 5u * cfg.max_splats]));
-            grads.rot += float4(
-                asfloat(batch_scratch[gp + 6u * cfg.max_splats]),
-                asfloat(batch_scratch[gp + 7u * cfg.max_splats]),
-                asfloat(batch_scratch[gp + 8u * cfg.max_splats]),
-                asfloat(batch_scratch[gp + 9u * cfg.max_splats]));
-            grads.opacity += asfloat(batch_scratch[gp + 10u * cfg.max_splats]);
-        }
+    }
+    if ((vmask & 0x70u) != 0u)
+    {
+        uint gp = 10u * cfg.max_splats + gid;
+        grads.mean += float3(
+            asfloat(batch_scratch[gp + 0u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 1u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 2u * cfg.max_splats]));
+        grads.log_scale += float3(
+            asfloat(batch_scratch[gp + 3u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 4u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 5u * cfg.max_splats]));
+        grads.rot += float4(
+            asfloat(batch_scratch[gp + 6u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 7u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 8u * cfg.max_splats]),
+            asfloat(batch_scratch[gp + 9u * cfg.max_splats]));
+        grads.opacity += asfloat(batch_scratch[gp + 10u * cfg.max_splats]);
     }
 
     uint color_mask = (vmask & 0x7u) | (any_color ? (1u << prev_views) : 0u);
@@ -834,15 +885,12 @@ void batchAdam<let DIRECT_SEEDS : bool>(
                 if (v == prev_views)
                 {
                     gc_v = g_color;
-                    cam_v = cameraCenterWorld(camera[DIRECT_SEEDS ? prev_views : 0u].view_matrix);
+                    cam_v = cameraCenterWorld(camera[DIRECT_SEEDS ? prev_views - prior_views : 0u].view_matrix);
                 }
                 else
                 {
-                    uint cp = (v * 3u) * cfg.max_splats + gid;
-                    gc_v = DIRECT_SEEDS ? previous_colors[min(v, 2u)] : float3(
-                        asfloat(batch_scratch[cp]),
-                        asfloat(batch_scratch[cp + cfg.max_splats]),
-                        asfloat(batch_scratch[cp + 2u * cfg.max_splats]));
+                    gc_v = batchColor<DIRECT_SEEDS>(
+                        gid, cfg.max_splats, prior_views, v, previous_colors, batch_scratch);
                     cam_v = (v == 0u) ? cam_center_0.xyz
                           : (v == 1u) ? cam_center_1.xyz : cam_center_2.xyz;
                 }
@@ -886,11 +934,8 @@ void batchAdam<let DIRECT_SEEDS : bool>(
                     gc_v = g_color;
                 else
                 {
-                    uint cp = (v * 3u) * cfg.max_splats + gid;
-                    gc_v = DIRECT_SEEDS ? previous_colors[min(v, 2u)] : float3(
-                        asfloat(batch_scratch[cp]),
-                        asfloat(batch_scratch[cp + cfg.max_splats]),
-                        asfloat(batch_scratch[cp + 2u * cfg.max_splats]));
+                    gc_v = batchColor<DIRECT_SEEDS>(
+                        gid, cfg.max_splats, prior_views, v, previous_colors, batch_scratch);
                 }
                 g_color_sum += gc_v * cmask;
             }
@@ -918,7 +963,7 @@ void batchAdam<let DIRECT_SEEDS : bool>(
     finishAdamMain(gid, g, grads, g_color, live, gaussians, adam_state, cfg);
 }
 
-#define BATCH_ADAM_ENTRY(NAME, DIRECT)                                                                          \
+#define BATCH_ADAM_ENTRY(NAME, SEEDS, STORE)                                                                    \
 [shader("compute")]                                                                                             \
 [numthreads(256, 1, 1)]                                                                                         \
 void NAME(                                                                                                      \
@@ -943,11 +988,13 @@ void NAME(                                                                      
     uniform float4 cam_center_2,                                                                                \
     uniform uint prev_views)                                                                                    \
 {                                                                                                               \
-    batchAdam<DIRECT>(                                                                                          \
+    batchAdam<SEEDS, STORE>(                                                                                    \
         dtid, gaussians, adam_state, features_rest, adam_rest, num_gaussians_counter,                           \
         camera, seed_aos, filter_3D, grad_mean_2d_mag_accum, visibility_count_accum, blend_weight_accum,        \
         batch_scratch, cluster_visible, active_bits, cfg, cam_center_0, cam_center_1, cam_center_2, prev_views);\
 }
 
-BATCH_ADAM_ENTRY(fusedBatchStepAdamSH, false)
-BATCH_ADAM_ENTRY(directBatchStepAdamSH, true)
+BATCH_ADAM_ENTRY(fusedBatchStepAdamSH, 0u, false)
+BATCH_ADAM_ENTRY(directBatchStepAdamSH, 4u, false)
+BATCH_ADAM_ENTRY(pairBatchStepAdamSH, 2u, false)
+BATCH_ADAM_ENTRY(deferPairSH, 2u, true)

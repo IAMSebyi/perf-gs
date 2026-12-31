@@ -2,7 +2,7 @@
 
 // Fast tile-binned forward rasterizer with groupshared cooperative splat loading.
 // Specialized for hardness == 1 (alpha-over) and SPLAT_KERNEL == 0 (Gaussian):
-//   - One warp owns an 8x8 tile, two warps share a 16x8 tile.
+//   - One warp owns an 8x8 tile, one vertical pixel pair per lane.
 //   - Warps cooperatively load 32-splat buckets into groupshared (32 B/splat), eliminating
 //     redundant random global BlendData gathers.
 //   - Evaluates coverage via conic_log2 FMA forward differences + exp2, with warp-wide skips
@@ -87,7 +87,7 @@ void forwardRasterizeFast(
     bool active[FWD_PIXELS_PER_LANE];
     bool lane_active = false;
 
-    [unroll]
+    [ForceUnroll]
     for (uint r = 0u; r < FWD_PIXELS_PER_LANE; ++r)
     {
         uint py = tile_origin_y + row_base + r;
@@ -113,7 +113,7 @@ void forwardRasterizeFast(
         if (do_bucket)
         {
             // Write checkpoints for all pixels still active entering this bucket (matches blendForward).
-            [unroll]
+            [ForceUnroll]
             for (uint r = 0u; r < FWD_PIXELS_PER_LANE; ++r)
             {
                 if (active[r])
@@ -124,6 +124,9 @@ void forwardRasterizeFast(
                 }
             }
         }
+#ifdef HALF2_FWD
+        bool bright = false;
+#endif
         if (lane < b_count)
         {
             uint g_idx = sorted_gaussian_ids[t_start + bucket_begin + lane];
@@ -140,6 +143,11 @@ void forwardRasterizeFast(
             fs.rg = packHalf2(bd.color.x, bd.color.y);
             fs.b_pad = packHalf2(bd.color.z, 0.0);
 #endif
+#ifdef HALF2_FWD
+            // Detect unusually bright SH values while staging the bucket.
+            float2 rg = unpackHalf2(fs.rg);
+            bright = any(abs(rg) > 511.0) || abs(unpackHalf2(fs.b_pad).x) > 511.0;
+#endif
             gs_fwd[tile_slot][lane] = fs;
         }
         if (WaveGetLaneIndex() == 0u)
@@ -151,6 +159,15 @@ void forwardRasterizeFast(
 
         if (do_bucket)
         {
+#ifdef HALF2_FWD
+            bool wide_color = WaveActiveAnyTrue(bright);
+            float weight_scale = wide_color ? 1.0 : T_HALF_SCALE;
+            float color_scale = wide_color ? 1.0 : BW_UNSCALE;
+            // Interleaving two half2 sums shortens each dependency chain and
+            // limits rounding before the FP32 checkpoint at the next bucket.
+            half2 red = half2(0.0), green = half2(0.0), blue = half2(0.0);
+            half2 red_odd = half2(0.0), green_odd = half2(0.0), blue_odd = half2(0.0);
+#endif
             for (uint s = 0u; s < b_count; ++s)
             {
                 ForwardSlot fs = gs_fwd[tile_slot][s];
@@ -166,7 +183,7 @@ void forwardRasterizeFast(
 
                 float pow_p[FWD_PIXELS_PER_LANE];
                 bool any_hit = false;
-                [unroll]
+                [ForceUnroll]
                 for (uint r = 0u; r < FWD_PIXELS_PER_LANE; ++r)
                 {
                     pow_p[r] = power_cur;
@@ -184,11 +201,41 @@ void forwardRasterizeFast(
                 uint local_index = bucket_begin + s;
 
                 bool new_lane_active = false;
-                [unroll]
+                [ForceUnroll]
                 for (uint p = 0u; p < FWD_PAIRS_PER_LANE; ++p)
                 {
                     uint r0 = p * 2u;
                     uint r1 = r0 + 1u;
+#ifdef HALF2_FWD
+                    // Keep the coverage and transmittance in FP32 for the backward replay.
+                    float2 power = float2(pow_p[r0], pow_p[r1]);
+                    float2 alpha = min(exp2(min(power, 0.0)), ALPHA_MAX);
+                    bool hit0 = active[r0] && power.x >= MIN_ALPHA_LOG2 && alpha.x >= FWD_ALPHA_MIN;
+                    bool hit1 = active[r1] && power.y >= MIN_ALPHA_LOG2 && alpha.y >= FWD_ALPHA_MIN;
+                    alpha = float2(hit0 ? alpha.x : 0.0, hit1 ? alpha.y : 0.0);
+                    float2 trans = float2(T[r0], T[r1]);
+                    float2 w = alpha * trans;
+                    half2 weight = half2(w * weight_scale);
+                    if ((s & 1u) == 0u)
+                    {
+                        red += weight * half(col_rgb.x);
+                        green += weight * half(col_rgb.y);
+                        blue += weight * half(col_rgb.z);
+                    }
+                    else
+                    {
+                        red_odd += weight * half(col_rgb.x);
+                        green_odd += weight * half(col_rgb.y);
+                        blue_odd += weight * half(col_rgb.z);
+                    }
+                    trans *= 1.0 - alpha;
+                    T[r0] = trans.x;
+                    T[r1] = trans.y;
+                    processed[r0] = hit0 ? local_index + 1u : processed[r0];
+                    processed[r1] = hit1 ? local_index + 1u : processed[r1];
+                    active[r0] = active[r0] && trans.x >= FWD_T_EARLY_BREAK;
+                    active[r1] = active[r1] && trans.y >= FWD_T_EARLY_BREAK;
+#else
                     if (active[r0] && pow_p[r0] >= MIN_ALPHA_LOG2)
                     {
                         float alpha = (pow_p[r0] >= MAX_ALPHA_LOG2)
@@ -215,6 +262,7 @@ void forwardRasterizeFast(
                             active[r1] = (T[r1] >= FWD_T_EARLY_BREAK);
                         }
                     }
+#endif
                     new_lane_active = new_lane_active || active[r0] || active[r1];
                 }
                 lane_active = new_lane_active;
@@ -224,6 +272,12 @@ void forwardRasterizeFast(
                     break;
                 }
             }
+#ifdef HALF2_FWD
+            C[0] += float3(red.x, green.x, blue.x) * color_scale;
+            C[1] += float3(red.y, green.y, blue.y) * color_scale;
+            C[0] += float3(red_odd.x, green_odd.x, blue_odd.x) * color_scale;
+            C[1] += float3(red_odd.y, green_odd.y, blue_odd.y) * color_scale;
+#endif
         }
         GroupMemoryBarrierWithGroupSync();
         ++b;
@@ -231,7 +285,7 @@ void forwardRasterizeFast(
 
     if (!tile_valid) return;
 
-    [unroll]
+    [ForceUnroll]
     for (uint r = 0u; r < FWD_PIXELS_PER_LANE; ++r)
     {
         if (!valid[r]) continue;

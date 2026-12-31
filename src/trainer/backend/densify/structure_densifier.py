@@ -113,7 +113,7 @@ class StructureDensifier(Densifier):
                           eta_high_threshold: float = 1.0,
                           eta_low_threshold: float = 0.1,
                           probe_radius: float = 1.0,
-                          use_seed_aos: bool = False) -> None:
+                          use_seed_aos: bool = False, view: int = 0, views: int = 1) -> None:
         """Fold this view's eta sample into the accumulators.
 
         Must run after the backward and before the statistics accumulation clears the screen
@@ -125,6 +125,11 @@ class StructureDensifier(Densifier):
             else self._raster_resources.depth_count.storage
         )
         use_aos_flag = 1 if (use_seed_aos and self._gradient_resources.seed_aos is not None) else 0
+        raster = self._raster_resources
+        if not 0 <= view < views <= raster.batch_views or (views > 1 and not use_aos_flag):
+            raise ValueError("Invalid structure score view or seed layout")
+        visibility = raster.tile_count_by_depth if views > 1 else raster.tile_count_per_gaussian
+        bindings = dict(tile_count_per_gaussian=visibility.storage, view=view, views=views)
         if self._has_probes and loss_gradient is not None:
             s = self._split_resources
             self._dispatch(self._probe_k.score_probes, "score_structure_aware_probes",
@@ -134,7 +139,7 @@ class StructureDensifier(Densifier):
                 camera=camera,
                 structure_tensor=structure_tensor,
                 dL_dC_texture=loss_gradient,
-                tile_count_per_gaussian=self._raster_resources.tile_count_per_gaussian.storage,
+                **bindings,
                 grad_2d_x_iter=self._gradient_resources.screen_x.storage,
                 grad_2d_y_iter=self._gradient_resources.screen_y.storage,
                 seed_aos=seed_aos_buf,
@@ -157,7 +162,7 @@ class StructureDensifier(Densifier):
             num_gaussians_counter=self._primitive.active_count.storage,
             camera=camera,
             structure_tensor=structure_tensor,
-            tile_count_per_gaussian=self._raster_resources.tile_count_per_gaussian.storage,
+            **bindings,
             grad_2d_x_iter=self._gradient_resources.screen_x.storage,
             grad_2d_y_iter=self._gradient_resources.screen_y.storage,
             seed_aos=seed_aos_buf,
