@@ -1,0 +1,14 @@
+shaders/rasterize/tile_binned/backward_coop.slang
+  h_af746f1f05a814 4-9,20-21,39,204-206,219,287-289,327-342,356-357
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a56ea0415a2e01f5fa7f90bd81ab7afdc80df798",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
