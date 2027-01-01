@@ -1,0 +1,26 @@
+shaders/densify/decide_actions_structure.slang
+  h_af746f1f05a814 202-216
+shaders/densify/score_structure_aware.slang
+  h_af746f1f05a814 59,139-140,254,334-335,371,380-381
+shaders/mip/compute_3d_filter.slang
+  h_af746f1f05a814 85-87,89-94,100
+shaders/optimizers/fused_backward_adam.slang
+  h_af746f1f05a814 346,348-378,380-381,390,392-421,423-424
+shaders/primitives/gaussian/sh.slang
+  h_af746f1f05a814 191,193-223,225-226
+src/trainer/backend/densify/structure_densifier.py
+  h_af746f1f05a814 84-90,149,174
+tests/test_structure_densify.py
+  h_af746f1f05a814 906-912,917
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9ce6178d1602f32298db991745b90d57ad7be20f",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
