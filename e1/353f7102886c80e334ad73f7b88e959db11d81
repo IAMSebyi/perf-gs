@@ -1,0 +1,32 @@
+shaders/densify/copy_active.slang
+  h_af746f1f05a814 9-10,27-56,60-61,69-90,92-103
+shaders/densify/morton_sort.slang
+  h_af746f1f05a814 108-156,282-354
+src/trainer/backend/densify/densifier.py
+  h_af746f1f05a814 57,65,178-189
+src/trainer/backend/densify/morton.py
+  h_af746f1f05a814 44-45,47,53,55,82,102-122,124-131,133-163,165,168-169,171-179,181-182,185,187,194-206,214
+src/trainer/backend/densify/simple_densifier.py
+  h_af746f1f05a814 28,74,85,96
+src/trainer/backend/memory/arena.py
+  h_af746f1f05a814 19-20,22,54,56-76
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 383-386,391,399
+tests/test_active_copy.py
+  h_af746f1f05a814 18-19,21-22,38,48-62,75,85,93,102,104-105
+tests/test_morton_sort.py
+  h_af746f1f05a814 151-268
+tests/test_sh_scratch.py
+  h_af746f1f05a814 111-112,115,117,123-124
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e1353f7102886c80e334ad73f7b88e959db11d81",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
