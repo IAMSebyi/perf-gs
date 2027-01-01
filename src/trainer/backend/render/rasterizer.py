@@ -65,6 +65,12 @@ class Rasterizer(ComputePass):
         "build_cluster_aabb": ("rasterize/cluster_cull.slang", "buildClusterAABB"),
         "cull_clusters_frustum": ("rasterize/cluster_cull.slang", "cullClustersFrustum"),
     }
+    LPT_KERNELS = {
+        "lpt_clear_hist": ("rasterize/tile_binned/lpt_tiles.slang", "clearTileHist32"),
+        "lpt_hist": ("rasterize/tile_binned/lpt_tiles.slang", "tileHist32"),
+        "lpt_scan_hist": ("rasterize/tile_binned/lpt_tiles.slang", "scanTileHist32"),
+        "lpt_scatter_order": ("rasterize/tile_binned/lpt_tiles.slang", "scatterTileOrder32"),
+    }
 
     def __init__(self, device: spy.Device, commands: CommandRecorder,
                  kernels: KernelLibrary, *, primitive: PrimitiveStorage,
@@ -79,6 +85,11 @@ class Rasterizer(ComputePass):
             extra.append({"prepare_batch_args": ("densify/densify_dispatch.slang", "prepareBatchBinArgs")})
         if config.cluster_cull:
             extra.append(self.CULL_KERNELS)
+        self._lpt_enabled = (
+            fast_forward and raster.tile_order is not None and raster.tile_hist is not None
+        )
+        if self._lpt_enabled:
+            extra.append(self.LPT_KERNELS)
         super().__init__(commands, kernels, extra_kernels=extra)
         self._primitive = primitive
         self.raster = raster
@@ -427,16 +438,37 @@ class Rasterizer(ComputePass):
 
         with self._marker_group("rasterize"):
             if self._fast_forward and contextual.hardness_value == 1.0:
+                if self._lpt_enabled:
+                    with self._marker_group("lpt_tile_schedule"):
+                        self._dispatch(k.lpt_clear_hist, "lpt_clear_hist",
+                            thread_count=[32, 1, 1],
+                            tile_hist=r.tile_hist.storage)
+                        self._dispatch(k.lpt_hist, "lpt_hist",
+                            thread_count=[num_tiles, 1, 1],
+                            bucket_count=r.bucket_count.storage,
+                            tile_hist=r.tile_hist.storage,
+                            num_tiles=num_tiles)
+                        self._dispatch(k.lpt_scan_hist, "lpt_scan_hist",
+                            thread_count=[32, 1, 1],
+                            tile_hist=r.tile_hist.storage)
+                        self._dispatch(k.lpt_scatter_order, "lpt_scatter_order",
+                            thread_count=[num_tiles, 1, 1],
+                            bucket_count=r.bucket_count.storage,
+                            tile_hist=r.tile_hist.storage,
+                            tile_order=r.tile_order.storage,
+                            num_tiles=num_tiles)
                 # One thread per vertical pixel pair, groupshared 32-splat buckets.
                 self._dispatch(k.forward_fast, "forward_fast",
                     thread_count=[num_tiles * RASTER_BUCKET_SIZE, 1, 1],
                     views=views,
+                    use_tile_order=1 if self._lpt_enabled else 0,
                     blend_data=r.blend_data.storage,
                     tile_start=r.tile_start.storage,
                     tile_end=r.tile_end.storage,
                     sorted_gaussian_ids=sorted_values.storage,
                     camera=camera_buffer,
                     bucket_offsets=r.bucket_offsets.storage,
+                    tile_order=(r.tile_order if r.tile_order is not None else r.bucket_count).storage,
                     raster_checkpoints=r.raster_checkpoints.storage,
                     output_image=r.output_image,
                     gaussian_count_per_pixel=r.gaussian_count_per_pixel)

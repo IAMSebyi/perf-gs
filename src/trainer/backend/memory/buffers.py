@@ -160,6 +160,8 @@ class RasterResources:
     cluster_visible: spy.NDBuffer
     cluster_aabb_min: spy.NDBuffer | None = None
     cluster_aabb_max: spy.NDBuffer | None = None
+    tile_order: spy.NDBuffer | None = None
+    tile_hist: spy.NDBuffer | None = None
     batch_views: int = 1
 
 
@@ -659,6 +661,8 @@ def allocate(
         cluster_aabb_min=allocator.typed_buffer("cluster_aabb_min", "float4", max_clusters),
         cluster_aabb_max=allocator.typed_buffer("cluster_aabb_max", "float4", max_clusters),
         cluster_visible=_all_clusters_visible(allocator, max_splats, batch_views),
+        tile_order=allocator.uint_buffer("tile_order", num_tiles) if fast_backward else None,
+        tile_hist=allocator.uint_buffer("tile_hist", 32) if fast_backward else None,
         batch_views=batch_views,
     )
 

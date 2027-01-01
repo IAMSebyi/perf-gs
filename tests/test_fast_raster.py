@@ -477,3 +477,56 @@ def test_stub_batch_requires_full_deferred_scratch(gpu_device):
             TrainingPipeline(gpu_device, 16, 16, max_splats=16, max_sort_pairs=1024, raster_config=config,
                              appearance_config=AppearanceConfig(sh_degree=degree),
                              batch_grad_accum=True, max_batch=batch)
+
+
+def test_lpt_tile_schedule_is_bit_exact() -> None:
+    dev = create_device(backend="vulkan", defines={"COMPOSITOR_HARDNESS_ONE": "1"})
+    if not (dev.has_feature(spy.Feature.atomic_float) and dev.has_feature(spy.Feature.half)):
+        return
+    width, height, count = 61, 45, 96
+    params, _, cam = _scene_and_camera(width, height, count)
+    ctx = IterationContextualVariables(hardness_value=1.0, sh_degree=0,
+                                       densification_variables=DensificationProperties())
+    p = TrainingPipeline(
+        dev, width, height, max_splats=128, max_sort_pairs=8192,
+        raster_config=RasterConfig(mip_enabled=False, fast_backward=True, fused_binning=True, cluster_cull=False),
+        loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0, l2_weight=2.0),
+        appearance_config=AppearanceConfig(sh_degree=0),
+        densify_mode=DensificationMode.NONE,
+    )
+    p.set_gaussians(*params)
+    r = p.rasterizer
+    with p.commands.recording("lpt_on"):
+        r.record(cam, ctx)
+    p.runtime.wait_for_idle()
+    bc = r.raster.bucket_count.to_numpy()
+    order = r.raster.tile_order.to_numpy()
+    assert len(order) == r.num_tiles
+    np.testing.assert_array_equal(np.sort(order), np.arange(r.num_tiles, dtype=np.uint32))
+    capped = np.minimum(31, bc[order])
+    assert np.all(capped[:-1] >= capped[1:])
+    nb = int(r.raster.bucket_offset_total.to_numpy()[0])
+    img_lpt = p.read_output_image().copy()
+    cnt_lpt = r.raster.gaussian_count_per_pixel.to_numpy()[:height, :width].copy()
+    cp_lpt = r.raster.raster_checkpoints.to_numpy()[:nb * 64].copy()
+
+    with p.commands.recording("lpt_off"):
+        r._dispatch(
+            r._k.forward_fast, "forward_fast",
+            thread_count=[r.num_tiles * 32, 1, 1],
+            views=1, use_tile_order=0,
+            blend_data=r.raster.blend_data.storage,
+            tile_start=r.raster.tile_start.storage,
+            tile_end=r.raster.tile_end.storage,
+            sorted_gaussian_ids=r.sorted_values.storage,
+            camera=r.camera_buffer,
+            bucket_offsets=r.raster.bucket_offsets.storage,
+            tile_order=r.raster.tile_order.storage,
+            raster_checkpoints=r.raster.raster_checkpoints.storage,
+            output_image=r.raster.output_image,
+            gaussian_count_per_pixel=r.raster.gaussian_count_per_pixel,
+        )
+    p.runtime.wait_for_idle()
+    np.testing.assert_array_equal(img_lpt, p.read_output_image())
+    np.testing.assert_array_equal(cnt_lpt, r.raster.gaussian_count_per_pixel.to_numpy()[:height, :width])
+    np.testing.assert_array_equal(cp_lpt, r.raster.raster_checkpoints.to_numpy()[:nb * 64])

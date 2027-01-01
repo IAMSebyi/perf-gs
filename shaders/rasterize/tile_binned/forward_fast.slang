@@ -46,10 +46,12 @@ void forwardRasterizeFast(
     StructuredBuffer<uint> sorted_gaussian_ids,
     StructuredBuffer<CameraData> camera,
     StructuredBuffer<uint> bucket_offsets,
+    StructuredBuffer<uint> tile_order,
     RWStructuredBuffer<uint2> raster_checkpoints,
     RWTexture2D<float4> output_image,
     RWTexture2D<uint> gaussian_count_per_pixel,
-    uniform uint views)
+    uniform uint views,
+    uniform uint use_tile_order)
 {
     uint lane = gtid.x % FWD_THREADS_PER_TILE;
     uint tile_slot = gtid.x / FWD_THREADS_PER_TILE;
@@ -59,8 +61,9 @@ void forwardRasterizeFast(
     uint2 num_tiles = (frame_dim_px + tile_dim - 1u) / tile_dim;
     uint total_tiles = num_tiles.x * num_tiles.y;
 
-    uint tile_idx = gid.x * FWD_TILES_PER_GROUP + tile_slot;
-    bool tile_valid = tile_idx < total_tiles * views;
+    uint slot_idx = gid.x * FWD_TILES_PER_GROUP + tile_slot;
+    bool tile_valid = slot_idx < total_tiles * views;
+    uint tile_idx = tile_valid ? ((use_tile_order != 0u) ? tile_order[slot_idx] : slot_idx) : 0u;
     uint view = tile_valid ? tile_idx / total_tiles : 0u;
 
     uint tile_x = tile_valid ? (tile_idx % num_tiles.x) : 0u;

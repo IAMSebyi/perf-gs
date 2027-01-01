@@ -490,6 +490,8 @@ class TrainingPipeline:
         rk = r._k
         selected.extend([rk.clear_textures, rk.bucket_count,
                          rk.forward_fast if r._fast_forward else rk.forward])
+        if r._lpt_enabled:
+            selected.extend([rk.lpt_clear_hist, rk.lpt_hist, rk.lpt_scan_hist, rk.lpt_scatter_order])
         if self._batch_views > 1:
             selected.append(rk.prepare_batch_args)
         if r.config.cluster_cull:
