@@ -105,6 +105,55 @@ void mortonEncode30(
     values[i] = i;
 }
 
+// Clamps post_count in place to max_splats before masked sort so RadixSort never
+// reads stale keys past the encoded prefix.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void clampSortCount(
+    RWStructuredBuffer<uint> count_buf,
+    uniform uint max_splats)
+{
+    if (count_buf[0] > max_splats)
+        count_buf[0] = max_splats;
+}
+
+// Fuses compaction with 30-bit Morton encoding: bit 30 separates live (0) from
+// pruned/tail (1) entries so one 31-bit radix sort compacts into Morton order.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void mortonEncode30Masked(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<Gaussian3D> gaussians,
+    StructuredBuffer<uint>       valid_mask,
+    StructuredBuffer<uint>       post_count_buf,
+    RWStructuredBuffer<uint>     live_count,
+    RWStructuredBuffer<uint>     keys_lo,
+    RWStructuredBuffer<uint>     values,
+    uniform float3 world_min,
+    uniform float3 inv_extent,
+    uniform uint   max_splats)
+{
+    uint i = dtid.x;
+    bool valid_idx = i < max_splats;
+    uint n = min(post_count_buf[0], max_splats);
+    bool alive = valid_idx && (i < n) && (valid_mask[i] != 0u);
+    if (valid_idx)
+    {
+        uint key = 0x7FFFFFFFu;
+        if (alive)
+        {
+            float3 t = saturate((gaussians[i].mean - world_min) * inv_extent);
+            uint3 q = uint3(t * 1023.0);
+            key = _spread10(q.x) | (_spread10(q.y) << 1) | (_spread10(q.z) << 2);
+        }
+        keys_lo[i] = key;
+        values[i] = i;
+    }
+    uint wave_live = WaveActiveCountBits(alive);
+    if (WaveIsFirstLane() && wave_live > 0u)
+        InterlockedAdd(live_count[0], wave_live);
+}
+
 // Single-output variants for the shared scratch arena, one resource at a time: out[i] = in[sorted_values[i]].
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -229,4 +278,77 @@ void mortonScatterProbeSlot(
     if (i >= max_splats) return;
     if (i >= count_buf[0]) return;
     probe_slot_out[i] = probe_slot_in[sorted_values[i]];
+}
+
+static const uint ACTION_KEEP = 0u;
+static const uint ACTION_CLONE = 2u;
+static const uint INVALID_PROBE_SLOT = 0xFFFFFFFFu;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void mortonScatterEtaMasked(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> action,
+    StructuredBuffer<uint> pre_count_buf,
+    StructuredBuffer<uint> eta_n_total_in,
+    StructuredBuffer<uint> eta_n_high_in,
+    StructuredBuffer<uint> eta_n_low_in,
+    StructuredBuffer<uint> eta_max_x_in,
+    StructuredBuffer<uint> eta_max_y_in,
+    StructuredBuffer<uint> eta_max_z_in,
+    StructuredBuffer<uint> sorted_values,
+    StructuredBuffer<uint> count_buf,
+    RWStructuredBuffer<uint> eta_n_total_out,
+    RWStructuredBuffer<uint> eta_n_high_out,
+    RWStructuredBuffer<uint> eta_n_low_out,
+    RWStructuredBuffer<uint> eta_max_x_out,
+    RWStructuredBuffer<uint> eta_max_y_out,
+    RWStructuredBuffer<uint> eta_max_z_out,
+    uniform uint max_splats)
+{
+    uint i = dtid.x;
+    if (i >= max_splats) return;
+    if (i >= count_buf[0]) return;
+    uint src = sorted_values[i];
+    bool carry = (src < pre_count_buf[0]) &&
+                 (action[src] == ACTION_KEEP || action[src] == ACTION_CLONE);
+    if (carry)
+    {
+        eta_n_total_out[i] = eta_n_total_in[src];
+        eta_n_high_out[i]  = eta_n_high_in[src];
+        eta_n_low_out[i]   = eta_n_low_in[src];
+        eta_max_x_out[i]   = eta_max_x_in[src];
+        eta_max_y_out[i]   = eta_max_y_in[src];
+        eta_max_z_out[i]   = eta_max_z_in[src];
+    }
+    else
+    {
+        eta_n_total_out[i] = 0u;
+        eta_n_high_out[i]  = 0u;
+        eta_n_low_out[i]   = 0u;
+        eta_max_x_out[i]   = 0u;
+        eta_max_y_out[i]   = 0u;
+        eta_max_z_out[i]   = 0u;
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void mortonScatterProbeSlotMasked(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> action,
+    StructuredBuffer<uint> pre_count_buf,
+    StructuredBuffer<uint> probe_slot_in,
+    StructuredBuffer<uint> sorted_values,
+    StructuredBuffer<uint> count_buf,
+    RWStructuredBuffer<uint> probe_slot_out,
+    uniform uint max_splats)
+{
+    uint i = dtid.x;
+    if (i >= max_splats) return;
+    if (i >= count_buf[0]) return;
+    uint src = sorted_values[i];
+    bool carry = (src < pre_count_buf[0]) &&
+                 (action[src] == ACTION_KEEP || action[src] == ACTION_CLONE);
+    probe_slot_out[i] = carry ? probe_slot_in[src] : INVALID_PROBE_SLOT;
 }

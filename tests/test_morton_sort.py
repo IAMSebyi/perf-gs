@@ -148,3 +148,121 @@ def test_morton_bounds_degenerate_axis() -> None:
     assert hi[0] - lo[0] > 0.0  # never collapses to a zero-width box
     assert np.isclose(lo[1], 1.0 - 0.2 * 2.0)
     assert np.isclose(hi[1], 3.0 + 0.2 * 2.0)
+
+
+def _spread10(v: np.ndarray) -> np.ndarray:
+    x = v.astype(np.uint32) & 0x3FF
+    x = (x | (x << 16)) & 0x030000FF
+    x = (x | (x << 8)) & 0x0300F00F
+    x = (x | (x << 4)) & 0x030C30C3
+    x = (x | (x << 2)) & 0x09249249
+    return x
+
+
+def _cpu_morton30(means: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    t = np.clip((means - lo) / np.maximum(hi - lo, 1e-6), 0.0, 1.0)
+    q = (t * 1023.0).astype(np.uint32)
+    return _spread10(q[:, 0]) | (_spread10(q[:, 1]) << 1) | (_spread10(q[:, 2]) << 2)
+
+
+def test_morton_compact_fuses_mask_and_eta_carry(gpu_device) -> None:
+    rng = np.random.default_rng(99)
+    max_splats, pre_n, post_n = 70, 37, 45
+    pipeline = _setup(gpu_device, max_splats=max_splats)
+    means = rng.uniform(-5.0, 5.0, size=(post_n, 3)).astype(np.float32)
+    sh0 = np.zeros((post_n, 3), dtype=np.float32)
+    sh0[:, 0] = np.arange(post_n, dtype=np.float32)
+    pipeline.set_primitive_from_numpy(
+        means=means,
+        log_scales=np.full((post_n, 3), -2.0, dtype=np.float32),
+        rot_quats=np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (post_n, 1)),
+        opacities=np.zeros(post_n, dtype=np.float32),
+        color_logits=sh0,
+    )
+    adam_data = np.zeros((max_splats, 28), dtype=np.float32)
+    adam_data[:post_n, 0] = np.arange(post_n, dtype=np.float32)
+    pipeline.buffers.adam.state.copy_from_numpy(adam_data.reshape(-1).view(np.uint8))
+
+    # Mix KEEP (0), SPLIT (1), CLONE (2), PRUNE (3) before pre_n; tail children [pre_n:post_n] survive with cleared eta.
+    actions = np.zeros(max_splats, dtype=np.uint32)
+    actions[:pre_n] = rng.choice([0, 1, 2, 3], size=pre_n)
+    valid = np.zeros(max_splats, dtype=np.uint32)
+    valid[:post_n] = 1
+    valid[:pre_n][actions[:pre_n] == 3] = 0
+    eta_sig = np.zeros(max_splats, dtype=np.uint32)
+    eta_sig[:post_n] = np.arange(1, post_n + 1, dtype=np.uint32) * 17
+
+    b = pipeline.buffers
+    b.densification.actions.copy_from_numpy(actions)
+    b.densification.valid_mask.copy_from_numpy(valid)
+    b.densification.pre_count.copy_from_numpy(np.array([pre_n], dtype=np.uint32))
+    b.densification.post_count.copy_from_numpy(np.array([post_n], dtype=np.uint32))
+    b.eta.n_total.copy_from_numpy(eta_sig)
+    for comp in b.eta.components.values():
+        comp.copy_from_numpy(eta_sig)
+
+    lo, hi = morton_bounds(means)
+    with pipeline.commands.recording("test_morton_compact"):
+        pipeline.morton.record_masked(
+            lo, hi, valid_mask=b.densification.valid_mask,
+            post_count=b.densification.post_count, pre_count=b.densification.pre_count,
+            action=b.densification.actions, carry_eta=True,
+        )
+    pipeline.device.wait_for_idle()
+
+    kept = np.flatnonzero(valid[:post_n])
+    live = len(kept)
+    assert int(b.primitive.active_count.to_numpy().view(np.uint32)[0]) == live
+    out = pipeline.primitives.read()
+    sorted_ids = out["sh0"][:live, 0].astype(np.int64)
+    np.testing.assert_array_equal(np.sort(sorted_ids), kept)
+    codes = _cpu_morton30(out["mean"][:live], lo, hi)
+    assert np.all(codes[1:] >= codes[:-1])
+    adam_out = np.frombuffer(b.adam.state.to_numpy().tobytes(), dtype=np.float32).reshape(-1, 28)
+    np.testing.assert_array_equal(adam_out[:live, 0].astype(np.int64), sorted_ids)
+    carry_expected = np.where(
+        (sorted_ids < pre_n) & ((actions[sorted_ids] == 0) | (actions[sorted_ids] == 2)),
+        eta_sig[sorted_ids], 0,
+    ).astype(np.uint32)
+    np.testing.assert_array_equal(b.eta.n_total.to_numpy().view(np.uint32)[:live], carry_expected)
+    for comp in b.eta.components.values():
+        np.testing.assert_array_equal(comp.to_numpy().view(np.uint32)[:live], carry_expected)
+
+
+def test_morton_compact_clamps_post_count_over_capacity(gpu_device) -> None:
+    """When split_and_clone pushes active_count past max_splats, sort must not read stale tail keys."""
+    rng = np.random.default_rng(7)
+    max_splats = 64
+    pipeline = _setup(gpu_device, max_splats=max_splats)
+    means = rng.uniform(-2.0, 2.0, size=(max_splats, 3)).astype(np.float32)
+    sh0 = np.zeros((max_splats, 3), dtype=np.float32)
+    sh0[:, 0] = np.arange(max_splats, dtype=np.float32)
+    pipeline.set_primitive_from_numpy(
+        means=means,
+        log_scales=np.full((max_splats, 3), -2.0, dtype=np.float32),
+        rot_quats=np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (max_splats, 1)),
+        opacities=np.zeros(max_splats, dtype=np.float32),
+        color_logits=sh0,
+    )
+    b = pipeline.buffers
+    # Seed zero keys and out-of-range values past max_splats (stale bin_fused tail).
+    stale_keys = np.zeros(pipeline.sort.resources.capacity, dtype=np.uint32)
+    stale_vals = np.full(pipeline.sort.resources.capacity, 99999, dtype=np.uint32)
+    pipeline.sort.resources.keys_lo.copy_from_numpy(stale_keys)
+    pipeline.sort.resources.values.copy_from_numpy(stale_vals)
+    valid = np.ones(max_splats, dtype=np.uint32)
+    valid[:10] = 0
+    b.densification.valid_mask.copy_from_numpy(valid)
+    b.densification.post_count.copy_from_numpy(np.array([max_splats + 25], dtype=np.uint32))
+    lo, hi = morton_bounds(means)
+    with pipeline.commands.recording("test_morton_clamp"):
+        pipeline.morton.record_masked(
+            lo, hi, valid_mask=b.densification.valid_mask,
+            post_count=b.densification.post_count,
+        )
+    pipeline.device.wait_for_idle()
+    live = int(b.primitive.active_count.to_numpy().view(np.uint32)[0])
+    assert live == max_splats - 10
+    assert int(b.densification.post_count.to_numpy().view(np.uint32)[0]) == max_splats
+    ids = pipeline.primitives.read()["sh0"][:live, 0].astype(np.int64)
+    np.testing.assert_array_equal(np.sort(ids), np.arange(10, max_splats))

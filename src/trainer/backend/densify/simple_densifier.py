@@ -25,6 +25,7 @@ class SimpleDensifier(Densifier):
         allow_scale_prune: bool = True,
         carry_eta: bool = False,
         min_blend_weight: float = 0.0,
+        morton_bounds=None,
     ) -> None:
         if carry_eta and self._eta is None:
             raise RuntimeError("carry_eta requires EtaResources")
@@ -70,7 +71,7 @@ class SimpleDensifier(Densifier):
                 "split_and_clone", r.dispatch_args, **split_kwargs)
             self._snapshot_count(primitive.active_count, r.post_count)
             self._build_prune_mask()
-            self._compact(carry_eta=carry_eta)
+            self._compact_or_morton(carry_eta=carry_eta, morton_bounds=morton_bounds)
 
     def run(
         self,
@@ -81,6 +82,7 @@ class SimpleDensifier(Densifier):
         allow_scale_prune: bool = True,
         carry_eta: bool = False,
         min_blend_weight: float = 0.0,
+        morton_bounds=None,
     ) -> dict:
         with self._commands.recording("densify_simple"):
             self.record(
@@ -91,5 +93,6 @@ class SimpleDensifier(Densifier):
                 allow_scale_prune=allow_scale_prune,
                 carry_eta=carry_eta,
                 min_blend_weight=min_blend_weight,
+                morton_bounds=morton_bounds,
             )
         return {"pre_count": None, "post_split_count": None, "final_count": None}

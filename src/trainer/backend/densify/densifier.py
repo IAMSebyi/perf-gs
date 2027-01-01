@@ -54,6 +54,7 @@ class Densifier(ComputePass):
         height: int,
         capacity: int,
         structure=None,
+        morton=None,
     ) -> None:
         super().__init__(commands, kernels)
         self._primitive = primitive
@@ -61,6 +62,7 @@ class Densifier(ComputePass):
         self._resources = resources
         self._eta = eta
         self._structure = structure
+        self._morton = morton
         self._sh = sh
         self._scan = scan
         self._arena = arena
@@ -173,3 +175,15 @@ class Densifier(ComputePass):
             self._commands.after_submit(self._eta.swap)
             if self._structure is not None and self._structure.probe_slot is not None:
                 self._commands.after_submit(self._structure.swap_probe_slots)
+
+    def _compact_or_morton(self, *, carry_eta: bool = False, morton_bounds=None) -> None:
+        if morton_bounds is not None and self._morton is not None:
+            r = self._resources
+            self._morton.record_masked(
+                morton_bounds[0], morton_bounds[1],
+                valid_mask=r.valid_mask, post_count=r.post_count,
+                pre_count=r.pre_count, action=r.actions,
+                carry_eta=carry_eta,
+            )
+            return
+        self._compact(carry_eta=carry_eta)

@@ -16,8 +16,10 @@ class ArenaCommitter(ComputePass):
     """Copies the live prefix of a staged scatter back, using the GPU-resident count."""
 
     KERNELS = {
-        "prepare_args": ("densify/copy_active.slang", "prepareActiveCopyArgs"),
+        "prepare_args": ("densify/copy_active.slang", "prepareActiveCopyArgs4"),
+        "prepare_args_soa": ("densify/copy_active.slang", "prepareActiveCopyArgsSoA"),
         "copy_records": ("densify/copy_active.slang", "copyActiveRecords"),
+        "copy_records_soa": ("densify/copy_active.slang", "copyActiveRecordsSoA"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary,
@@ -49,17 +51,29 @@ class ArenaCommitter(ComputePass):
         record_bytes, remainder = divmod(nbytes, self.capacity)
         if remainder or record_bytes % 4:
             raise ValueError("active copy requires whole uint-sized records")
+        record_words = record_bytes // 4
         with self._marker_group("arena_copy_back"):
-            self._dispatch(self._k.prepare_args, "active_copy_prepare_args",
-                thread_count=[1, 1, 1], count_buf=live_count.storage,
-                dispatch_args=self.arena.copy_dispatch_args.storage,
-                record_words=record_bytes // 4, max_splats=self.capacity)
-            self._dispatch_indirect(self._k.copy_records, "copy_active_records",
-                self.arena.copy_dispatch_args, source=self.arena.storage,
-                destination=dst.storage, count_buf=live_count.storage,
-                record_words=record_bytes // 4, soa=int(soa),
-                destination_word_offset=dst_offset_bytes // 4,
-                max_splats=self.capacity)
+            if soa:
+                self._dispatch(self._k.prepare_args_soa, "active_copy_prepare_args_soa",
+                    thread_count=[1, 1, 1], count_buf=live_count.storage,
+                    dispatch_args=self.arena.copy_dispatch_args.storage,
+                    plane_count=record_words, max_splats=self.capacity)
+                self._dispatch_indirect(self._k.copy_records_soa, "copy_active_records_soa",
+                    self.arena.copy_dispatch_args, source=self.arena.storage,
+                    destination=dst.storage, count_buf=live_count.storage,
+                    destination_word_offset=dst_offset_bytes // 4,
+                    max_splats=self.capacity)
+            else:
+                self._dispatch(self._k.prepare_args, "active_copy_prepare_args",
+                    thread_count=[1, 1, 1], count_buf=live_count.storage,
+                    dispatch_args=self.arena.copy_dispatch_args.storage,
+                    record_words=record_words, max_splats=self.capacity)
+                self._dispatch_indirect(self._k.copy_records, "copy_active_records",
+                    self.arena.copy_dispatch_args, source=self.arena.storage,
+                    destination=dst.storage, count_buf=live_count.storage,
+                    record_words=record_words,
+                    destination_word_offset=dst_offset_bytes // 4,
+                    max_splats=self.capacity)
 
     def reorder_planes(self, buffer: spy.NDBuffer, kernel, marker: str, plane_count: int,
                        live_count: spy.NDBuffer, **permutation) -> None:

@@ -41,13 +41,18 @@ class MortonReorder(ComputePass):
 
     KERNELS = {
         "snapshot_count": ("densify/densify_dispatch.slang", "snapshotCount"),
+        "clear_uint": ("optimizers/grad_utils.slang", "clearUintBuffer"),
+        "clamp_count": (_MORTON, "clampSortCount"),
         "encode30": (_MORTON, "mortonEncode30"),
+        "encode30_masked": (_MORTON, "mortonEncode30Masked"),
         "scatter_gaussian": (_MORTON, "mortonScatterGaussian"),
         "scatter_adam": (_MORTON, "mortonScatterAdam"),
         "scatter_features": (_MORTON, "mortonScatterFeatures"),
         "scatter_adam_rest": (_MORTON, "mortonScatterAdamRestPlanes"),
         "scatter_eta": (_MORTON, "mortonScatterEta"),
+        "scatter_eta_masked": (_MORTON, "mortonScatterEtaMasked"),
         "scatter_probe_slot": (_MORTON, "mortonScatterProbeSlot"),
+        "scatter_probe_slot_masked": (_MORTON, "mortonScatterProbeSlotMasked"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
@@ -74,7 +79,7 @@ class MortonReorder(ComputePass):
         world_max = np.asarray(world_max, dtype=np.float32).reshape(3)
         inv_extent = (1.0 / np.maximum(world_max - world_min, 1e-6)).astype(np.float32)
         k, capacity = self._k, self._capacity
-        primitive, adam, sh, arena = self._primitive, self._adam, self._sh, self._arena
+        primitive = self._primitive
         count = self._count
         pairs = self._sort.resources
 
@@ -94,46 +99,111 @@ class MortonReorder(ComputePass):
                 max_splats=capacity)
             _, _, order = self._sort.sort(count, key_bits=30)
 
-            self._dispatch(k.scatter_gaussian, "morton_scatter_gaussian",
+            self._scatter_sorted(order, count, carry_eta=carry_eta)
+
+    def record_masked(self, world_min, world_max, *, valid_mask: spy.NDBuffer,
+                      post_count: spy.NDBuffer, pre_count: spy.NDBuffer | None = None,
+                      action: spy.NDBuffer | None = None, carry_eta: bool = False) -> None:
+        """Compact surviving slots directly into Morton order with one sort and one scatter pass."""
+        if carry_eta and (self._eta is None or pre_count is None or action is None):
+            raise RuntimeError("carry_eta requires EtaResources, pre_count, and action")
+        world_min = np.asarray(world_min, dtype=np.float32).reshape(3)
+        world_max = np.asarray(world_max, dtype=np.float32).reshape(3)
+        inv_extent = (1.0 / np.maximum(world_max - world_min, 1e-6)).astype(np.float32)
+        k, capacity = self._k, self._capacity
+        count = self._count
+        pairs = self._sort.resources
+
+        with self._marker_group("morton_compact"):
+            self._dispatch(k.clamp_count, "morton_clamp_post_count",
+                thread_count=[1, 1, 1], count_buf=post_count.storage, max_splats=capacity)
+            self._dispatch(k.clear_uint, "morton_clear_live_count",
+                thread_count=[1, 1, 1], buffer=count.storage, count=1)
+            self._dispatch(k.encode30_masked, "morton_encode30_masked",
                 thread_count=[capacity, 1, 1],
-                gaussians_in=primitive.values.storage,
+                gaussians=self._primitive.values.storage,
+                valid_mask=valid_mask.storage,
+                post_count_buf=post_count.storage,
+                live_count=count.storage,
+                keys_lo=pairs.keys_lo.storage,
+                values=pairs.values.storage,
+                world_min=spy.math.float3(*world_min.tolist()),
+                inv_extent=spy.math.float3(*inv_extent.tolist()),
+                max_splats=capacity)
+            _, _, order = self._sort.sort(post_count, key_bits=31)
+            self._scatter_sorted(order, count, carry_eta=carry_eta,
+                                 pre_count=pre_count, action=action)
+            self._dispatch(k.snapshot_count, "morton_live_to_active",
+                thread_count=[1, 1, 1],
+                src=count.storage,
+                dst=self._primitive.active_count.storage)
+
+    def _scatter_sorted(self, order: spy.NDBuffer, count: spy.NDBuffer, *,
+                        carry_eta: bool = False, pre_count: spy.NDBuffer | None = None,
+                        action: spy.NDBuffer | None = None) -> None:
+        k, capacity = self._k, self._capacity
+        primitive, adam, sh, arena = self._primitive, self._adam, self._sh, self._arena
+        self._dispatch(k.scatter_gaussian, "morton_scatter_gaussian",
+            thread_count=[capacity, 1, 1],
+            gaussians_in=primitive.values.storage,
+            sorted_values=order.storage,
+            count_buf=count.storage,
+            gaussians_out=arena.storage,
+            max_splats=capacity)
+        arena.commit(primitive.values, count)
+        self._dispatch(k.scatter_adam, "morton_scatter_adam",
+            thread_count=[capacity, 1, 1],
+            adam_state_in=adam.state.storage,
+            sorted_values=order.storage,
+            count_buf=count.storage,
+            adam_state_out=arena.storage,
+            max_splats=capacity)
+        arena.commit(adam.state, count)
+        if sh is not None:
+            self._dispatch(k.scatter_features, "morton_scatter_features",
+                thread_count=[capacity, 1, 1],
+                features_rest_in=sh.features_rest.storage,
                 sorted_values=order.storage,
                 count_buf=count.storage,
-                gaussians_out=arena.storage,
+                features_rest_out=arena.storage,
+                rest_floats=sh.rest_floats,
                 max_splats=capacity)
-            arena.commit(primitive.values, count)
-            self._dispatch(k.scatter_adam, "morton_scatter_adam",
-                thread_count=[capacity, 1, 1],
-                adam_state_in=adam.state.storage,
-                sorted_values=order.storage,
-                count_buf=count.storage,
-                adam_state_out=arena.storage,
-                max_splats=capacity)
-            arena.commit(adam.state, count)
-            if sh is not None:
-                self._dispatch(k.scatter_features, "morton_scatter_features",
+            arena.commit(sh.features_rest, count)
+            arena.reorder_planes(
+                sh.adam_rest, k.scatter_adam_rest, "morton_scatter_adam_rest",
+                sh.moment_planes, count,
+                sorted_values=order.storage, count_buf=count.storage)
+        if carry_eta:
+            assert self._eta is not None
+            if action is not None and pre_count is not None:
+                self._dispatch(k.scatter_eta_masked, "morton_scatter_eta_masked",
                     thread_count=[capacity, 1, 1],
-                    features_rest_in=sh.features_rest.storage,
+                    action=action.storage,
+                    pre_count_buf=pre_count.storage,
                     sorted_values=order.storage,
                     count_buf=count.storage,
-                    features_rest_out=arena.storage,
-                    rest_floats=sh.rest_floats,
+                    **self._eta.scatter_kwargs(),
                     max_splats=capacity)
-                arena.commit(sh.features_rest, count)
-                arena.reorder_planes(
-                    sh.adam_rest, k.scatter_adam_rest, "morton_scatter_adam_rest",
-                    sh.moment_planes, count,
-                    sorted_values=order.storage, count_buf=count.storage)
-            if carry_eta:
-                assert self._eta is not None
+            else:
                 self._dispatch(k.scatter_eta, "morton_scatter_eta",
                     thread_count=[capacity, 1, 1],
                     sorted_values=order.storage,
                     count_buf=count.storage,
                     **self._eta.scatter_kwargs(),
                     max_splats=capacity)
-                self._commands.after_submit(self._eta.swap)
-                if self._structure is not None and self._structure.probe_slot is not None:
+            self._commands.after_submit(self._eta.swap)
+            if self._structure is not None and self._structure.probe_slot is not None:
+                if action is not None and pre_count is not None:
+                    self._dispatch(k.scatter_probe_slot_masked, "morton_scatter_probe_slot_masked",
+                        thread_count=[capacity, 1, 1],
+                        action=action.storage,
+                        pre_count_buf=pre_count.storage,
+                        probe_slot_in=self._structure.probe_slot.storage,
+                        sorted_values=order.storage,
+                        count_buf=count.storage,
+                        probe_slot_out=self._structure.probe_slot_scratch.storage,
+                        max_splats=capacity)
+                else:
                     self._dispatch(k.scatter_probe_slot, "morton_scatter_probe_slot",
                         thread_count=[capacity, 1, 1],
                         probe_slot_in=self._structure.probe_slot.storage,
@@ -141,7 +211,7 @@ class MortonReorder(ComputePass):
                         count_buf=count.storage,
                         probe_slot_out=self._structure.probe_slot_scratch.storage,
                         max_splats=capacity)
-                    self._commands.after_submit(self._structure.swap_probe_slots)
+                self._commands.after_submit(self._structure.swap_probe_slots)
 
     def reorder(self, world_min, world_max, carry_eta: bool = False) -> None:
         """Sort by each mean's Morton code inside the given box; a stale box only degrades locality."""

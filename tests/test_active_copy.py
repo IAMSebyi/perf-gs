@@ -15,9 +15,11 @@ from trainer.backend.compute.gpu import CommandBatch, GpuRuntime
 @pytest.fixture(scope="module")
 def copy_gpu(gpu_device):
     path = str(SHADERS_DIR / "densify/copy_active.slang")
-    prepare = gpu_device.create_compute_kernel(gpu_device.load_program(path, ["prepareActiveCopyArgs"]))
+    prepare = gpu_device.create_compute_kernel(gpu_device.load_program(path, ["prepareActiveCopyArgs4"]))
+    prepare_soa = gpu_device.create_compute_kernel(gpu_device.load_program(path, ["prepareActiveCopyArgsSoA"]))
     copy = gpu_device.create_compute_kernel(gpu_device.load_program(path, ["copyActiveRecords"]))
-    return gpu_device, GpuRuntime(gpu_device), prepare, copy
+    copy_soa = gpu_device.create_compute_kernel(gpu_device.load_program(path, ["copyActiveRecordsSoA"]))
+    return gpu_device, GpuRuntime(gpu_device), prepare, prepare_soa, copy, copy_soa
 
 
 def _uint_buffer(device, values: np.ndarray, *, indirect: bool = False):
@@ -33,7 +35,7 @@ def _uint_buffer(device, values: np.ndarray, *, indirect: bool = False):
 @pytest.mark.parametrize("record_words", [14, 28, 23, 90])
 @pytest.mark.parametrize("count", [0, 1, 17, 73, 99])
 def test_copy_live_records_bit_exact(copy_gpu, soa, record_words, count) -> None:
-    device, runtime, prepare, copy = copy_gpu
+    device, runtime, prepare, prepare_soa, copy, copy_soa = copy_gpu
     capacity = 73
     source = np.random.default_rng(123).integers(
         0, 2**32, capacity * record_words, dtype=np.uint32)
@@ -43,13 +45,21 @@ def test_copy_live_records_bit_exact(copy_gpu, soa, record_words, count) -> None
     count_buf = _uint_buffer(device, np.array([count], np.uint32))
     args = _uint_buffer(device, np.zeros(3, np.uint32), indirect=True)
     batch: CommandBatch = runtime.command_batch("test_active_copy")
-    batch.dispatch(prepare, "prepare", thread_count=[1, 1, 1],
-                   count_buf=count_buf.storage, dispatch_args=args.storage,
-                   record_words=record_words, max_splats=capacity)
-    batch.dispatch_indirect(copy, "copy", args, source=src.storage,
-                            destination=dst.storage, count_buf=count_buf.storage,
-                            record_words=record_words, soa=int(soa),
-                            destination_word_offset=0, max_splats=capacity)
+    if soa:
+        batch.dispatch(prepare_soa, "prepare_soa", thread_count=[1, 1, 1],
+                       count_buf=count_buf.storage, dispatch_args=args.storage,
+                       plane_count=record_words, max_splats=capacity)
+        batch.dispatch_indirect(copy_soa, "copy_soa", args, source=src.storage,
+                                destination=dst.storage, count_buf=count_buf.storage,
+                                destination_word_offset=0, max_splats=capacity)
+    else:
+        batch.dispatch(prepare, "prepare", thread_count=[1, 1, 1],
+                       count_buf=count_buf.storage, dispatch_args=args.storage,
+                       record_words=record_words, max_splats=capacity)
+        batch.dispatch_indirect(copy, "copy", args, source=src.storage,
+                                destination=dst.storage, count_buf=count_buf.storage,
+                                record_words=record_words,
+                                destination_word_offset=0, max_splats=capacity)
     runtime.wait_for_submit(runtime.submit(batch))
     expected = untouched.copy()
     live = min(count, capacity)
@@ -62,7 +72,7 @@ def test_copy_live_records_bit_exact(copy_gpu, soa, record_words, count) -> None
 
 
 def test_copy_dispatch_exceeds_one_dimension(copy_gpu) -> None:
-    device, runtime, prepare, _ = copy_gpu
+    device, runtime, prepare, _, _, _ = copy_gpu
     count = 1_000_000
     words = 90
     count_buf = _uint_buffer(device, np.array([count], np.uint32))
@@ -72,7 +82,7 @@ def test_copy_dispatch_exceeds_one_dimension(copy_gpu) -> None:
                    count_buf=count_buf.storage, dispatch_args=args.storage,
                    record_words=words, max_splats=count)
     runtime.wait_for_submit(runtime.submit(batch))
-    groups = (count * words + 255) // 256
+    groups = (count * words + 1023) // 1024
     np.testing.assert_array_equal(args.to_numpy(),
                                   np.array([65535, (groups + 65534) // 65535, 1], np.uint32))
 
@@ -80,7 +90,7 @@ def test_copy_dispatch_exceeds_one_dimension(copy_gpu) -> None:
 @pytest.mark.parametrize("first_plane,planes", [(0, 28), (28, 28), (56, 28), (84, 6)])
 @pytest.mark.parametrize("count", [0, 1, 17, 73, 99])
 def test_copy_soa_batch_at_destination_offset(copy_gpu, first_plane, planes, count) -> None:
-    device, runtime, prepare, copy = copy_gpu
+    device, runtime, _, prepare_soa, _, copy_soa = copy_gpu
     capacity, total_planes = 73, 90
     source = np.random.default_rng(7).integers(
         0, 2**32, capacity * planes, dtype=np.uint32)
@@ -89,12 +99,11 @@ def test_copy_soa_batch_at_destination_offset(copy_gpu, first_plane, planes, cou
     count_buf = _uint_buffer(device, np.array([count], np.uint32))
     args = _uint_buffer(device, np.zeros(3, np.uint32), indirect=True)
     batch = runtime.command_batch("test_offset_copy")
-    batch.dispatch(prepare, "prepare", thread_count=[1, 1, 1],
+    batch.dispatch(prepare_soa, "prepare_soa", thread_count=[1, 1, 1],
                    count_buf=count_buf.storage, dispatch_args=args.storage,
-                   record_words=planes, max_splats=capacity)
-    batch.dispatch_indirect(copy, "copy", args, source=src.storage,
+                   plane_count=planes, max_splats=capacity)
+    batch.dispatch_indirect(copy_soa, "copy_soa", args, source=src.storage,
                             destination=dst.storage, count_buf=count_buf.storage,
-                            record_words=planes, soa=1,
                             destination_word_offset=first_plane * capacity,
                             max_splats=capacity)
     runtime.wait_for_submit(runtime.submit(batch))

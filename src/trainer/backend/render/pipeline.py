@@ -380,11 +380,15 @@ class TrainingPipeline:
         self.opacity_reset = OpacityReset(commands, kernels, primitive=b.primitive,
                                           adam=b.adam, capacity=capacity)
         arena = ArenaCommitter(commands, kernels, b.densification.scratch_arena, capacity)
+        self.morton = MortonReorder(
+            commands, kernels, primitive=b.primitive, adam=b.adam, eta=b.eta, sh=b.sh,
+            sort=self.sort, scan=self.scan, arena=arena, capacity=capacity,
+            structure=b.structure)
         self.simple_densifier = SimpleDensifier(
             commands, kernels, primitive=b.primitive, adam=b.adam,
             resources=b.densification, eta=b.eta, sh=b.sh, scan=self.scan, arena=arena,
             width=self.width, height=self.height, capacity=capacity,
-            structure=b.structure)
+            structure=b.structure, morton=self.morton)
         if b.eta is not None:
             self.structure_densifier = StructureDensifier(
                 commands, kernels, primitive=b.primitive, adam=b.adam,
@@ -392,11 +396,7 @@ class TrainingPipeline:
                 gradients=b.gradients, raster=b.raster, sh=b.sh, scan=self.scan,
                 arena=arena, opacity=self.opacity_reset, width=self.width,
                 height=self.height, capacity=capacity,
-                optimizer_beta2=self.optimizer_config.beta2)
-        self.morton = MortonReorder(
-            commands, kernels, primitive=b.primitive, adam=b.adam, eta=b.eta, sh=b.sh,
-            sort=self.sort, scan=self.scan, arena=arena, capacity=capacity,
-            structure=b.structure)
+                optimizer_beta2=self.optimizer_config.beta2, morton=self.morton)
         self.removal_pruner = RemovalPruner(
             commands, kernels, rasterizer=self.rasterizer, raster=b.raster,
             scores=b.densification.blend_weight, primitives=self.primitives,

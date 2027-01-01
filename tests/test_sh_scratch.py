@@ -108,15 +108,19 @@ def test_plane_batches_commit_before_reusing_scratch() -> None:
                 events.append(("scatter", kwargs["first_plane"], kwargs["plane_count"]))
                 assert kwargs["adam_rest_in"] is moments.storage
                 assert kwargs["adam_rest_out"] == "arena"
+            elif kernel == "prepare_args_soa":
+                pending.append(kwargs["plane_count"])
 
         def dispatch_indirect(self, _kernel, _marker, _args, offset=0, **kwargs):
-            assert kwargs["count_buf"] == "live" and kwargs["soa"] == 1
+            assert kwargs["count_buf"] == "live" and _marker == "copy_active_records_soa"
             events.append(("commit", kwargs["destination_word_offset"] // capacity,
-                           kwargs["record_words"]))
+                           pending.pop(0)))
 
         @contextlib.contextmanager
         def marker_group(self, _label):
             yield
+
+    pending = []
 
     kernels = SimpleNamespace(load=lambda specs: SimpleNamespace(**{name: name for name in specs}))
     ArenaCommitter(Commands(), kernels, arena, capacity).reorder_planes(
