@@ -1,0 +1,24 @@
+shaders/rasterize/tile_binned/forward_fast.slang
+  h_af746f1f05a814 49,53-54,64-66
+shaders/rasterize/tile_binned/lpt_tiles.slang
+  h_af746f1f05a814 1-113
+src/trainer/backend/memory/buffers.py
+  h_af746f1f05a814 163-164,664-665
+src/trainer/backend/render/pipeline.py
+  h_af746f1f05a814 493-494
+src/trainer/backend/render/rasterizer.py
+  h_af746f1f05a814 68-73,88-92,441-459,464,471
+tests/test_fast_raster.py
+  h_af746f1f05a814 480-532
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "11070d32761b4ac8f7d829f6e874a592fc1af655",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
