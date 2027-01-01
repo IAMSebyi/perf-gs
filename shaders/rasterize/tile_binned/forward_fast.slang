@@ -15,7 +15,8 @@
 #include "fast_common.slang"
 
 static const uint FWD_THREADS_PER_TILE = TILE_AREA / 2u;
-static const uint FWD_TILES_PER_GROUP = 128u / FWD_THREADS_PER_TILE;
+static const uint FWD_TILES_PER_GROUP = 2u;
+static const uint FWD_GROUP_THREADS = FWD_THREADS_PER_TILE * FWD_TILES_PER_GROUP;
 static const uint FWD_PIXELS_PER_LANE = 2u;
 static const uint FWD_PAIRS_PER_LANE = FWD_PIXELS_PER_LANE / 2u;
 
@@ -32,10 +33,10 @@ struct ForwardSlot
 };
 
 groupshared ForwardSlot gs_fwd[FWD_TILES_PER_GROUP][RASTER_BUCKET_SIZE];
-groupshared uint gs_warp_active[4];
+groupshared uint gs_warp_active[FWD_TILES_PER_GROUP];
 
 [shader("compute")]
-[numthreads(128, 1, 1)]
+[numthreads(FWD_GROUP_THREADS, 1, 1)]
 void forwardRasterizeFast(
     uint3 gid: SV_GroupID,
     uint3 gtid: SV_GroupThreadID,
@@ -51,7 +52,6 @@ void forwardRasterizeFast(
     uniform uint views)
 {
     uint lane = gtid.x % FWD_THREADS_PER_TILE;
-    uint warp_idx = gtid.x / RASTER_BUCKET_SIZE;
     uint tile_slot = gtid.x / FWD_THREADS_PER_TILE;
 
     uint2 frame_dim_px = uint2(camera[0].image_size);
@@ -150,11 +150,11 @@ void forwardRasterizeFast(
 #endif
             gs_fwd[tile_slot][lane] = fs;
         }
-        if (WaveGetLaneIndex() == 0u)
-            gs_warp_active[warp_idx] = do_bucket ? 1u : 0u;
+        if (lane == 0u)
+            gs_warp_active[tile_slot] = do_bucket ? 1u : 0u;
         GroupMemoryBarrierWithGroupSync();
 
-        if ((gs_warp_active[0] | gs_warp_active[1] | gs_warp_active[2] | gs_warp_active[3]) == 0u)
+        if ((gs_warp_active[0] | gs_warp_active[1]) == 0u)
             break;
 
         if (do_bucket)
