@@ -1,0 +1,36 @@
+src/trainer/backend/densify/structure_densifier.py
+  h_af746f1f05a814 65-66,75,179-180,238,293,316-340,342-343,350-351
+src/trainer/config/config.py
+  h_af746f1f05a814 145,239
+src/trainer/config/resolve.py
+  h_af746f1f05a814 196
+src/trainer/config/validation.py
+  h_af746f1f05a814 43-57
+src/trainer/frontend/app.py
+  h_af746f1f05a814 981-989,1306-1307,1309-1310,1321-1345,1413,1426-1428
+src/trainer/frontend/cli.py
+  h_af746f1f05a814 244-246
+src/trainer/frontend/densification.py
+  h_af746f1f05a814 62-63,88,92-94,105,116,126-130
+src/trainer/frontend/schedule.py
+  h_af746f1f05a814 82,98
+tests/test_cli_defaults.py
+  h_af746f1f05a814 107
+tests/test_config_validation.py
+  h_af746f1f05a814 115-127
+tests/test_structure_densify.py
+  h_af746f1f05a814 172-201,502,506
+tests/test_training_schedule.py
+  h_af746f1f05a814 45,161-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c0c40aadff37eac90d50b2d3e0bdd7e488b663e4",
+  "prompts": {},
+  "humans": {
+    "h_af746f1f05a814": {
+      "author": "Iorga Sebastian George <sebyiorga95@yahoo.com>"
+    }
+  }
+}
