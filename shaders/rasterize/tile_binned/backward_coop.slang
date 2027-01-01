@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 // Tensor-Core (CoopMat m16n8k16) fast back-to-front tile-binned backward rasterizer.
-// Replaces the 6 moment WaveActiveSum reductions per splat with a single batched
-// [16 splats, TILE_AREA pixels] x [TILE_AREA pixels, 8 basis] -> [16, 8] float GEMM.
-// Color (and optional screen-grad/blend-weight) sums stay on WaveActiveSum so no
-// second matrix is staged in LDS. Uses 1 warp/wg (32 threads) for minimal LDS and
-// zero cross-warp barrier tail-stall. Especially fast on 8x8 tiles (K_steps = 4).
+// Packs 8 splats per GEMM: rows [0..7] hold d_ln_a and rows [8..15] hold aT in gs_W.
+// gs_B stores the 6 moment basis columns plus dlp_r and dlp_g in columns 6..7, so one
+// [16, TILE_AREA] x [TILE_AREA, 8] GEMM produces both moments and R/G gradients.
+// Blue uses a parallel 4-lane/splat dot against gs_db (128 B) overlapped with the GEMM,
+// removing all RGB WaveActiveSum reductions from the inner splat loop.
+// Uses 1 warp/wg (32 threads) for minimal LDS and zero cross-warp barrier tail-stall.
 
 #include "../../common/types.slang"
 #include "../../common/math.slang"
@@ -16,6 +17,8 @@
 using namespace linalg;
 
 static const uint COOP_BATCH = 16u;
+static const uint COOP_SPLATS = 8u;
+static const uint B_DOT_ELEMS = TILE_AREA / 4u;  // 4 lanes/splat x 8 splats = 32 lanes
 static const uint PAIRS_PER_LANE = TILE_AREA / (RASTER_BUCKET_SIZE * 2u);  // 1 on 8x8, 2 on 16x8
 static const uint ROWS_PER_LANE = PAIRS_PER_LANE * 2u;
 
@@ -33,6 +36,7 @@ groupshared CoopFastSlot gs_slots[RASTER_BUCKET_SIZE];
 groupshared half gs_W[COOP_BATCH * TILE_AREA];
 groupshared half gs_B[TILE_AREA * 8u];
 groupshared float gs_M[COOP_BATCH * 8u];
+groupshared half gs_db[TILE_AREA];
 
 void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
     uint3 gid,
@@ -197,8 +201,9 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             gs_B[pid * 8u + 3u] = half(fr);
             gs_B[pid * 8u + 4u] = half(fcol * fr);
             gs_B[pid * 8u + 5u] = half(fr * fr);
-            gs_B[pid * 8u + 6u] = half(0.0);
-            gs_B[pid * 8u + 7u] = half(0.0);
+            gs_B[pid * 8u + 6u] = (m == 0u) ? dlp_r[p].x : dlp_r[p].y;
+            gs_B[pid * 8u + 7u] = (m == 0u) ? dlp_g[p].x : dlp_g[p].y;
+            gs_db[pid] = (m == 0u) ? dlp_b[p].x : dlp_b[p].y;
         }
     }
 
@@ -211,7 +216,7 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
         uint my_slot = 0u;
         float3 my_rgb = float3(0.0);
         float3 my_aux = float3(0.0);
-        while (s < bucket_count && n_act < COOP_BATCH)
+        while (s < bucket_count && n_act < COOP_SPLATS)
         {
             uint s_rev = bucket_count - 1u - s;
             CoopFastSlot fs = gs_slots[s];
@@ -250,7 +255,6 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             float dy_b = (TRACK_SG && track_screen_grad != 0u) ? (fs.mean.y - tile_oy) : 0.0;
             float dpx = fcol - dx_b;
 
-            float cr = 0.0, cg = 0.0, cb = 0.0;
             float ax_lane = 0.0, ay_lane = 0.0, bw_lane = 0.0;
             uint wbase = n_act * TILE_AREA;
 
@@ -280,10 +284,9 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
                 float w1 = unc1 ? float(d_ln_a.y) : 0.0;
                 gs_W[wbase + pid0] = unc0 ? d_ln_a.x : half(0.0);
                 gs_W[wbase + pid0 + TILE_WIDTH] = unc1 ? d_ln_a.y : half(0.0);
-
-                cr += float(aT.x * dlp_r[p].x + aT.y * dlp_r[p].y);
-                cg += float(aT.x * dlp_g[p].x + aT.y * dlp_g[p].y);
-                cb += float(aT.x * dlp_b[p].x + aT.y * dlp_b[p].y);
+                uint abase = (n_act + COOP_SPLATS) * TILE_AREA;
+                gs_W[abase + pid0] = aT.x;
+                gs_W[abase + pid0 + TILE_WIDTH] = aT.y;
 
                 if (TRACK_SG && track_screen_grad != 0u)
                 {
@@ -298,16 +301,12 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
                     bw_lane += float(aT.x + aT.y);
             }
 
-            float sr = WaveActiveSum(cr);
-            float sg = WaveActiveSum(cg);
-            float sb = WaveActiveSum(cb);
             float sax = (TRACK_SG && track_screen_grad != 0u) ? WaveActiveSum(ax_lane) : 0.0;
             float say = (TRACK_SG && track_screen_grad != 0u) ? WaveActiveSum(ay_lane) : 0.0;
             float sbw = (TRACK_BW && track_blend_weight != 0u) ? WaveActiveSum(bw_lane) : 0.0;
             if (lane == n_act)
             {
                 my_slot = s - 1u;
-                my_rgb = float3(sr, sg, sb);
                 if (TRACK_SG || TRACK_BW)
                     my_aux = float3(sax, say, sbw);
             }
@@ -325,6 +324,22 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             let matB = CoopMat<half, MemoryScope.Subgroup, 16, 8, CoopMatMatrixUse.MatrixB>.Load<CoopMatMatrixLayout.RowMajor>(gs_B, k * 8u, 8u);
             acc = coopMatMulAdd<float, false>(matW, matB, acc);
         }
+        uint sb_id = lane >> 2u;
+        uint sq_id = lane & 3u;
+        float cb_part = 0.0;
+        if (sb_id < n_act)
+        {
+            uint rbase = (sb_id + COOP_SPLATS) * TILE_AREA + sq_id * B_DOT_ELEMS;
+            uint dbase = sq_id * B_DOT_ELEMS;
+            [unroll]
+            for (uint j = 0u; j < B_DOT_ELEMS; ++j)
+                cb_part += float(gs_W[rbase + j] * gs_db[dbase + j]);
+        }
+        uint b_base = (min(lane, COOP_SPLATS - 1u)) << 2u;
+        float cb0 = WaveReadLaneAt(cb_part, b_base + 0u);
+        float cb1 = WaveReadLaneAt(cb_part, b_base + 1u);
+        float cb2 = WaveReadLaneAt(cb_part, b_base + 2u);
+        float cb3 = WaveReadLaneAt(cb_part, b_base + 3u);
         acc.Store<CoopMatMatrixLayout.RowMajor>(gs_M, 0u, 8u);
         GroupMemoryBarrierWithGroupSync();
 
@@ -338,6 +353,8 @@ void _backwardCoopImpl<let TRACK_SG : bool, let TRACK_BW : bool>(
             uint mo = lane * 8u;
             float m00 = gs_M[mo + 0u], m10 = gs_M[mo + 1u], m20 = gs_M[mo + 2u];
             float m01 = gs_M[mo + 3u], m11 = gs_M[mo + 4u], m02 = gs_M[mo + 5u];
+            uint co = (lane + COOP_SPLATS) * 8u;
+            my_rgb = float3(gs_M[co + 6u], gs_M[co + 7u], (cb0 + cb1) + (cb2 + cb3));
             float s_dx = m10 - dx_b * m00;
             float s_dy = m01 - dy_b * m00;
             uint base = fs.gid * SEED_AOS_STRIDE;
