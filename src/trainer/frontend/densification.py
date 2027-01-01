@@ -59,7 +59,8 @@ class DensificationController:
         self._extinction_hardness_schedule = extinction_hardness_schedule
         self._queue_limiter = queue_limiter
 
-    def run(self, it: int, ev: "IterationEvents", cur_n_gaussians: int) -> DensifyOutcome:
+    def run(self, it: int, ev: "IterationEvents", cur_n_gaussians: int,
+            *, run_optimizer_prune: bool = True) -> DensifyOutcome:
         """Execute one densify tick and return its outcome; reporting is the caller's job."""
         pipeline = self._pipeline
         args = self._args
@@ -84,10 +85,13 @@ class DensificationController:
         min_blend_weight = (args.prune_blend_weight * self._image_width * self._image_height / 1e6
                             if ev.blend_prune else 0.0)
 
+        fused_bounds = (morton_world_min, morton_world_max)
         if do_structure_step:
             stats = pipeline.structure_densifier.densify(
                 structure_cfg, min_blend_weight,
-                readback=bool(structure_cfg.detailed_diagnostics))
+                readback=bool(structure_cfg.detailed_diagnostics),
+                optimizer_prune=run_optimizer_prune,
+                morton_bounds=fused_bounds)
         elif mode == DensificationMode.STRUCTURE_AWARE:
             allow_scale_prune = it > args.reset_every
             stats = pipeline.simple_densifier.run(
@@ -98,6 +102,7 @@ class DensificationController:
                 allow_scale_prune=allow_scale_prune,
                 carry_eta=True,
                 min_blend_weight=min_blend_weight,
+                morton_bounds=fused_bounds,
             )
         elif mode == DensificationMode.SIMPLE:
             allow_scale_prune = it > args.reset_every
@@ -108,6 +113,7 @@ class DensificationController:
                 prune_big_scale=extent * args.prune_scale3d,
                 allow_scale_prune=allow_scale_prune,
                 min_blend_weight=min_blend_weight,
+                morton_bounds=fused_bounds,
             )
         if pipeline.last_submit_id:
             queue_limiter.record(pipeline.last_submit_id)
@@ -117,10 +123,11 @@ class DensificationController:
             if mode == DensificationMode.STRUCTURE_AWARE and not sad_carry_eta:
                 pipeline.structure_densifier.clear_scores()
 
-        pipeline.morton.reorder(morton_world_min, morton_world_max,
-                             carry_eta=sad_carry_eta)
-        if pipeline.last_submit_id:
-            queue_limiter.record(pipeline.last_submit_id)
+        if mode == DensificationMode.NONE:
+            pipeline.morton.reorder(morton_world_min, morton_world_max,
+                                    carry_eta=sad_carry_eta)
+            if pipeline.last_submit_id:
+                queue_limiter.record(pipeline.last_submit_id)
 
         if ev.mip_after_densify:
             pipeline.mip_filter.compute()

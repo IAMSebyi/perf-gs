@@ -169,6 +169,36 @@ def test_optimizer_prune_ranks_eligible_gaussians_and_carries_state(gpu_device, 
     np.testing.assert_array_equal(ages, 1)
 
 
+def test_optimizer_prune_only_clears_stale_actions_and_compacts(gpu_device):
+    defines = {"TRACK_OPACITY_MOMENT_AGE": "1"}
+    p = TestPipeline(device=gpu_device, width=64, height=64, max_splats=16,
+                     slang_session=get_slang_session(gpu_device, defines))
+    means = np.zeros((8, 3), dtype=np.float32)
+    means[:, 0] = np.arange(8) * 0.1
+    means[:, 2] = 3.0
+    p.set_primitive_from_numpy(
+        means=means, log_scales=np.log(np.full((8, 3), 0.1, dtype=np.float32)),
+        rot_quats=np.tile(np.array([1, 0, 0, 0], np.float32), (8, 1)),
+        opacities=np.full(8, 0.5, np.float32), color_logits=np.zeros((8, 3), np.float32),
+    )
+    # Seed stale ACTION_PRUNE values to verify prune_only resets actions before scoring.
+    p.buffers.densification.actions.copy_from_numpy(np.full(16, 3, dtype=np.uint32))
+    vis = np.zeros(16, np.uint32)
+    vis[:8] = 1
+    p.buffers.densification.visibility_count.copy_from_numpy(vis)
+    words = np.zeros((16, 29), np.uint32)
+    v = np.array([0.004, 0.0005, 0.001, 0.003, 0.002, 0.005, 0.006, 0.007], np.float32)
+    words[:8, -1] = 100
+    words[:8, 21] = v.view(np.uint32)
+    p.buffers.adam.state.storage.copy_from_numpy(words.reshape(-1))
+    stats = p.structure_densifier.prune_only(0.25, carry_eta=False, readback=True)
+    assert stats["optimizer_pruned"] == 2
+    assert stats["final_count"] == 6
+    assert p.primitives.count() == 6
+    records = p.primitives.read()
+    np.testing.assert_allclose(np.sort(records["mean"][:, 0]), means[[0, 3, 4, 5, 6, 7], 0])
+
+
 def test_probe_splitting_selective_children_and_preserve_parent(gpu_device) -> None:
     """Only lattice cells passing both probe thresholds emit children; if all
     27 probes reject, the parent stays untouched instead of vanishing."""
@@ -469,11 +499,11 @@ def test_full_controller_tick_includes_mip_timing_and_queue(gpu_device) -> None:
     with timing.measure(500, p, "structure"):
         outcome = controller.run(500, events, 1)
     assert outcome.kind == "structure" and _count(p) == 512
-    assert queue.depth == 3  # densification, Morton, and the expensive Mip submit.
+    assert queue.depth == 2  # fused densification+Morton, and the Mip submit.
     filters = p.buffers.primitive.filter_3d.to_numpy()
     assert np.all(filters[:512] > 0) and np.all(filters[512:] == 0)
     markers = timing.samples[0]["markers_ms"]
-    assert {"densify_structure", "densify_tracking", "morton_sort", "mip_filter"} <= markers.keys()
+    assert {"densify_structure", "densify_tracking", "morton_compact", "mip_filter"} <= markers.keys()
     assert p.commands.timer is None
 
 

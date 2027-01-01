@@ -42,7 +42,7 @@ DEFAULT_KNOBS = dict(
     iterations=3000, densify_from=100, densify_to=1900, densify_every=100,
     reset_every=1200, densify_mode=DensificationMode.STRUCTURE_AWARE,
     sad_structure_every=500,
-    sad_accum_every=10, preview_every=3000, log_every=0, render_all_every=0,
+    sad_accum_every=10, screen_grad_every=1, preview_every=3000, log_every=0, render_all_every=0,
     eval_every=3000, psnr_curve_enabled=False, psnr_curve_every=0,
     morton_every=0, stream_every=10, mip_enabled=True,
 )
@@ -158,3 +158,9 @@ def test_blend_prune_ticks() -> None:
     schedule = _schedule(prune_blend_weight=0.5, prune_blend_from=1000)
     ticks = [it for it in range(1, 3001) if schedule.events_at(it).blend_prune]
     assert ticks == [1000, 1100, 1400, 1500, 1600, 1700, 1800, 1900]
+
+
+def test_optimizer_prune_iters() -> None:
+    schedule = _schedule(optimizer_prune_iters=(500, 750))
+    ticks = [it for it in range(1, 1001) if schedule.events_at(it).optimizer_prune]
+    assert ticks == [500, 750]

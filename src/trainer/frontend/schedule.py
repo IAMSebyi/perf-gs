@@ -79,6 +79,7 @@ class TrainingSchedule:
         blend_prune = (do_densify and c.prune_blend_weight > 0.0
                        and it >= c.blend_prune_start
                        and not self._reset_in_window(it))
+        optimizer_prune = it in c.optimizer_prune_iters
 
         return IterationEvents(
             iteration=it,
@@ -94,6 +95,7 @@ class TrainingSchedule:
             mip_after_densify=mip_after_densify,
             mip_periodic=mip_periodic,
             blend_prune=blend_prune,
+            optimizer_prune=optimizer_prune,
         )
 
     def _reset_in_window(self, it: int) -> bool:

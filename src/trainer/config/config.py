@@ -142,6 +142,7 @@ class IterationEvents:
     mip_after_densify: bool   # recompute the 3D filter inside the densify block
     mip_periodic: bool         # standalone periodic recompute past densify_to
     blend_prune: bool = False  # this densify tick also prunes by blend weight
+    optimizer_prune: bool = False  # explicit optimizer-sensitivity prune tick
 
 @dataclass(frozen=True)
 class StbnVariables:
@@ -235,6 +236,7 @@ class ScheduleConfig:
     res_downscale_until: tuple[int, ...] = ()
     batch_sizes: tuple[int, ...] = (1,)
     batch_size_until: tuple[int, ...] = ()
+    optimizer_prune_iters: tuple[int, ...] = ()
 
     @property
     def optimization_steps(self) -> int:

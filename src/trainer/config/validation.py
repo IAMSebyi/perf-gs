@@ -40,6 +40,21 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
         raise ConfigError("--optimizer-prune-fraction must be in [0, 1).")
     if args.optimizer_prune_fraction and mode != DensificationMode.STRUCTURE_AWARE:
         raise ConfigError("--optimizer-prune-fraction requires structure-aware densification.")
+    prune_iters = args.optimizer_prune_iters or []
+    if prune_iters:
+        if args.optimizer_prune_fraction <= 0.0:
+            raise ConfigError("--optimizer-prune-iters requires --optimizer-prune-fraction > 0.")
+        if any(it < 1 for it in prune_iters):
+            raise ConfigError("--optimizer-prune-iters entries must be >= 1.")
+        for it in prune_iters:
+            is_reset = args.reset_every > 0 and it % args.reset_every == 0 and args.densify_from <= it <= args.densify_to
+            is_densify = (args.densify_every >= 1 and args.densify_from < it <= args.densify_to
+                          and (it - args.densify_from) % args.densify_every == 0 and not is_reset)
+            is_structure = is_densify and args.sad_structure_every >= 1 and it % args.sad_structure_every == 0
+            if is_densify and not is_structure:
+                raise ConfigError(
+                    f"--optimizer-prune-iters entry {it} collides with a non-structure densify tick; "
+                    f"choose a non-densify or structure tick.")
     if args.probe_splitting and mode != DensificationMode.STRUCTURE_AWARE:
         raise ConfigError("--probe-splitting requires structure-aware densification.")
     if not 0.0 <= args.adam_beta1 < 1.0:

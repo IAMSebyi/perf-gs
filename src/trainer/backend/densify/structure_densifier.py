@@ -62,7 +62,8 @@ class StructureDensifier(Densifier):
                  raster: RasterResources, sh: SphericalHarmonicsResources | None,
                  scan: PrefixScan, arena: ArenaCommitter, opacity: OpacityReset,
                  width: int, height: int, capacity: int,
-                 optimizer_beta2: float = 0.999) -> None:
+                 optimizer_beta2: float = 0.999,
+                 morton=None) -> None:
         self._has_probes = split.probe_slot is not None
         if self._has_probes:
             self._probe_k = kernels.load(self.PROBE_KERNELS)
@@ -71,7 +72,7 @@ class StructureDensifier(Densifier):
         super().__init__(
             commands, kernels, primitive=primitive, adam=adam, resources=resources,
             eta=eta, sh=sh, scan=scan, arena=arena, width=width, height=height,
-            capacity=capacity, structure=split,
+            capacity=capacity, structure=split, morton=morton,
         )
         self._eta: EtaResources = eta
         self._fixed_point = fixed_point_format(kernels.session)
@@ -175,7 +176,8 @@ class StructureDensifier(Densifier):
             pass_idx=int(pass_idx) & 0xFFFF,
             max_splats=self._capacity)
 
-    def record(self, cfg: StructureConfig, min_blend_weight: float = 0.0) -> None:
+    def record(self, cfg: StructureConfig, min_blend_weight: float = 0.0,
+               *, optimizer_prune: bool = True, morton_bounds=None) -> None:
         """Record structure-aware split/clone, prune, compact and opacity cap."""
         k, capacity = self._k, self._capacity
         primitive, adam, r, split = self._primitive, self._adam, self._resources, self._split_resources
@@ -233,7 +235,7 @@ class StructureDensifier(Densifier):
                 self._dispatch_indirect(k.decide_actions, "decide_actions_structure",
                     r.dispatch_args, **decide_kwargs)
 
-            if cfg.optimizer_prune_fraction > 0.0:
+            if optimizer_prune and cfg.optimizer_prune_fraction > 0.0:
                 self._record_optimizer_prune(cfg.optimizer_prune_fraction)
 
             if cfg.rank_split_families and not use_probes:
@@ -288,7 +290,7 @@ class StructureDensifier(Densifier):
 
             # Prune: the selected-parent scratch becomes the keep mask, then compact in place.
             self._build_prune_mask()
-            self._compact()
+            self._compact_or_morton(carry_eta=False, morton_bounds=morton_bounds)
 
             # SADGS caps every survivor's opacity: inverse_sigmoid(min(opacity, cap)).
             if cfg.opacity_cap and cfg.opacity_cap > 0.0:
@@ -311,15 +313,42 @@ class StructureDensifier(Densifier):
                 action=r.actions.storage, density_counters=self._split_resources.children_sum.storage,
                 prune_fraction=fraction, capacity=self._capacity)
 
+    def prune_only(self, fraction: float, *, carry_eta: bool = False,
+                   readback: bool = False, morton_bounds=None) -> dict:
+        """Run standalone optimizer-sensitivity pruning and compaction."""
+        r, primitive = self._resources, self._primitive
+        with self._commands.recording("optimizer_prune"):
+            with self._marker_group("optimizer_prune_tick"):
+                self._dispatch(self._k.clear_uint, "clear_children_sum",
+                    thread_count=[2, 1, 1], buffer=self._split_resources.children_sum.storage, count=2)
+                self._dispatch(self._k.clear_uint, "clear_actions",
+                    thread_count=[self._capacity, 1, 1], buffer=r.actions.storage, count=self._capacity)
+                self._snapshot_count(primitive.active_count, r.pre_count)
+                self._snapshot_count(primitive.active_count, r.post_count)
+                self._prepare_dispatch(r.pre_count)
+                self._record_optimizer_prune(fraction)
+                self._build_prune_mask()
+                self._compact_or_morton(carry_eta=carry_eta, morton_bounds=morton_bounds)
+        if not readback:
+            return {"pre_count": None, "post_split_count": None, "final_count": None,
+                    "overbudget": False, "optimizer_pruned": None}
+        self._commands.runtime.wait_for_submit(self._commands.last_submit_id)
+        counters = self._split_resources.children_sum.storage.to_numpy().view(np.uint32)
+        final_count = int(primitive.active_count.storage.to_numpy().view(np.uint32)[0])
+        return {"pre_count": None, "post_split_count": None, "final_count": final_count,
+                "overbudget": False, "optimizer_pruned": int(counters[1])}
+
     def densify(self, cfg: StructureConfig, min_blend_weight: float = 0.0,
-                *, readback: bool = True) -> dict:
+                *, readback: bool = True, optimizer_prune: bool = True,
+                morton_bounds=None) -> dict:
         """Split/clone the splats the window flagged, prune, compact, cap opacity.
 
         Read back the requested growth only when ``readback`` is requested so normal
         training avoids a mid-loop queue stall.
         """
         with self._commands.recording("densify_structure"):
-            self.record(cfg, min_blend_weight)
+            self.record(cfg, min_blend_weight, optimizer_prune=optimizer_prune,
+                        morton_bounds=morton_bounds)
         if not readback:
             return {"pre_count": None, "post_split_count": None, "final_count": None,
                     "overbudget": False, "optimizer_pruned": None}

@@ -978,6 +978,15 @@ class TrainingLoop:
             rng,
         )
         self.schedule = TrainingSchedule(config.schedule)
+        self._has_structure_ticks = self.densify_mode == DensificationMode.STRUCTURE_AWARE and (
+            config.schedule.until_convergence
+            or any(self.schedule.events_at(s).structure for s in range(1, int(args.iters) + 1))
+        )
+        if self.densify_mode == DensificationMode.STRUCTURE_AWARE and not self._has_structure_ticks:
+            print(f"[schedule] WARNING: no structure ticks in 1..{args.iters} "
+                  f"(densify_from={args.densify_from}, densify_every={args.densify_every}, "
+                  f"sad_structure_every={args.sad_structure_every}); skipping structure_accum, "
+                  f"opacity entropy, and structure-tick optimizer pruning.", flush=True)
         self._entropy_steps: set[int] = set()
         if config.optimizer.opacity_entropy > 0.0:
             window = max(0, config.optimizer.opacity_entropy_window)
@@ -1294,8 +1303,11 @@ class TrainingLoop:
         pipeline = self.runtime.pipeline
 
         if events.densify:
+            run_opt_prune = (not self.schedule.config.optimizer_prune_iters
+                             or events.optimizer_prune)
             outcome = self.runtime.densifier.run(
-                context.step_number, events, self.gaussian_count)
+                context.step_number, events, self.gaussian_count,
+                run_optimizer_prune=run_opt_prune)
             self.gaussian_count = outcome.count
             pipeline.rasterizer.invalidate_cluster_aabbs()
             self.runtime.reporter.report_densify(outcome)
@@ -1306,6 +1318,31 @@ class TrainingLoop:
 
         step = context.step_number
         morton_due, mip_due = events.morton, events.mip_periodic
+        if events.optimizer_prune and not events.densify:
+            carry_eta = self._has_structure_ticks and step <= self.args.densify_to
+            stats = pipeline.structure_densifier.prune_only(
+                float(self.args.optimizer_prune_fraction),
+                carry_eta=carry_eta,
+                readback=bool(self.args.densify_diag),
+                morton_bounds=(self.scene.morton_min, self.scene.morton_max),
+            )
+            if pipeline.last_submit_id:
+                self.runtime.queue_limiter.record(pipeline.last_submit_id)
+            with pipeline.commands.recording("optimizer_prune_tracking"), pipeline.commands.marker_group("optimizer_prune_tracking"):
+                pipeline.densify_stats.clear()
+                if not carry_eta and self._has_structure_ticks and step <= self.args.densify_to:
+                    pipeline.structure_densifier.clear_scores()
+            if pipeline.raster_config.mip_enabled:
+                pipeline.mip_filter.compute()
+                if pipeline.last_submit_id:
+                    self.runtime.queue_limiter.record(pipeline.last_submit_id)
+            pipeline.rasterizer.invalidate_cluster_aabbs()
+            if stats.get("final_count") is not None:
+                self.gaussian_count = stats["final_count"]
+            self.runtime.reporter.report_densify(
+                DensifyOutcome(step, self.gaussian_count, "optimizer_prune", stats))
+            morton_due = False
+            mip_due = False
         if step in self.image_prune_steps:
             if step == self.image_prune_steps.start:
                 pipeline.densify_stats.clear()  # reuse the now-idle blend-weight buffer
@@ -1373,7 +1410,7 @@ class TrainingLoop:
 
     def _should_accumulate_structure(self, training_step) -> bool:
         return (
-            self.densify_mode == DensificationMode.STRUCTURE_AWARE
+            self._has_structure_ticks
             and self.args.densify_from < training_step <= self.args.densify_to
             and training_step % self.args.sad_accum_every == 0
         )
@@ -1386,8 +1423,9 @@ class TrainingLoop:
                 and first_window < training_step <= schedule.densify_to)
 
     def _tracks_screen_grad(self, training_step: int) -> bool:
-        """No densify tick reads the screen gradient after the last one."""
-        if self.densify_mode == DensificationMode.NONE or training_step > self.args.densify_to:
+        """No densify or optimizer-prune tick reads the screen gradient after the last one."""
+        last_step = max(self.args.densify_to, max(self.schedule.config.optimizer_prune_iters, default=0))
+        if self.densify_mode == DensificationMode.NONE or training_step > last_step:
             return False
         every = max(1, int(self.args.screen_grad_every))
         if every == 1:

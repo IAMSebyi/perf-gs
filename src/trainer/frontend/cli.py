@@ -241,6 +241,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--optimizer-prune-fraction", type=float,
                         default=StructureConfig.optimizer_prune_fraction,
                         help="prune this fraction of the population by opacity Adam sensitivity on structure ticks.")
+    parser.add_argument("--optimizer-prune-iters", type=int, nargs="*", default=None,
+                        help="explicit iterations for optimizer-sensitivity pruning (e.g. 500 750); "
+                             "when set, replaces implicit pruning on structure ticks.")
     parser.add_argument("--sad-grad-threshold", type=float,
                     default=StructureConfig.grad_threshold,
                     help="SAD is_grad_high floor: avg 2D-grad magnitude a gaussian must exceed "

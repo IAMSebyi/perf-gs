@@ -193,6 +193,7 @@ def _schedule(args: argparse.Namespace, mode: DensificationMode) -> ScheduleConf
         res_downscale_until=tuple(int(u) for u in (args.res_downscale_until or ())),
         batch_sizes=tuple(int(b) for b in (args.batch_sizes or (1,))),
         batch_size_until=tuple(int(u) for u in (args.batch_size_until or ())),
+        optimizer_prune_iters=tuple(sorted(set(int(i) for i in (args.optimizer_prune_iters or ())))),
     )
 
 

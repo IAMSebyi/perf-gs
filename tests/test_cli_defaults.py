@@ -104,6 +104,7 @@ EXPECTED_DEFAULTS = {
     "sad_tau_split": 0.64,
     "sad_tau_prune": 0.8,
     "optimizer_prune_fraction": 0.0,
+    "optimizer_prune_iters": None,
     "sad_grad_threshold": 1e-5,
     "sad_accum_every": 10,
     "screen_grad_every": 1,

@@ -112,3 +112,16 @@ def test_schedule_preview_survives_zero_reset_every() -> None:
     fired = [it for it in range(1, cfg.iterations + 1)
              if sched.events_at(it).preview]
     assert 1050 in fired  # 1000 + 50 (no +350 since resets are disabled)
+
+
+def test_optimizer_prune_iters_validation() -> None:
+    base = dict(densify_mode="structure_aware", densify_from=40, densify_to=700,
+                densify_every=40, sad_structure_every=200, reset_every=0)
+    _validate(_args(**base, optimizer_prune_fraction=0.25, optimizer_prune_iters=[500, 750]))
+    _validate(_args(**base, optimizer_prune_fraction=0.25, optimizer_prune_iters=[400, 750]))
+    with pytest.raises(ConfigError):
+        _validate(_args(**base, optimizer_prune_fraction=0.0, optimizer_prune_iters=[500, 750]))
+    with pytest.raises(ConfigError):
+        _validate(_args(**base, optimizer_prune_fraction=0.25, optimizer_prune_iters=[0, 500]))
+    with pytest.raises(ConfigError):
+        _validate(_args(**base, optimizer_prune_fraction=0.25, optimizer_prune_iters=[480, 750]))
