@@ -81,6 +81,13 @@ class StructureDensifier(Densifier):
         self._raster_resources = raster
         self._opacity = opacity
         self._optimizer_beta2 = float(optimizer_beta2)
+        self._structure_sampler = kernels.device.create_sampler(
+            min_filter=spy.TextureFilteringMode.linear,
+            mag_filter=spy.TextureFilteringMode.linear,
+            address_u=spy.TextureAddressingMode.clamp_to_border,
+            address_v=spy.TextureAddressingMode.clamp_to_border,
+            border_color=spy.float4(0.0, 0.0, 0.0, 0.0),
+        )
         self._optimizer_prune = None
         if "TRACK_OPACITY_MOMENT_AGE" in kernels.session.desc.compiler_options.defines:
             self._optimizer_prune = RadixSort(commands, kernels, raster.depth_sort)
@@ -139,6 +146,7 @@ class StructureDensifier(Densifier):
                 num_gaussians_counter=self._primitive.active_count.storage,
                 camera=camera,
                 structure_tensor=structure_tensor,
+                structure_sampler=self._structure_sampler,
                 dL_dC_texture=loss_gradient,
                 **bindings,
                 grad_2d_x_iter=self._gradient_resources.screen_x.storage,
@@ -163,6 +171,7 @@ class StructureDensifier(Densifier):
             num_gaussians_counter=self._primitive.active_count.storage,
             camera=camera,
             structure_tensor=structure_tensor,
+            structure_sampler=self._structure_sampler,
             **bindings,
             grad_2d_x_iter=self._gradient_resources.screen_x.storage,
             grad_2d_y_iter=self._gradient_resources.screen_y.storage,

@@ -903,10 +903,18 @@ def test_eta_max_scale_is_independent_of_int32_fixed_point(gpu_device) -> None:
 
     b = p.buffers
     p.structure_densifier.clear_scores()
+    sampler = p.device.create_sampler(
+        min_filter=spy.TextureFilteringMode.linear,
+        mag_filter=spy.TextureFilteringMode.linear,
+        address_u=spy.TextureAddressingMode.clamp_to_border,
+        address_v=spy.TextureAddressingMode.clamp_to_border,
+        border_color=spy.float4(0.0, 0.0, 0.0, 0.0),
+    )
     p.commands.dispatch(
         score_k, "score_i32", thread_count=[p.max_splats, 1, 1],
         gaussians=b.primitive.values.storage, num_gaussians_counter=b.primitive.active_count.storage,
         camera=p.rasterizer.camera_buffer, structure_tensor=tex,
+        structure_sampler=sampler,
         tile_count_per_gaussian=b.raster.tile_count_per_gaussian.storage,
         grad_2d_x_iter=zeros_i32.storage, grad_2d_y_iter=zeros_i32.storage,
         eta_n_high=b.eta.components["n_high"].storage, eta_n_low=b.eta.components["n_low"].storage,

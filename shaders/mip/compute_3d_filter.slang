@@ -82,19 +82,22 @@ void computeMip3DFilter(
             for (uint i = 0u; i < tile_n; ++i)
             {
                 CameraData cam = s_cams[i];
-                float3 vs;
-                float2 px;
-                float clip_w;
-                projectMeanToPixel(mean, cam.view_matrix, cam.proj_matrix, cam.image_size, vs, px, clip_w);
-                float z = vs.z;
-                if (z <= 0.2)
+                float4 p_w = float4(mean, 1.0);
+                float z = dot(cam.view_matrix[2], p_w);
+                if (z <= 0.2 || z >= min_z)
                     continue;
+                float3 vs = float3(
+                    dot(cam.view_matrix[0], p_w),
+                    dot(cam.view_matrix[1], p_w),
+                    z);
+                float4 mean_clip = mul(cam.proj_matrix, float4(vs, 1.0));
+                float2 px = (mean_clip.xy * (1.0 / mean_clip.w) * 0.5 + 0.5) * cam.image_size;
                 float W = cam.image_size.x;
                 float H = cam.image_size.y;
                 if (px.x >= -0.15 * W && px.x <= 1.15 * W &&
                     px.y >= -0.15 * H && px.y <= 1.15 * H)
                 {
-                    min_z = min(min_z, z);
+                    min_z = z;
                     any_valid = true;
                 }
             }

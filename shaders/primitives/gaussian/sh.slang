@@ -188,11 +188,42 @@ float3 shEvalRawInt8Stream(
     StructuredBuffer<uint> features_rest)
 {
     float3 c = 0.5 + SH_C0 * sh0;
-    for (uint k = 0u; k < n_coeffs; ++k)
+    if (n_coeffs >= 3u)
     {
-        float3 rk = unpackShInt8(features_rest[pbase + k]);
-        c += shBasisAt(k, dir) * rk;
+        float x = dir.x, y = dir.y, z = dir.z;
+        c += -SH_C1 * y * unpackShInt8(features_rest[pbase + 0u]);
+        c +=  SH_C1 * z * unpackShInt8(features_rest[pbase + 1u]);
+        c += -SH_C1 * x * unpackShInt8(features_rest[pbase + 2u]);
+        if (n_coeffs >= 8u)
+        {
+            float xx = x * x, yy = y * y, zz = z * z;
+            float xy = x * y, yz = y * z, xz = x * z;
+            c += SH_C2_0 * xy * unpackShInt8(features_rest[pbase + 3u]);
+            c += SH_C2_1 * yz * unpackShInt8(features_rest[pbase + 4u]);
+            c += SH_C2_2 * (2.0 * zz - xx - yy) * unpackShInt8(features_rest[pbase + 5u]);
+            c += SH_C2_3 * xz * unpackShInt8(features_rest[pbase + 6u]);
+            c += SH_C2_4 * (xx - yy) * unpackShInt8(features_rest[pbase + 7u]);
+            if (n_coeffs >= 15u)
+            {
+                c += SH_C3_0 * y * (3.0 * xx - yy) * unpackShInt8(features_rest[pbase + 8u]);
+                c += SH_C3_1 * xy * z * unpackShInt8(features_rest[pbase + 9u]);
+                c += SH_C3_2 * y * (4.0 * zz - xx - yy) * unpackShInt8(features_rest[pbase + 10u]);
+                c += SH_C3_3 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * unpackShInt8(features_rest[pbase + 11u]);
+                c += SH_C3_4 * x * (4.0 * zz - xx - yy) * unpackShInt8(features_rest[pbase + 12u]);
+                c += SH_C3_5 * z * (xx - yy) * unpackShInt8(features_rest[pbase + 13u]);
+                c += SH_C3_6 * x * (xx - 3.0 * yy) * unpackShInt8(features_rest[pbase + 14u]);
+                return c;
+            }
+            for (uint k = 8u; k < n_coeffs; ++k)
+                c += shBasisAt(k, dir) * unpackShInt8(features_rest[pbase + k]);
+            return c;
+        }
+        for (uint k = 3u; k < n_coeffs; ++k)
+            c += shBasisAt(k, dir) * unpackShInt8(features_rest[pbase + k]);
+        return c;
     }
+    for (uint k = 0u; k < n_coeffs; ++k)
+        c += shBasisAt(k, dir) * unpackShInt8(features_rest[pbase + k]);
     return c;
 }
 #endif

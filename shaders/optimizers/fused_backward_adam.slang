@@ -343,11 +343,42 @@ float3 shEvalRawStream(
     RWStructuredBuffer<uint> features_rest)
 {
     float3 c = 0.5 + SH_C0 * sh0;
-    for (uint k = 0u; k < n_coeffs; ++k)
+    if (n_coeffs >= 3u)
     {
-        float3 rk = unpackShInt8(features_rest[pbase + k]);
-        c += shBasisAt(k, dir) * rk;
+        float x = dir.x, y = dir.y, z = dir.z;
+        c += -SH_C1 * y * unpackShInt8(features_rest[pbase + 0u]);
+        c +=  SH_C1 * z * unpackShInt8(features_rest[pbase + 1u]);
+        c += -SH_C1 * x * unpackShInt8(features_rest[pbase + 2u]);
+        if (n_coeffs >= 8u)
+        {
+            float xx = x * x, yy = y * y, zz = z * z;
+            float xy = x * y, yz = y * z, xz = x * z;
+            c += SH_C2_0 * xy * unpackShInt8(features_rest[pbase + 3u]);
+            c += SH_C2_1 * yz * unpackShInt8(features_rest[pbase + 4u]);
+            c += SH_C2_2 * (2.0 * zz - xx - yy) * unpackShInt8(features_rest[pbase + 5u]);
+            c += SH_C2_3 * xz * unpackShInt8(features_rest[pbase + 6u]);
+            c += SH_C2_4 * (xx - yy) * unpackShInt8(features_rest[pbase + 7u]);
+            if (n_coeffs >= 15u)
+            {
+                c += SH_C3_0 * y * (3.0 * xx - yy) * unpackShInt8(features_rest[pbase + 8u]);
+                c += SH_C3_1 * xy * z * unpackShInt8(features_rest[pbase + 9u]);
+                c += SH_C3_2 * y * (4.0 * zz - xx - yy) * unpackShInt8(features_rest[pbase + 10u]);
+                c += SH_C3_3 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * unpackShInt8(features_rest[pbase + 11u]);
+                c += SH_C3_4 * x * (4.0 * zz - xx - yy) * unpackShInt8(features_rest[pbase + 12u]);
+                c += SH_C3_5 * z * (xx - yy) * unpackShInt8(features_rest[pbase + 13u]);
+                c += SH_C3_6 * x * (xx - 3.0 * yy) * unpackShInt8(features_rest[pbase + 14u]);
+                return c;
+            }
+            for (uint k = 8u; k < n_coeffs; ++k)
+                c += shBasisAt(k, dir) * unpackShInt8(features_rest[pbase + k]);
+            return c;
+        }
+        for (uint k = 3u; k < n_coeffs; ++k)
+            c += shBasisAt(k, dir) * unpackShInt8(features_rest[pbase + k]);
+        return c;
     }
+    for (uint k = 0u; k < n_coeffs; ++k)
+        c += shBasisAt(k, dir) * unpackShInt8(features_rest[pbase + k]);
     return c;
 }
 
@@ -356,11 +387,41 @@ float3 shMeanGradStream(
     RWStructuredBuffer<uint> features_rest)
 {
     float3 dL_ddir = float3(0.0);
-    for (uint k = 0u; k < n_coeffs; ++k)
+    if (n_coeffs >= 3u)
     {
-        float3 rk = unpackShInt8(features_rest[pbase + k]);
-        dL_ddir += dot(seed, rk) * shBasisGradAt(k, dir);
+        float x = dir.x, y = dir.y, z = dir.z;
+        dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 0u])) * float3(0.0, -SH_C1, 0.0);
+        dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 1u])) * float3(0.0, 0.0, SH_C1);
+        dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 2u])) * float3(-SH_C1, 0.0, 0.0);
+        if (n_coeffs >= 8u)
+        {
+            float xx = x * x, yy = y * y, zz = z * z;
+            dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 3u])) * (SH_C2_0 * float3(y, x, 0.0));
+            dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 4u])) * (SH_C2_1 * float3(0.0, z, y));
+            dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 5u])) * (SH_C2_2 * float3(-2.0 * x, -2.0 * y, 4.0 * z));
+            dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 6u])) * (SH_C2_3 * float3(z, 0.0, x));
+            dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 7u])) * (SH_C2_4 * float3(2.0 * x, -2.0 * y, 0.0));
+            if (n_coeffs >= 15u)
+            {
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 8u]))  * (SH_C3_0 * float3(6.0 * x * y, 3.0 * xx - 3.0 * yy, 0.0));
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 9u]))  * (SH_C3_1 * float3(y * z, x * z, x * y));
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 10u])) * (SH_C3_2 * float3(-2.0 * x * y, 4.0 * zz - xx - 3.0 * yy, 8.0 * y * z));
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 11u])) * (SH_C3_3 * float3(-6.0 * x * z, -6.0 * y * z, 6.0 * zz - 3.0 * xx - 3.0 * yy));
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 12u])) * (SH_C3_4 * float3(4.0 * zz - 3.0 * xx - yy, -2.0 * x * y, 8.0 * x * z));
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 13u])) * (SH_C3_5 * float3(2.0 * x * z, -2.0 * y * z, xx - yy));
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + 14u])) * (SH_C3_6 * float3(3.0 * xx - 3.0 * yy, -6.0 * x * y, 0.0));
+                return (dL_ddir - dot(dL_ddir, dir) * dir) * inv_r;
+            }
+            for (uint k = 8u; k < n_coeffs; ++k)
+                dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + k])) * shBasisGradAt(k, dir);
+            return (dL_ddir - dot(dL_ddir, dir) * dir) * inv_r;
+        }
+        for (uint k = 3u; k < n_coeffs; ++k)
+            dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + k])) * shBasisGradAt(k, dir);
+        return (dL_ddir - dot(dL_ddir, dir) * dir) * inv_r;
     }
+    for (uint k = 0u; k < n_coeffs; ++k)
+        dL_ddir += dot(seed, unpackShInt8(features_rest[pbase + k])) * shBasisGradAt(k, dir);
     return (dL_ddir - dot(dL_ddir, dir) * dir) * inv_r;
 }
 

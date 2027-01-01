@@ -199,6 +199,21 @@ uint computeProbeKeepBits(
         if (freq_ok && loss_rel >= probe_loss_ratio)
             bits |= (1u << id);
     }
+    // Map unprobed edge/corner cells from the 7 probed center+face cells.
+    [unroll]
+    for (uint cx = 0u; cx < 3u; ++cx)
+        [unroll]
+        for (uint cy = 0u; cy < 3u; ++cy)
+            [unroll]
+            for (uint cz = 0u; cz < 3u; ++cz)
+            {
+                uint dist = (cx != 1u ? 1u : 0u) + (cy != 1u ? 1u : 0u) + (cz != 1u ? 1u : 0u);
+                if (dist <= 1u) continue;
+                bool keep = (cx != 1u && ((bits >> (cx * 9u + 1u * 3u + 1u)) & 1u) != 0u)
+                         || (cy != 1u && ((bits >> (1u * 9u + cy * 3u + 1u)) & 1u) != 0u)
+                         || (cz != 1u && ((bits >> (1u * 9u + 1u * 3u + cz)) & 1u) != 0u);
+                if (keep) bits |= (1u << (cx * 9u + cy * 3u + cz));
+            }
     return bits;
 }
 

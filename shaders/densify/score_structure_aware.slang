@@ -30,32 +30,6 @@ float2 _randn2(uint seed)
     return float2(r * cos(a), r * sin(a));
 }
 
-float3 _sample_structure_bilinear(Texture2D<float4> tex, float2 p, uint2 dim)
-{
-    float2 pf = floor(p);
-    int2 i0 = int2(pf);
-    float2 f = p - pf;                 // bilinear weights in [0,1)
-    int W = int(dim.x), H = int(dim.y);
-
-    float3 acc = float3(0.0, 0.0, 0.0);
-    // 4 taps; each out-of-bounds tap contributes 0 (zero padding).
-    [unroll]
-    for (int dy = 0; dy < 2; ++dy)
-    {
-        [unroll]
-        for (int dx = 0; dx < 2; ++dx)
-        {
-            int tx = i0.x + dx;
-            int ty = i0.y + dy;
-            if (tx < 0 || tx >= W || ty < 0 || ty >= H) continue;
-            float wx = (dx == 0) ? (1.0 - f.x) : f.x;
-            float wy = (dy == 0) ? (1.0 - f.y) : f.y;
-            acc += (wx * wy) * tex[int2(tx, ty)].xyz;
-        }
-    }
-    return acc;
-}
-
 // Top eigenvalue of the packed symmetric 2x2 tensor (Sxx, Sxy, Syy).
 float _principal_eigenvalue(float3 s)
 {
@@ -82,6 +56,7 @@ void scoreStructureAware(
     StructuredBuffer<uint> num_gaussians_counter,
     StructuredBuffer<CameraData> camera,
     Texture2D<float4> structure_tensor,
+    SamplerState structure_sampler,
     StructuredBuffer<uint> tile_count_per_gaussian,
     StructuredBuffer<fixed_t> grad_2d_x_iter,
     StructuredBuffer<fixed_t> grad_2d_y_iter,
@@ -161,7 +136,8 @@ void scoreStructureAware(
 
     uint2 dim;
     structure_tensor.GetDimensions(dim.x, dim.y);
-    float3 sbar = _sample_structure_bilinear(structure_tensor, sample_px, dim);
+    float3 sbar = structure_tensor.SampleLevel(
+        structure_sampler, (sample_px + 0.5) / float2(dim), 0.0).xyz;
 
     float lambda1 = _principal_eigenvalue(sbar);
     float inv_lambda_min = sqrt(max(lambda1, 0.0)) + EPS;  // 1 / Lambda_min
@@ -275,6 +251,7 @@ void scoreStructureAwareProbes(
     StructuredBuffer<uint> num_gaussians_counter,
     StructuredBuffer<CameraData> camera,
     Texture2D<float4> structure_tensor,
+    SamplerState structure_sampler,
     RWTexture2D<float4> dL_dC_texture,
     StructuredBuffer<uint> tile_count_per_gaussian,
     StructuredBuffer<fixed_t> grad_2d_x_iter,
@@ -354,7 +331,8 @@ void scoreStructureAwareProbes(
 
     uint2 dim;
     structure_tensor.GetDimensions(dim.x, dim.y);
-    float3 sbar = _sample_structure_bilinear(structure_tensor, sample_px, dim);
+    float3 sbar = structure_tensor.SampleLevel(
+        structure_sampler, (sample_px + 0.5) / float2(dim), 0.0).xyz;
     float inv_lambda_min = sqrt(max(_principal_eigenvalue(sbar), 0.0)) + EPS;
 
     float eta_x = len_vx * inv_lambda_min;
@@ -390,6 +368,7 @@ void scoreStructureAwareProbes(
             [unroll]
             for (int gz = -1; gz <= 1; ++gz)
             {
+                if (abs(gx) + abs(gy) + abs(gz) > 1) continue;
                 float3 p_vs = mean_vs + probe_radius * (float(gx) * ax0 + float(gy) * ax1 + float(gz) * ax2);
                 if (p_vs.z <= 0.01) continue;
                 float4 p_clip = mul(cam.proj_matrix, float4(p_vs, 1.0));
@@ -398,7 +377,8 @@ void scoreStructureAwareProbes(
                 if (p_px.x < 0.0 || p_px.x >= frame_dim.x || p_px.y < 0.0 || p_px.y >= frame_dim.y) continue;
 
                 float2 st_px = p_px * (float2(dim) / frame_dim);
-                float3 psbar = _sample_structure_bilinear(structure_tensor, st_px, dim);
+                float3 psbar = structure_tensor.SampleLevel(
+                    structure_sampler, (st_px + 0.5) / float2(dim), 0.0).xyz;
                 float p_inv_lmin = sqrt(max(_principal_eigenvalue(psbar), 0.0)) + EPS;
                 float3x3 pJ = projectionJacobian(p_vs, cam.proj_matrix, frame_dim);
                 float3x3 pA = mul(pJ, WRS);
